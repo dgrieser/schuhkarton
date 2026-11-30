@@ -448,6 +448,7 @@
     S.peopleById = new Map(S.people.map((p) => [p.id, p]));
     S.peopleInfo = res;
     updateCounts();
+    Quick.refresh(); // faces known now: their quick rounds
     return S.people;
   }
 
@@ -2693,6 +2694,8 @@
   // routing
   // ---------------------------------------------------------------------------
   let route = { view: 'fotos', arg: '' };
+  // pages below a sidebar entry: that entry is marked (cleanup.js adds its pages)
+  const NAV_PARENT = { ort: 'orte', person: 'personen', ausgeblendet: 'personen' };
   let cleanup = [];
   const extraGalleries = [];
 
@@ -2735,7 +2738,7 @@
   function render() {
     teardown();
     const v = route.view;
-    for (const a of $$('[data-v]')) a.classList.toggle('on', a.dataset.v === v || (v === 'ort' && a.dataset.v === 'orte') || ((v === 'person' || v === 'ausgeblendet') && a.dataset.v === 'personen'));
+    for (const a of $$('[data-v]')) a.classList.toggle('on', a.dataset.v === v || NAV_PARENT[v] === a.dataset.v);
     $('#side').classList.remove('open');
     if (v !== 'suche') $('#q').value = '';
     const view = $('#view');
@@ -3158,6 +3161,42 @@
     return items.find((it) => it.k === 1 && it.pp?.length) || items.find((it) => it.k === 1) || items[0];
   }
 
+  // what is known about a named person besides the name: a nickname and what they are (the
+  // descriptions use both); the kind is guessed by the description model until somebody sets it
+  const PKINDS = [['male', 'männlich'], ['female', 'weiblich'], ['dog', 'Hund'], ['cat', 'Katze'], ['horse', 'Pferd'], ['bird', 'Vogel'], ['animal', 'anderes Tier']];
+  const infoOf = (name) => S.peopleInfo?.info?.[name] || {};
+  function personInfoRow(name) {
+    const inf = infoOf(name);
+    return `<div class="pinfo"><label class="pi-nick" title="${t('Spitzname: so nennen ihn die Beschreibungen')}"><span>${t('Spitzname')}</span>
+        <input id="pnick" value="${esc(inf.nick || '')}" maxlength="60" placeholder="${t('keiner')}" autocomplete="off" enterkeyhint="done"></label>
+      <label class="pi-kind" title="${t('Geschlecht oder Tierart: für die Grammatik der Beschreibungen')}"><span>${t('Art')}</span>
+        <select id="pkind"><option value="">${t('unbekannt')}</option>${PKINDS.map(([k, l]) => `<option value="${k}"${inf.kind === k ? ' selected' : ''}>${t(l)}</option>`).join('')}</select>
+        ${inf.kind && inf.auto ? `<em class="pi-auto" title="${t('Von der KI vermutet, bis jemand es festlegt')}">${t('vermutet')}</em>` : ''}</label></div>`;
+  }
+  function bindPersonInfo(view, name) {
+    const nick = $('#pnick', view), kind = $('#pkind', view);
+    if (!nick || !kind) return;
+    const send = async (body, msg) => {
+      const res = await post('/api/people/info', { name, ...body }).catch((e) => ({ error: e.message }));
+      if (!res.ok) { toast(t('Fehler: {e}', { e: t(String(res.error || '').replace(/^\d{3} /, '')) })); return; }
+      S.peopleInfo.info = { ...(S.peopleInfo.info || {}), [name]: res.info };
+      $('.pi-auto', view)?.remove();
+      toast(msg, t('Rückgängig'), async () => {
+        const u = await post('/api/people/info', { name, was: res.was }).catch(() => null);
+        if (!u?.ok) return;
+        S.peopleInfo.info = { ...(S.peopleInfo.info || {}), [name]: u.info };
+        if (route.view === 'person') rerender();
+        toast(t('Wiederhergestellt'));
+      });
+    };
+    nick.onkeydown = (e) => { if (e.key === 'Enter') nick.blur(); };
+    nick.onchange = () => {
+      const v = nick.value.trim();
+      send({ nick: v }, v ? t('Spitzname: {n}', { n: v }) : t('Spitzname entfernt'));
+    };
+    kind.onchange = () => send({ kind: kind.value }, kind.value ? t('Art: {k}', { k: t(PKINDS.find(([k]) => k === kind.value)[1]) }) : t('Art entfernt'));
+  }
+
   const VIEWS = {
     fotos(view) {
       const mem = memoriesFor(new Date());
@@ -3170,6 +3209,7 @@
         items: S.items, kinds: true, before: strip, emptyText: t('Die Ordner werden noch eingelesen.'),
       });
       for (const a of $$('.memory', view)) a.onclick = (e) => { e.preventDefault(); const m = mem.find((x) => x.yr === +a.dataset.yr); Viewer.open(m.items, 0); };
+      Quick.into(view);
     },
 
     videos(view) {
@@ -3328,7 +3368,7 @@
       const show = new Set(store.get('people-show', ['named', 'unnamed']).filter((k) => kinds.some(([x]) => x === k)));
       if (!show.size) show.add('named');
       view.innerHTML = `<div class="head"><div><h1>${t('Personen')}</h1><div class="sub">${t('{a} mit Namen · {b} ohne Namen', { a: pl(named.length, '{n} Person', '{n} Personen'), b: pl(unnamed.length, '{n} Gruppe', '{n} Gruppen') })}</div></div>
-        <div class="tools">${cardTools('people', [['count', 'Meiste Fotos'], ['name', 'Name']])}${(Account.can('user') && info.recognition) || (Account.can('admin') && info.detection) ? `<button class="btn sort-btn" data-facejobs aria-haspopup="menu" title="${t('Gesichter: schnell benennen, schnell bestätigen, neu zuordnen, neu suchen')}">${icon('face')}${icon('down')}</button>` : ''}<div class="kindset" role="group" aria-label="${t('Anzeigen')}">${kinds.map(([k, l, ic]) =>
+        <div class="tools">${Quick.button()}${cardTools('people', [['count', 'Meiste Fotos'], ['name', 'Name']])}${Account.can('admin') && info.detection ? `<button class="btn sort-btn" data-facejobs aria-haspopup="menu" title="${t('Gesichter: neu zuordnen, neu suchen')}">${icon('face')}${icon('down')}</button>` : ''}<div class="kindset" role="group" aria-label="${t('Anzeigen')}">${kinds.map(([k, l, ic]) =>
           `<button data-pshow="${k}" class="${show.has(k) ? 'on' : ''}" aria-pressed="${show.has(k)}" title="${t('{x} zeigen oder ausblenden', { x: t(l) })}">${icon(ic)}<span>${t(l)}</span></button>`).join('')}</div></div></div>
         ${banner}<div data-psec></div>
         ${!S.people.length && info.recognition ? `<div class="empty">${icon('people')}<h2>${t('Noch keine Personen')}</h2><p>${t('Die Gesichtssuche läuft im Hintergrund.')}</p></div>` : ''}`;
@@ -3369,12 +3409,9 @@
           ...(more > 0 ? [[t('Auch vollständig bestätigte (+{n})', { n: num(more) }), start(true)]] : [])];
         toast(t(ask, { x: unit(c.n) }), acts);
       };
-      // the face jobs in one menu: the quick rounds (users), matching names anew and looking
-      // for faces again (admins)
+      Quick.bind(view);
+      // the face jobs in one menu (admins): matching names anew and looking for faces again
       $('[data-facejobs]', view)?.addEventListener('click', (e) => menu(e.currentTarget, [
-        ...(Account.can('user') && info.recognition ? [
-          { icon: 'tag', label: t('Schnell benennen'), run: () => Quiz.open('name') },
-          { icon: 'check', label: t('Schnell bestätigen'), run: () => Quiz.open('approve') }] : []),
         // names of the faces not approved, matched anew against the approved faces (no search)
         ...(Account.can('admin') && info.recognition ? [{ icon: 'people', label: t('Neu zuordnen'), run: () => bgJob('/api/faces/rematch', 'Keine Gesichter ohne Bestätigung',
           '{x} nicht bestätigt: Namen neu zuordnen?', 'Namen werden im Hintergrund neu zugeordnet ({x})', (n) => pl(n, '{n} Gesicht', '{n} Gesichter')) }] : []),
@@ -3437,7 +3474,9 @@
       const head = $('.head', view);
       head.firstElementChild.outerHTML = `<div class="person-head"><span class="face"><img src="${faceURL(p.cover.item, p.cover.idx)}" alt=""></span><div>
         <input class="name-in" id="pname" value="${esc(p.name)}" placeholder="${Account.can('user') ? t('Name hinzufügen') : t('Unbenannt')}" list="pn2" ${Account.can('user') ? '' : 'readonly'}><datalist id="pn2">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
-        <div class="sub">${appr !== 'all' ? `${pl(items.length, '{n} Foto', '{n} Fotos')} ${t('von {n}', { n: num(all.length) })}` : pl(items.length, '{n} Foto', '{n} Fotos')}</div></div></div>`;
+        <div class="sub">${appr !== 'all' ? `${pl(items.length, '{n} Foto', '{n} Fotos')} ${t('von {n}', { n: num(all.length) })}` : pl(items.length, '{n} Foto', '{n} Fotos')}</div>
+        ${p.name && Account.can('user') ? personInfoRow(p.name) : ''}</div></div>`;
+      bindPersonInfo(view, p.name);
       const apprSet = [['all', 'Alle', 'people'], ['ok', 'Bestätigt', 'check'], ['open', 'Offen', 'face']];
       $('.head .tools', view).insertAdjacentHTML('afterbegin', `<div class="kindset seg" role="group" aria-label="${t('Bestätigung')}">${apprSet.map(([k, l, ic]) =>
         `<button data-pappr="${k}" class="${appr === k ? 'on' : ''}" aria-pressed="${appr === k}" title="${t({ all: 'Alle Fotos der Person', ok: 'Fotos, in denen ihre Gesichter bestätigt sind', open: 'Fotos, in denen ein Gesicht von ihr nicht bestätigt ist' }[k])}">${icon(ic)}<span>${t(l)}</span></button>`).join('')}</div>`);
@@ -3691,6 +3730,7 @@
       const res = await api('/api/status', { quiet: true });
       const { status: s, scanning } = res;
       S.status = s;
+      Quick.refresh();
       const rows = [];
       // files that cannot be read (broken videos …) count as done: from the server (…Fail), or when nothing moved for 90 s
       let missing = 0, noAI = 0, noOCR = 0, first = null; // first: share done of the first running job, for the ring in the narrow sidebar
@@ -3739,13 +3779,14 @@
           return 0;
         }
         const wasBusy = busy;
-        bar(label, s[`${p}Done`], s[`${p}Todo`], 0, { steady: true, note: jobNote(s, p), job: p === 'xmp' ? 'metadata' : p });
+        bar(label, s[`${p}Done`], s[`${p}Todo`], 0, { steady: true, note: jobNote(s, p), job: { xmp: 'metadata', check: 'ai' }[p] || p });
         if (s[`${p}PausedUntil`]) busy = wasBusy; // nothing moves until the pause ends
         return s[`${p}Done`] >= s[`${p}Todo`] && Account.can('admin') ? s[`${p}Fail`] || 0 : 0;
       };
       if (s.aiMode === 'on') noAI = remote('ai', t('Beschreibungen'), t('Beschreibungen angehalten'));
       if (s.ocrMode && s.ocrMode !== 'off') noOCR = remote('ocr', t('Texterkennung'), t('Texterkennung angehalten'));
       if (s.speechOn) remote('speech', t('Spracherkennung'), t('Spracherkennung angehalten'));
+      if (s.checkOn && Account.can('admin')) remote('check', t('Bilder prüfen'), t('Bildprüfung angehalten'));
       if (s.xmpOn && Account.can('admin')) remote('xmp', t('In Dateien schreiben'), t('Schreiben in Dateien angehalten'));
       if (s.dupeMode === 'on' && Account.can('admin')) bar(t('Duplikate prüfen'), s.dupeDone, s.dupeTodo, 0, { job: 'dupes' });
       if (s.rulesRunning && Account.can('admin')) { busy = true; bar(t('Einsortieren'), s.rulesDone, s.rulesTodo, s.rulesFail || 0); }
@@ -4389,10 +4430,68 @@
     },
   };
 
+  // ---------------------------------------------------------------------------
+  // quick rounds: a dozen decisions, one after the other, a few seconds each. The faces are
+  // here, duplicates and the cleanup checks come from dupes.js and cleanup.js (admins). One
+  // button with the same sign on the pages offers them all; the page "Schnellrunden" too.
+  // ---------------------------------------------------------------------------
+  const faceRec = () => !!(S.peopleInfo?.recognition ?? S.status?.faceRecognition);
+  const Quick = {
+    list: [],
+    // q: { key, order, icon, label, hint, can(), run(), count?() -> Promise<number|null> }
+    add(q) { this.list = [...this.list.filter((x) => x.key !== q.key), q].sort((a, b) => a.order - b.order); },
+    avail() { return this.list.filter((q) => q.can()); },
+    menu(anchor) {
+      const qs = this.avail();
+      if (!qs.length) { toast(t('Keine Schnellrunden verfügbar')); return; }
+      menu(anchor, [{ head: t('Schnellrunden'), sub: t('Eins nach dem anderen, ein Dutzend auf einmal') },
+        ...qs.map((q) => ({ icon: q.icon, label: t(q.label), run: q.run })),
+        { icon: 'bolt', label: t('Alle Schnellrunden …'), run: () => { location.hash = '#/schnell'; } }]);
+    },
+    // the button for a page's tools ('' when there is nothing for this account)
+    button() {
+      return this.avail().length ? `<button class="btn sort-btn quick-btn" data-quick aria-haspopup="menu" title="${t('Schnellrunden')}">${icon('bolt')}${icon('down')}</button>` : '';
+    },
+    bind(root) { $('[data-quick]', root)?.addEventListener('click', (e) => Quick.menu(e.currentTarget)); },
+    // a page drawn before the account, the faces or the status were known gets its button now
+    refresh() {
+      if (['fotos', 'personen'].includes(route.view)) this.into($('#view'));
+      // the page of all quick rounds: drawn anew when more became available
+      if (route.view === 'schnell' && $('#view').dataset.qk !== this.avail().map((q) => q.key).join()) VIEWS.schnell($('#view'));
+    },
+    // into a page head: first of its tools
+    into(view) {
+      const tools = $('.head .tools', view);
+      if (!tools || $('[data-quick]', tools)) return;
+      tools.insertAdjacentHTML('afterbegin', this.button());
+      this.bind(tools);
+    },
+  };
+  Quick.add({ key: 'name', order: 10, icon: 'tag', label: 'Schnell benennen', hint: 'Gesichter ohne Namen benennen: wer ist das?',
+    can: () => Account.can('user') && faceRec(), run: () => Quiz.open('name') });
+  Quick.add({ key: 'approve', order: 20, icon: 'check', label: 'Schnell bestätigen', hint: 'Erkannte Gesichter bestätigen oder richtigstellen',
+    can: () => Account.can('user') && faceRec(), run: () => Quiz.open('approve') });
+
+  VIEWS.schnell = (view) => {
+    const qs = Quick.avail();
+    view.dataset.qk = qs.map((q) => q.key).join();
+    view.innerHTML = `<div class="head"><div><h1>${t('Schnellrunden')}</h1><div class="sub">${t('Eins nach dem anderen, ein Dutzend auf einmal')}</div></div></div>
+      ${qs.length ? `<div class="qk-list">${qs.map((q) => `<button type="button" class="qk-card" data-qk="${esc(q.key)}">${icon(q.icon)}
+        <span class="qk-text"><b>${esc(t(q.label))}</b><small>${esc(t(q.hint))}</small></span><em class="qk-n" data-qn="${esc(q.key)}"></em>${icon('right')}</button>`).join('')}</div>`
+        : `<div class="empty">${icon('bolt')}<h2>${t('Keine Schnellrunden verfügbar')}</h2><p>${Account.can('user') ? t('Sie kommen mit der Gesichtserkennung.') : t('Schnellrunden gehören zu einem Konto.')}</p></div>`}`;
+    for (const b of $$('[data-qk]', view)) b.onclick = () => qs.find((q) => q.key === b.dataset.qk)?.run();
+    for (const q of qs) {
+      q.count?.().then((n) => {
+        const el = $(`[data-qn="${q.key}"]`, view);
+        if (el && n != null) { el.textContent = n ? num(n) : '✓'; el.classList.toggle('none', !n); }
+      }).catch(() => {});
+    }
+  };
+
   window.SK = {
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce,
     fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, tileLayer, galleryView,
-    Quiz, route: () => route, render, rerender, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
+    Quiz, Quick, NAV_PARENT, route: () => route, render, rerender, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
     fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring,
   };
 

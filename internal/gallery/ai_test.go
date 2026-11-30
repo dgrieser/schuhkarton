@@ -191,7 +191,7 @@ func TestAIClientErrors(t *testing.T) {
 	srv := f.server(t)
 	ctx := context.Background()
 	c := newAIClient(AIOptions{URL: srv.URL + "/v1", Key: "test-key", Model: "vision-1"})
-	a, err := c.describe(ctx, testPicture())
+	a, err := c.describe(ctx, testPicture(), "", false)
 	if err != nil || a.En != "A dog plays in the snow." || a.Tokens != 321 || a.People != 1 {
 		t.Fatalf("describe: %+v %v", a, err)
 	}
@@ -205,23 +205,23 @@ func TestAIClientErrors(t *testing.T) {
 	var ae *aiError
 	// wrong key: fatal
 	bad := newAIClient(AIOptions{URL: srv.URL + "/v1", Key: "nope", Model: "vision-1"})
-	if _, err := bad.describe(ctx, testPicture()); !errors.As(err, &ae) || !ae.fatal {
+	if _, err := bad.describe(ctx, testPicture(), "", false); !errors.As(err, &ae) || !ae.fatal {
 		t.Errorf("401 should be fatal: %v", err)
 	}
 	// unknown model: fatal
 	wrong := newAIClient(AIOptions{URL: srv.URL + "/v1", Key: "test-key", Model: "nope"})
-	if _, err := wrong.describe(ctx, testPicture()); !errors.As(err, &ae) || !ae.fatal {
+	if _, err := wrong.describe(ctx, testPicture(), "", false); !errors.As(err, &ae) || !ae.fatal {
 		t.Errorf("404 model should be fatal: %v", err)
 	}
 	// busy: transient
 	f.status.Store(429)
-	if _, err := c.describe(ctx, testPicture()); !errors.As(err, &ae) || !ae.transient {
+	if _, err := c.describe(ctx, testPicture(), "", false); !errors.As(err, &ae) || !ae.transient {
 		t.Errorf("429 should be transient: %v", err)
 	}
 	f.status.Store(0)
 	// a server without chat_template_kwargs: retried without
 	f.noKwarg = true
-	if _, err := c.describe(ctx, testPicture()); err != nil {
+	if _, err := c.describe(ctx, testPicture(), "", false); err != nil {
 		t.Errorf("retry without chat_template_kwargs: %v", err)
 	}
 	// models and the setup test

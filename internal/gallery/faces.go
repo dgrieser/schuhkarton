@@ -80,8 +80,9 @@ type peopleStore struct {
 	labels map[string]string // face key -> name, "!name" (not this person), "~" (hidden) or "-" (no face)
 	people []*Person
 	byID   map[string]*Person
-	byFace map[string]string // face key -> person id
-	hidden []hiddenRec       // groups hidden with "Ausblenden", newest last
+	byFace map[string]string      // face key -> person id
+	hidden []hiddenRec            // groups hidden with "Ausblenden", newest last
+	info   map[string]*PersonInfo // name -> nickname and kind (personinfo.go)
 
 	lazy *lazyWrite // people.json is written a while after a change
 
@@ -91,15 +92,19 @@ type peopleStore struct {
 
 func newPeopleStore(path string, threshNew, threshNamed, threshSame float64) *peopleStore {
 	s := &peopleStore{path: path, threshNew: float32(threshNew), threshNamed: float32(threshNamed), threshSame: float32(threshSame),
-		labels: map[string]string{}, byID: map[string]*Person{}, byFace: map[string]string{}}
+		labels: map[string]string{}, byID: map[string]*Person{}, byFace: map[string]string{}, info: map[string]*PersonInfo{}}
 	if b, err := os.ReadFile(path); err == nil {
 		var f struct {
-			Labels map[string]string `json:"labels"`
-			Hidden []hiddenRec       `json:"hidden"`
+			Labels map[string]string      `json:"labels"`
+			Hidden []hiddenRec            `json:"hidden"`
+			Info   map[string]*PersonInfo `json:"info"`
 		}
 		if json.Unmarshal(b, &f) == nil && f.Labels != nil {
 			s.labels = f.Labels
 			s.hidden = f.Hidden
+			if f.Info != nil {
+				s.info = f.Info
+			}
 		}
 	}
 	return s
@@ -120,6 +125,9 @@ func (s *peopleStore) writeNow() error {
 	f := map[string]any{"labels": s.labels}
 	if len(s.hidden) > 0 {
 		f["hidden"] = s.hidden
+	}
+	if len(s.info) > 0 {
+		f["info"] = s.info
 	}
 	b, err := json.Marshal(f)
 	s.mu.RUnlock()
@@ -282,12 +290,16 @@ func (l *Library) NamePerson(id, name string) error {
 			s.labels[k] = name
 		}
 	}
+	if name != "" && p.Name != "" && name != p.Name {
+		s.renameInfo(p.Name, name) // a new name for the same person
+	}
 	s.mu.Unlock()
 	if err := s.save(); err != nil {
 		return err
 	}
 	l.recluster() // the page reloads the people right after: they must be there
 	l.bump()
+	l.kickKinds()
 	return nil
 }
 
@@ -296,6 +308,9 @@ func (l *Library) NamePerson(id, name string) error {
 // no face at all. It returns the label the face had before (for undo).
 func (l *Library) LabelFace(item string, idx int, name string) (string, error) {
 	l.promoteNow.Store(true)
+	if approvedLabel(name) && name != labelHidden && name != labelNoFace {
+		l.kickKindsSoon() // a new name: once grouped, what the person is is guessed
+	}
 	s := l.people
 	k := FaceRef{item, idx}.key()
 	t0 := time.Now()
@@ -794,6 +809,7 @@ func (l *Library) recluster() {
 		l.people.cluster(l.faceSnapshot())
 	}
 	l.kickXMP() // names go into the files
+	l.kickAI()  // and into the descriptions
 }
 
 // faceSnapshot lists the photos with faces.

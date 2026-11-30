@@ -86,8 +86,8 @@ or another one.
   video stopped at its end) and "no face" still work; the features follow
   in the background. Only the name suggestions are missing: the name sheet
   says so and asks again with *Erneut versuchen*, as does a failed save.
-  *Schnell benennen* and *Schnell bestätigen* in the same menu are quick
-  rounds of a handful of faces, each zoomed to the face, chosen for the most
+  *Schnell benennen* and *Schnell bestätigen* (behind the lightning button,
+  see Quick rounds) are quick rounds of a handful of faces, each zoomed to the face, chosen for the most
   gain per answer. Naming shows one typical, clear face of each of the
   largest groups without a name; the name goes to that face and, not
   approved, to the rest of its group; with fewer groups than the round is
@@ -104,6 +104,17 @@ or another one.
   A name just given is offered to choose at once, here and in the name
   sheet, also while the grouping that makes a person of it is still behind. Afterwards *Neu zuordnen* matches
   the other faces against the answers.
+  A named person's page also has a *Spitzname* (nickname) and an *Art*:
+  männlich, weiblich, Hund, Katze, Pferd, Vogel or another animal. With
+  image descriptions on, the description model guesses the *Art* from the
+  name and a few faces ("vermutet") until somebody sets it; both go to the
+  descriptions of their photos (see Image descriptions).
+- **Quick rounds:** the lightning button on the photos and people pages
+  opens a menu of every quick round this account may do; the page
+  *Schnellrunden* in the sidebar lists them too, with how many are open.
+  Everybody with an account names and approves faces; admins also go
+  through duplicates and the three cleanup checks below. A round is a
+  dozen decisions, one after the other.
 - **Backup:** copies photos, cache and settings to a folder (a USB disk or a
   share) in the background. It only adds and updates; nothing in the backup is
   ever deleted.
@@ -116,6 +127,10 @@ or another one.
   nearly the same shot, and suggests the best copy. Admins compare side by
   side and clean up with one tap; what the copies knew moves to the one that
   stays.
+- **Cleanup (admins):** *Aufräumen* in the sidebar gathers duplicates,
+  photos turned the wrong way, very small pictures (likely thumbnails) and
+  documents among the photos, each with its page, a step by step view and a
+  quick round.
 - **Notes and the trash:** people with an account leave notes on photos (for
   everybody, searchable) and delete photos into the trash, from where they
   bring them back.
@@ -325,7 +340,7 @@ offers to show them; `typ:dokument` (`type:document`), `kategorie:` and
 
 Schuhkarton compares the thumbnails in the background (a few milliseconds
 per photo, no container needed): several perceptual hashes for every turn
-and mirror image, plus colours and aspect ratio. *Duplikate* in the sidebar
+and mirror image, plus colours and aspect ratio. *Aufräumen → Duplikate*
 shows what it found:
 
 - **Identisch:** the same file, byte for byte.
@@ -363,6 +378,38 @@ never land in one group again, not even through a third photo like both.
 `dupes.sensitivity` (strict, normal, loose) trades sure matches for more
 matches; `dupes.mode: off` switches the search off. Photos of the same scene
 with a different framing are beyond perceptual hashes.
+
+## Cleanup (admins)
+
+*Aufräumen* in the sidebar shows what probably should not stay as it is,
+with a tab for each kind: *Duplikate* (above), *Ausrichtung*, *Kleine
+Bilder* and *Dokumente*. Each page lists the photos found; a tap opens one
+in a full screen view, *Schritt für Schritt* goes through all of them and
+*Schnell prüfen* through a dozen (another round takes the next ones, the
+ones put off with *Später* come last). The next photo shows at once, the
+change runs in the background; ← (or the arrow at the top left) goes back
+and undoes the last decision. What is left as it is (*So lassen*,
+*Behalten*, *Kein Dokument*) is remembered and not listed again.
+
+- **Ausrichtung:** photos that are likely turned the wrong way. With image
+  descriptions on, a background job (the picture check, in the window of
+  the descriptions) shows the description model every photo without a
+  clear face found (a face found means it is upright) as four small copies,
+  turned 0°, 90°, 180° and 270°, and asks which one is upright. The page
+  shows the photo turned as suggested; 90° left, 180° and 90° right switch
+  the preview (keys L, U, R), *Drehen* (Enter) turns the photo, *So lassen*
+  (K) keeps it.
+- **Kleine Bilder:** photos narrower than `cleanup.small_width` and lower
+  than `cleanup.small_height` pixels (500 × 500 by default), mostly
+  thumbnails another program left: *Löschen* (into the trash) or
+  *Behalten*. Their size is known from the index; no job needed.
+- **Dokumente:** documents among the photos (outside the documents
+  folders): the picture check asks the model whether a photo is a document
+  (a letter, receipt, form, ticket …), and the tags of its description and
+  much recognized text count too. *Zu den Dokumenten* moves it into the
+  first documents folder, below the folder it was in
+  (`2020/05 Mai/x.jpg` → `Dokumente/2020/05 Mai/x.jpg`); filing rules that
+  file after edits (`rules.auto`) then take it where documents belong.
 
 ## Notes and the trash
 
@@ -514,8 +561,28 @@ tokens used. They live in `ai.json` in the cache and follow moved and edited
 photos. A wrong key or model stops the job with a message in the sidebar. A
 busy service (rate limit, HTTP 429 or 5xx) pauses it for a minute, then up
 to 30 minutes, and the sidebar says until when. Admins can have single photos
-or a selection described again. Names of people are never asked for or
-stored.
+or a selection described again.
+
+The model gets what Schuhkarton knows about a photo with it: the people
+recognized in it, where they are (in words like "top left" and in pixels of
+the picture sent), the notes written about it and the text recognized in
+it. A person goes as their nickname where there is one, with their gender
+or animal: "Heinz Meier", "Heinz Meier (männlich)", "Heinzi (männlich)"
+(and that Heinzi is Heinz Meier); the model uses the gender for grammar
+only and names nobody it was not told about. A description does not wait
+for any of that: it is made from the picture alone first and made again
+when the people (a face named, approved as somebody else, or said to be
+unknown), the notes, the recognized text or a nickname change; approving a
+face as the person it was already shown as changes nothing. When making it
+again fails, the old description stays and it is tried again after
+`ai.retry_failed`. After updating, descriptions of photos with named
+people, notes or recognized text are made again once, in the background
+window.
+
+*Eigene Anweisungen* (`ai.instructions`) go with every description request:
+special tags ("photos of the lake house get the tag seehaus"), what certain
+notes mean, what places are called. They apply to descriptions made from
+then on.
 
 **Videos** are described from what happens in them, not from one frame.
 ffmpeg makes a small silent clip for the model: H.264, at most 480 px on the
@@ -825,6 +892,7 @@ ai:                           # image descriptions by a vision model (optional)
   image_size: 1024            # long edge of the image sent
   thinking: false             # let reasoning models think first (slower)
   retry_failed: 72h           # failed descriptions, text and speech recognition: tried again after this
+  instructions: ""            # own rules for descriptions, sent with every request (free text, several lines)
 ui:
   title: Schuhkarton
   theme: system               # default for new devices: system, light, dark
@@ -837,6 +905,9 @@ dupes:
   mode: "on"                  # search for duplicates; off
   sensitivity: normal         # strict, normal, loose
   similar_minutes: 10         # a series: photos at most this far apart
+cleanup:
+  small_width: 500            # Aufräumen → Kleine Bilder: photos narrower than this
+  small_height: 500           # and lower than this (pixels)
 backup:
   dir: ""                     # e.g. /media/usb/schuhkarton; empty: no backup
   interval: 24h               # 0: only with "Jetzt sichern"
@@ -902,8 +973,8 @@ Originals change only when an admin edits, rotates, moves or deletes them
 (see [Editing](#editing-admins)), and when descriptions, texts and names are
 written into their metadata (see [Metadata in the files](#metadata-in-the-files)). Everything derived lives in the cache:
 `index.gob.gz`, `thumbs/` (thumbnails, previews, video previews, transcodes),
-`faces/` (crops), `people.json` (names), `favorites.json` (per account),
-`edits.json` (admin edits), `trash.json`, `ai.json` (descriptions), `ocr.json` (text in pictures), `speech.json` (spoken text), `exiftool.config` (the XMP-schuhkarton tags), `notes.json`, `marks.json` (per account), `dupes.json` (hashes), `token`. One process per cache; a second one refuses to start. Accounts are
+`faces/` (crops), `people.json` (names, nicknames and kinds), `favorites.json` (per account),
+`edits.json` (admin edits), `trash.json`, `ai.json` (descriptions), `ocr.json` (text in pictures), `speech.json` (spoken text), `exiftool.config` (the XMP-schuhkarton tags), `notes.json`, `marks.json` (per account), `dupes.json` (hashes), `cleanup.json` (picture checks, photos left as they are), `token`. One process per cache; a second one refuses to start. Accounts are
 not in the cache but in `users.json` next to the settings.
 
 Any folder layout works; Schuhkarton never sorts or renames files on its own.

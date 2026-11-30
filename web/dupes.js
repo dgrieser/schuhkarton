@@ -52,11 +52,11 @@
     return true;
   }
 
+  // the number of groups goes to the cleanup page (cleanup.js): its tab and the sidebar
   function count(st = D.status) {
-    const el = $('#dupeCount');
-    if (!el || !st) return;
+    if (!st) return;
     const n = (st.counts?.identisch || 0) + (st.counts?.gleich || 0) + (st.counts?.aehnlich || 0);
-    el.textContent = n ? num(n) : '';
+    SK.cleanCount?.('dupes', st.mode === 'off' ? null : n);
   }
   async function summary() {
     if (!admin()) return;
@@ -638,11 +638,26 @@
   }
 
   // ---------------------------------------------------------------------------
-  // sidebar
+  // for the cleanup page and the quick rounds (cleanup.js); the sidebar entry is its
   // ---------------------------------------------------------------------------
-  const anchor = $('#nav a[data-v="papierkorb"]') || $('#nav a[data-v="favoriten"]');
-  anchor?.insertAdjacentHTML('afterend',
-    `<a href="#/duplikate" data-v="duplikate" data-need="admin">${icon('dupes')}<span>${esc(t('Duplikate'))}</span><em class="count" id="dupeCount"></em></a>`);
+  SK.dupes = {
+    // a quick round from anywhere
+    async round() {
+      if (!(await load())) { toast(t('Nicht erreichbar')); return; } // new groups since the last look too
+      D.filter = 'all'; // from elsewhere: every kind of group, not what the page filtered
+      const ids = roundIds();
+      if (!ids.length) { toast(t('Keine Duplikate gefunden')); return; }
+      fullView(ids, 0, { round: true });
+    },
+    async count() {
+      if (!D.status) await summary();
+      if (!D.status || D.status.mode === 'off') return null;
+      const c = D.status.counts || {};
+      return (c.identisch || 0) + (c.gleich || 0) + (c.aehnlich || 0);
+    },
+    on: () => D.status?.mode !== 'off' && SK.S.status?.dupeMode !== 'off',
+    summary: () => summary(),
+  };
   new MutationObserver(() => summary()).observe(document.body, { attributes: true, attributeFilter: ['data-role'] });
   setInterval(() => { if (admin() && !document.hidden && SK.route().view !== 'duplikate') summary(); }, 120000);
 })();

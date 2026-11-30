@@ -78,7 +78,7 @@ func TestAIAsksAgainForBadJSON(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := newAIClient(AIOptions{URL: srv.URL + "/v1", Key: "k", Model: "vision-1"})
-	a, err := c.describe(context.Background(), testPicture())
+	a, err := c.describe(context.Background(), testPicture(), "", false)
 	if err != nil || a.En != "A dog." || calls.Load() != 2 || a.Tokens != 200 {
 		t.Fatalf("describe: %+v %v (%d calls)", a, err, calls.Load())
 	}
@@ -89,7 +89,7 @@ func TestAIAsksAgainForBadJSON(t *testing.T) {
 
 	// always broken: the error after the retries
 	calls.Store(-100)
-	_, err = c.describe(context.Background(), testPicture())
+	_, err = c.describe(context.Background(), testPicture(), "", false)
 	var ae *aiError
 	if !errors.As(err, &ae) || !ae.badAnswer || calls.Load() != -100+1+aiAnswerRetries {
 		t.Errorf("always broken: %v (%d calls)", err, calls.Load()+100)

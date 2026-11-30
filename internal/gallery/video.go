@@ -234,6 +234,19 @@ func (l *Library) describeVideo(ctx context.Context, it *Item) (done bool, err e
 	}
 	j := &l.aiJob
 	old := l.AIOf(it)
+	facts := l.aiFacts(it)
+	// keep keeps the description there when a new one failed: one from the
+	// video waits for another try at its facts, one from a frame for the video
+	keep := func() {
+		if old.Ctx != facts.sig() { // made again for new facts: waits for ai.retry_failed
+			old.CtxTry = time.Now().Unix()
+		}
+		if old.From != "video" && old.From != "frames" {
+			old.From, old.Tried = "frame", time.Now().Unix()
+		}
+		l.setAI(it, old)
+		j.handled(false, 0)
+	}
 	clip, frames, err := l.videoClip(ctx, it)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -243,13 +256,11 @@ func (l *Library) describeVideo(ctx context.Context, it *Item) (done bool, err e
 		if old == nil {
 			return false, nil
 		}
-		old.From, old.Tried = "frame", time.Now().Unix() // keep the description from one frame, try again later
-		l.setAI(it, old)
-		j.handled(false, 0)
+		keep() // tried again later
 		return true, nil
 	}
 	defer os.Remove(clip)
-	info, err := j.client.describeVideo(ctx, clip, it.Duration, l.SpeechText(it),
+	info, err := j.client.describeVideo(ctx, clip, it.Duration, l.SpeechText(it), facts.text("video", 0, 0), len(facts.People) > 0,
 		func() ([][]byte, error) { return l.clipPictures(ctx, clip, frames, clipPics) })
 	if err != nil {
 		if stop := jobStop(ctx, err); stop != nil {
@@ -257,15 +268,14 @@ func (l *Library) describeVideo(ctx context.Context, it *Item) (done bool, err e
 		}
 		l.logf("describe %s: %v", it.Rel, err)
 		if old != nil {
-			old.From, old.Tried = "frame", time.Now().Unix()
-			l.setAI(it, old)
-			j.handled(false, 0)
+			keep()
 		} else {
 			l.setAI(it, &AIInfo{Err: err.Error(), At: time.Now().Unix(), Model: j.client.opt.Model})
 			j.handled(true, 0)
 		}
 		return true, nil
 	}
+	info.Ctx = facts.sig()
 	l.recogPub.Lock()      // stored and searched together, not torn apart by an undo
 	if l.setAI(it, info) { // not over one an undo put back
 		l.search.updateAI(it.ID, info)
@@ -278,14 +288,14 @@ func (l *Library) describeVideo(ctx context.Context, it *Item) (done bool, err e
 
 // describeVideo sends the clip with the spoken words; pictures returns its
 // frames for services that take no videos.
-func (c *aiClient) describeVideo(ctx context.Context, clip string, seconds float64, spoken string, pictures func() ([][]byte, error)) (*AIInfo, error) {
+func (c *aiClient) describeVideo(ctx context.Context, clip string, seconds float64, spoken, facts string, named bool, pictures func() ([][]byte, error)) (*AIInfo, error) {
 	if !c.noVideo.Load() {
 		b, err := os.ReadFile(clip)
 		if err != nil {
 			return nil, err
 		}
 		part := map[string]any{"type": "video_url", "video_url": map[string]any{"url": "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(b)}}
-		info, err := c.ask(ctx, c.videoPrompt(seconds, spoken, 0), part)
+		info, err := c.ask(ctx, c.videoPrompt(seconds, spoken, facts, named, 0), part)
 		if err == nil {
 			info.From = "video"
 			return info, nil
@@ -306,7 +316,7 @@ func (c *aiClient) describeVideo(ctx context.Context, clip string, seconds float
 	for i, p := range pics {
 		parts[i] = imagePart(p)
 	}
-	info, err := c.ask(ctx, c.videoPrompt(seconds, spoken, len(pics)), parts...)
+	info, err := c.ask(ctx, c.videoPrompt(seconds, spoken, facts, named, len(pics)), parts...)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +337,7 @@ func videoRefused(ae *aiError) bool {
 
 // videoPrompt asks for the description of a video given as a clip (pics 0)
 // or as pics frames, with the words spoken in it.
-func (c *aiClient) videoPrompt(seconds float64, spoken string, pics int) string {
+func (c *aiClient) videoPrompt(seconds float64, spoken, facts string, named bool, pics int) string {
 	var b strings.Builder
 	if pics > 0 {
 		fmt.Fprintf(&b, "You get %d frames spread evenly over the video, in order.\n", pics)
@@ -347,7 +357,8 @@ func (c *aiClient) videoPrompt(seconds float64, spoken string, pics int) string 
 		b.WriteString("Words spoken in the video (automatic transcript, may contain mistakes): «" + spoken + "»\n" +
 			"Use them to understand the situation, but do not copy them.\n")
 	}
-	return c.prompt("video", b.String())
+	b.WriteString(facts)
+	return c.prompt("video", named, b.String())
 }
 
 func videoLength(s float64) string {

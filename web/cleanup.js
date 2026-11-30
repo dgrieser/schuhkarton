@@ -1,0 +1,454 @@
+/* Schuhkarton — cleanup (admins): duplicates (dupes.js), photos turned the
+   wrong way, photos so small they are likely thumbnails, and documents among
+   the photos. Each has its page with the files found; they are decided one
+   by one in a full screen view, all of them in order or a quick round of a
+   dozen. What is left as it is stays so (the server remembers it). Loaded
+   after dupes.js; uses window.SK. */
+'use strict';
+(() => {
+  const SK = window.SK;
+  if (!SK) return;
+  const { t, S, $, $$, esc, icon, api, toast, num } = SK;
+  const ui = SK.ui;
+  const admin = () => SK.Account.can('admin');
+  const ROUND = 12;
+
+  // the kinds besides duplicates: their page (route), and what deciding does
+  const KIND = {
+    orient: { route: 'ausrichtung', title: 'Ausrichtung', icon: 'rotate', quick: 'Ausrichtung prüfen',
+      hint: 'Fotos, die wohl falsch herum stehen: drehen oder lassen',
+      empty: 'Keine falsch gedrehten Fotos gefunden', order: 40 },
+    small: { route: 'kleinbilder', title: 'Kleine Bilder', icon: 'small', quick: 'Kleine Bilder prüfen',
+      hint: 'Sehr kleine Bilder, meist Vorschaubilder: löschen oder behalten',
+      empty: 'Keine kleinen Bilder gefunden', order: 50 },
+    docs: { route: 'dokumente', title: 'Dokumente', icon: 'file', quick: 'Dokumente erkennen',
+      hint: 'Dokumente zwischen den Fotos: zu den Dokumenten verschieben',
+      empty: 'Keine Dokumente zwischen den Fotos gefunden', order: 60 },
+  };
+  const TABS = [['dupes', 'duplikate', 'Duplikate', 'dupes'], ...Object.entries(KIND).map(([k, d]) => [k, d.route, d.title, d.icon])];
+  for (const [, r] of TABS) SK.NAV_PARENT[r] = 'aufraeumen';
+
+  // ---------------------------------------------------------------------------
+  // counts: for the sidebar, the tabs and the quick rounds
+  // ---------------------------------------------------------------------------
+  const C = { counts: {}, status: null, at: 0 };
+  SK.cleanCount = (kind, n) => {
+    if (n === null) delete C.counts[kind]; else C.counts[kind] = n;
+    drawCounts();
+  };
+  function drawCounts() {
+    const total = Object.values(C.counts).reduce((s, n) => s + (n || 0), 0);
+    const el = $('#cleanCount');
+    if (el) el.textContent = total ? num(total) : '';
+    for (const b of $$('[data-ctab]')) {
+      const n = C.counts[b.dataset.ctab];
+      $('em', b).textContent = n ? num(n) : '';
+    }
+  }
+  async function loadStatus(force = false) {
+    if (!admin()) return null;
+    if (!force && C.status && Date.now() - C.at < 30000) return C.status;
+    const st = await api('/api/admin/cleanup', { quiet: true }).catch(() => null);
+    if (!st) return C.status;
+    C.status = st;
+    C.at = Date.now();
+    for (const k of Object.keys(KIND)) C.counts[k] = st.counts?.[k] || 0;
+    drawCounts();
+    return st;
+  }
+
+  // ---------------------------------------------------------------------------
+  // the overview and the tabs
+  // ---------------------------------------------------------------------------
+  const tabs = (cur) => `<nav class="cl-tabs" aria-label="${esc(t('Aufräumen'))}"><a href="#/aufraeumen" class="${cur === 'all' ? 'on' : ''}">${icon('broom')}<span>${esc(t('Übersicht'))}</span></a>${TABS.map(([k, r, title, ic]) =>
+    `<a href="#/${r}" data-ctab="${k}" class="${cur === k ? 'on' : ''}">${icon(ic)}<span>${esc(t(title))}</span><em>${C.counts[k] ? num(C.counts[k]) : ''}</em></a>`).join('')}</nav>`;
+  const onlyAdmins = (view, title) => {
+    view.innerHTML = `<div class="empty">${icon('broom')}<h2>${esc(t(title))}</h2><p>${esc(t('Nur für Admins.'))}</p></div>`;
+  };
+  // what the picture check (orientation and documents) did so far
+  const checkLine = (st) => {
+    if (!st) return '';
+    if (!st.on) return `<p class="cl-note">${icon('info')}<span>${esc(t('Ausrichtung und Dokumente prüft die KI der Bildbeschreibungen; sie ist ausgeschaltet (Einstellungen → KI).'))}</span></p>`;
+    if (st.error && !st.pausedUntil) return `<p class="cl-note bad">${icon('warn')}<span>${esc(t('Bildprüfung angehalten'))}: ${esc(t(st.error))}</span></p>`;
+    if (st.todo && st.done < st.todo) return `<div class="dp-scan">${SK.ring(st.done / st.todo)}<span>${esc(t('Bilder werden geprüft'))} · ${num(st.done)} / ${num(st.todo)}</span></div>`;
+    return '';
+  };
+
+  SK.VIEWS.aufraeumen = async (view) => {
+    if (!admin()) { onlyAdmins(view, 'Aufräumen'); return; }
+    const draw = () => {
+      const st = C.status;
+      const card = (k, r, title, ic, hint, quick) => {
+        const n = C.counts[k];
+        return `<div class="cl-card"><a class="cl-card-main" href="#/${r}">${icon(ic)}<span class="qk-text"><b>${esc(t(title))}</b><small>${esc(t(hint))}</small></span>
+          <em class="qk-n${n === 0 ? ' none' : ''}">${n == null ? '' : n ? num(n) : '✓'}</em></a>
+          ${n ? `<button type="button" class="btn" data-cround="${k}">${icon('bolt')}<span>${esc(t('Schnell prüfen'))}</span></button>` : ''}</div>`;
+      };
+      view.innerHTML = `<div class="head"><div><h1>${esc(t('Aufräumen'))}</h1><div class="sub">${esc(t('Was in der Sammlung wohl nicht so bleiben soll'))}</div></div></div>
+        ${checkLine(st)}
+        <div class="cl-cards">${card('dupes', 'duplikate', 'Duplikate', 'dupes', 'Doppelte Fotos und Videos: die beste Kopie behalten')}
+        ${Object.entries(KIND).map(([k, d]) => card(k, d.route, d.title, d.icon, st && k === 'small' ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : d.hint)).join('')}</div>`;
+      for (const b of $$('[data-cround]', view)) b.onclick = () => (b.dataset.cround === 'dupes' ? SK.dupes?.round() : round(b.dataset.cround));
+    };
+    draw();
+    await Promise.all([loadStatus(true), SK.dupes?.count()]);
+    if (SK.route().view === 'aufraeumen' && view.isConnected) draw();
+  };
+
+  // duplicates keep their page; the tabs come on top
+  const dupView = SK.VIEWS.duplikate;
+  if (dupView) {
+    SK.VIEWS.duplikate = (view) => {
+      if (view.classList.contains('cl-sub')) return dupView(view); // its own redraw
+      view.innerHTML = `${tabs('dupes')}<div class="cl-sub"></div>`;
+      loadStatus();
+      return dupView($('.cl-sub', view));
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // the pages of the checks
+  // ---------------------------------------------------------------------------
+  const L = {}; // kind -> the files found, as the server listed them
+  // files whose decision is still on its way: not offered again meanwhile (turned twice …)
+  const pending = new Set();
+  async function list(kind) {
+    const r = await api(`/api/admin/cleanup/${kind}`);
+    L[kind] = (r.items || []).filter((c) => !pending.has(c.id));
+    C.counts[kind] = L[kind].length;
+    drawCounts();
+    return L[kind];
+  }
+  const itemOf = (c) => S.byId.get(c.id);
+  const thumb = (c) => { const it = itemOf(c); return it ? SK.thumbURL(it) : `/t/${c.id}/s.jpg`; };
+  const large = (c) => { const it = itemOf(c); return it ? SK.largeURL(it) : `/t/${c.id}/m.jpg`; };
+  const dims = (c) => (c.w ? `${c.w} × ${c.h}` : '');
+  const turnLabel = (d) => ({ 90: t('90° nach rechts'), 180: t('auf den Kopf (180°)'), 270: t('90° nach links') }[d] || '');
+  const docWhy = (w) => t({ document: 'Dokument', receipt: 'Beleg', invoice: 'Rechnung', letter: 'Brief', form: 'Formular', certificate: 'Urkunde',
+    contract: 'Vertrag', ticket: 'Fahrkarte oder Ticket', scan: 'Scan', paper: 'Papier', page: 'Seite', 'id card': 'Ausweis', passport: 'Reisepass',
+    manual: 'Anleitung', statement: 'Auszug', text: 'Viel Text' }[w] || w);
+  const cardLine = (kind, c) => {
+    if (kind === 'orient') return esc(turnLabel(c.turn));
+    if (kind === 'small') return `${esc(dims(c))} · ${esc(SK.fmtSize(c.size || 0))}`;
+    return esc(docWhy(c.why));
+  };
+
+  for (const [kind, d] of Object.entries(KIND)) {
+    SK.VIEWS[d.route] = async (view) => {
+      if (!admin()) { onlyAdmins(view, d.title); return; }
+      view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${esc(t('Wird geladen …'))}</div></div></div>${SK.loading()}`;
+      let items;
+      try {
+        [items] = await Promise.all([list(kind), loadStatus(true)]);
+      } catch (e) {
+        $('.sub', view).textContent = t('Nicht erreichbar');
+        return;
+      }
+      if (SK.route().view !== d.route || !view.isConnected) return;
+      const st = C.status;
+      const hint = kind === 'small' && st ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : t(d.hint);
+      view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
+          <div class="tools">${items.length ? `<button class="btn" data-steps title="${esc(t('Alle der Reihe nach entscheiden'))}">${icon('right')}<span>${esc(t('Schritt für Schritt'))}</span></button>
+            <button class="btn primary" data-round title="${esc(t('Ein Dutzend auf einmal'))}">${icon('bolt')}<span>${esc(t('Schnell prüfen'))}</span></button>` : ''}</div></div>
+        ${kind !== 'small' ? checkLine(st) : ''}
+        ${kind === 'docs' && st && !st.docs ? `<p class="cl-note">${icon('info')}<span>${esc(t('Es sind keine Dokumenten-Ordner eingestellt.'))}</span></p>` : ''}
+        ${items.length ? `<div class="cl-grid">${items.map((c, i) => `<button type="button" class="cl-th" data-i="${i}" title="${esc(c.name)}">
+            <span class="cl-pic"><img loading="lazy" alt="" src="${thumb(c)}"${kind === 'orient' ? ` style="--turn:${c.turn}deg" class="turned"` : ''}></span>
+            <span class="cl-line">${cardLine(kind, c)}</span></button>`).join('')}</div>`
+          : `<div class="empty">${icon(d.icon)}<h2>${esc(t('Alles aufgeräumt'))}</h2><p>${esc(t(d.empty))}</p></div>`}`;
+      $('[data-steps]', view)?.addEventListener('click', () => review(kind, items, 0));
+      $('[data-round]', view)?.addEventListener('click', () => round(kind));
+      $('.cl-grid', view)?.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-i]');
+        if (b) review(kind, items, +b.dataset.i);
+      });
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // deciding: in the background, one after the other; the next file shows at once
+  // ---------------------------------------------------------------------------
+  let queue = Promise.resolve();
+  const later = (fn) => (queue = queue.catch(() => {}).then(fn));
+  let reload = 0;
+  const reloadSoon = () => { clearTimeout(reload); reload = setTimeout(() => SK.loadItems().catch(() => {}), 1500); };
+
+  // a change that went through for the file: else its warnings are shown and it counts as not done
+  const applied = (r) => {
+    if (!r || r.changed > 0) return r;
+    ui.report(r, t('Nichts geändert'));
+    return null;
+  };
+  // the history entry the queued work made (to undo it as recorded: a renamed file gets its name back)
+  const historyOf = async (op, kind) => {
+    const h = await api(`/api/admin/history?kind=${kind}&limit=30`).catch(() => null);
+    return h?.changes?.find((c) => c.op === op && c.canUndo)?.id || '';
+  };
+
+  // what a decision does and how it is undone; null: nothing was done
+  const ACTS = {
+    async rotate(c, deg) {
+      const r = applied(await ui.call('/api/admin/rotate', { ids: [c.id], deg }));
+      return r && { undo: () => ui.call('/api/admin/rotate', { ids: [c.id], deg: 360 - deg }).then(applied) };
+    },
+    async keep(kind, c) {
+      const r = await ui.call(`/api/admin/cleanup/${kind}/keep`, { ids: [c.id] });
+      return r && { undo: () => ui.call(`/api/admin/cleanup/${kind}/keep`, { ids: [c.id], undo: true }) };
+    },
+    async trash(c) {
+      const r = applied(await ui.call('/api/trash/delete', { ids: [c.id] }));
+      ui.trashCount();
+      return r && { undo: () => ui.call('/api/trash/restore', { ids: r.entries || [] }).then((u) => { ui.trashCount(); return applied(u); }) };
+    },
+    async move(c) {
+      const r = applied(await ui.call('/api/admin/move', { ids: [c.id], root: c.root, dir: c.dir }));
+      // its history entry now, while it is among the newest
+      const hid = r?.op ? await historyOf(r.op, 'move') : '';
+      // the filing rules (when they file after edits) take it where documents belong
+      if (r?.ids?.[c.id]) await ui.call('/api/admin/cleanup/docs/file', { ids: [r.ids[c.id]] });
+      return r && {
+        async undo() {
+          const id = hid || (r.op && await historyOf(r.op, 'move'));
+          if (!id) { toast(t('Nicht mehr rückgängig zu machen')); return null; }
+          return ui.call(`/api/admin/history/${encodeURIComponent(id)}/undo`, {}).then(applied);
+        },
+      };
+    },
+  };
+
+  // the files of a quick round: the first dozen, those put off for later last
+  const putOff = new Map(); // id -> order put off
+  let putN = 0;
+  const roundOf = (items) => {
+    const off = items.filter((c) => putOff.has(c.id)).sort((a, b) => putOff.get(a.id) - putOff.get(b.id));
+    return [...items.filter((c) => !putOff.has(c.id)), ...off].slice(0, ROUND);
+  };
+  async function round(kind) {
+    if (!admin()) return;
+    let items;
+    try {
+      items = await list(kind);
+    } catch {
+      toast(t('Nicht erreichbar'));
+      return;
+    }
+    if (!items.length) { toast(t(KIND[kind].empty)); return; }
+    review(kind, roundOf(items), 0, { round: true });
+  }
+
+  // ---------------------------------------------------------------------------
+  // full screen: one file at a time
+  // ---------------------------------------------------------------------------
+  let full = null;
+  function review(kind, items, at, { round: isRound = false } = {}) {
+    full?.close();
+    const d = KIND[kind];
+    const el = document.createElement('div');
+    el.className = 'quiz dp-full cl-full';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    document.body.appendChild(el);
+    document.body.classList.add('locked');
+    let ids = items.map((c) => c.id), pos = at, ended = false, turn = 0, undoing = false;
+    const byId = new Map(items.map((c) => [c.id, c]));
+    const done = []; // { id, what, act } in order, for "back"
+    const stats = { rotate: 0, trash: 0, move: 0, keep: 0, later: 0 };
+    const cur = () => byId.get(ids[pos]);
+    const close = () => {
+      el.remove();
+      removeEventListener('keydown', onKey, true);
+      removeEventListener('resize', onResize);
+      full = null;
+      document.body.classList.remove('locked');
+      later(() => { // the page shows what is left once the decisions are through
+        if (SK.route().view === d.route) SK.render();
+        loadStatus(true);
+      });
+    };
+    SK.layer(el, close);
+    const title = isRound ? t(d.quick) : t(d.title);
+    const top = `<div class="qz-top"><button class="btn ghost icon qz-x cl-back" data-back title="${esc(t('Zurück'))} (←)">${icon('left')}</button><b>${esc(title)}</b><span class="qz-prog"></span>${SK.Busy.mark()}
+      <button class="btn ghost icon qz-x" data-x title="${esc(t('Schließen (Esc)'))}">${icon('x')}</button></div>`;
+    const end = () => {
+      ended = true;
+      const left = (L[kind] || []).filter((c) => !done.some((x) => x.id === c.id && x.what !== 'later' && !x.failed)).length;
+      const parts = [stats.rotate && t('{n} gedreht', { n: num(stats.rotate) }), stats.trash && t('{n} gelöscht', { n: num(stats.trash) }),
+        stats.move && t('{n} zu den Dokumenten', { n: num(stats.move) }), stats.keep && t('{n} bleiben so', { n: num(stats.keep) }),
+        stats.later && t('{n} für später', { n: num(stats.later) })].filter(Boolean);
+      el.innerHTML = `${top}<div class="qz-body"><div class="qz-end">${icon('check')}<h2>${esc(isRound ? t('Runde fertig') : t('Alle durchgesehen'))}</h2>
+          <p>${esc(parts.join(' · ') || t('Nichts entschieden'))}</p>
+          <div class="qz-endacts">${isRound && left ? `<button type="button" class="primary" data-again>${icon('bolt')}<span>${esc(t('Noch eine Runde ({n})', { n: num(left) }))}</span></button>` : ''}
+            <button type="button" data-x>${esc(t('Schließen'))}</button></div></div></div>`;
+      bindTop();
+      $('[data-again]', el)?.addEventListener('click', async () => {
+        if (undoing) return;
+        await queue.catch(() => {});
+        let all;
+        try { all = await list(kind); } catch { toast(t('Nicht erreichbar')); return; }
+        const next = roundOf(all);
+        if (!next.length) { toast(t(d.empty)); close(); return; }
+        for (const c of next) byId.set(c.id, c);
+        ids = next.map((c) => c.id);
+        pos = 0; ended = false;
+        done.length = 0;
+        for (const k of Object.keys(stats)) stats[k] = 0;
+        render();
+      });
+    };
+    const bindTop = () => {
+      for (const b of $$('[data-x]', el)) b.onclick = close;
+      const back = $('[data-back]', el);
+      back.disabled = !done.length;
+      back.onclick = stepBack;
+    };
+    const next = () => {
+      turn = 0;
+      if (pos + 1 < ids.length) { pos++; render(); } else end();
+    };
+    // a decision: shown done at once, sent in the background
+    const decide = (what, arg) => {
+      const c = cur();
+      if (!c || ended || undoing) return;
+      const entry = { id: c.id, what, act: null };
+      done.push(entry);
+      if (what === 'later') {
+        putOff.set(c.id, ++putN);
+        stats.later++;
+      } else {
+        stats[what]++;
+        C.counts[kind] = Math.max(0, (C.counts[kind] || 1) - 1);
+        drawCounts();
+        pending.add(c.id);
+        entry.act = later(async () => {
+          const r = await (what === 'rotate' ? ACTS.rotate(c, arg) : what === 'keep' ? ACTS.keep(kind, c) : what === 'trash' ? ACTS.trash(c) : ACTS.move(c));
+          if (!r) { // it failed: the message said why; the summary of a round over says so too
+            entry.failed = true;
+            stats[what]--; C.counts[kind]++; drawCounts();
+            if (ended && el.isConnected) end();
+          }
+          else reloadSoon();
+          pending.delete(c.id); // settled: the server's list says now
+          return r;
+        });
+      }
+      next();
+    };
+    // back: the file before, its decision undone
+    const stepBack = async () => {
+      const e = done[done.length - 1];
+      if (!e || undoing) return;
+      if (e.what === 'later') { putOff.delete(e.id); stats.later--; } else {
+        undoing = true; // no new decision meanwhile
+        const r = await e.act;
+        // a decision that failed changed nothing; one whose undo fails stays (the message says why)
+        const u = r && await later(() => r.undo());
+        undoing = false;
+        if (r && !u) return;
+        if (u) { stats[e.what]--; C.counts[kind]++; drawCounts(); reloadSoon(); }
+      }
+      done.pop();
+      const i = ids.indexOf(e.id);
+      if (i >= 0) pos = i;
+      ended = false;
+      turn = 0;
+      render();
+    };
+    // the picture as big as it goes, turned as chosen
+    const fit = () => {
+      const img = $('.cl-img', el), stage = $('.dp-stage', el);
+      if (!img || !stage || !img.naturalWidth) return;
+      const sw = stage.clientWidth, sh = stage.clientHeight;
+      const side = turn % 180 !== 0;
+      const w = img.naturalWidth, h = img.naturalHeight;
+      const s = Math.min(sw / (side ? h : w), sh / (side ? w : h));
+      img.style.width = `${w * s}px`;
+      img.style.height = `${h * s}px`;
+      img.style.transform = `translate(-50%, -50%) rotate(${turn}deg)`;
+    };
+    const render = () => {
+      if (ended) { end(); return; }
+      const c = cur();
+      if (!c) { end(); return; }
+      if (kind === 'orient' && !turn) turn = c.turn;
+      const when = c.taken ? `${SK.fmtDay(c.taken)} ${SK.fmtTime(c.taken)}` : '';
+      const turns = kind === 'orient' ? `<div class="cl-turns" role="group" aria-label="${esc(t('Drehen'))}">${[[270, 'rotl', '90° nach links', 'L'], [180, 'refresh', '180°', 'U'], [90, 'rotate', '90° nach rechts', 'R']].map(([deg, ic, l, key]) =>
+        `<button type="button" data-turn="${deg}" class="${turn === deg ? 'on' : ''}" title="${esc(t(l))} (${key})">${icon(ic)}<span>${esc(t(l))}</span>${deg === c.turn ? `<em>${esc(t('Vorschlag'))}</em>` : ''}</button>`).join('')}</div>` : '';
+      const [noLabel, yesLabel, yesIcon] = {
+        orient: [t('So lassen'), t('Drehen'), 'rotate'],
+        small: [t('Behalten'), t('Löschen'), 'trash'],
+        docs: [t('Kein Dokument'), t('Zu den Dokumenten'), 'file'],
+      }[kind];
+      el.innerHTML = `${top}
+        <div class="dp-stage cl-stage" title="${esc(t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false" src="${large(c)}">
+          <div class="dp-info"><div class="grow"><b>${[dims(c) && `<span>${esc(dims(c))}</span>`, kind === 'small' && esc(SK.fmtSize(c.size || 0)),
+            kind === 'docs' && `<span class="cl-why">${esc(docWhy(c.why))}</span>`].filter(Boolean).join('<i>·</i>')}</b>
+            <small>${esc([when, c.album, c.name].filter(Boolean).join(' · '))}</small></div></div></div>
+        ${turns}
+        <div class="dp-qacts">${kind === 'docs' ? `<span class="dp-sum">${esc(t('Nach {d}', { d: `${c.root}/${c.dir}` }))}</span>` : ''}
+          <div class="dp-qbtns"><button type="button" data-keep title="${esc(noLabel)} (K)">${esc(noLabel)}</button>
+          <button type="button" data-later title="${esc(t('Später entscheiden'))} (→)">${esc(t('Später'))}</button>
+          <button type="button" class="primary" data-yes title="${esc(yesLabel)} (Enter)">${icon(yesIcon)}<span>${esc(yesLabel)}</span></button></div></div>`;
+      bindTop();
+      $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
+      const img = $('.cl-img', el);
+      img.onload = fit;
+      if (img.complete) fit();
+      $('.dp-stage', el).onclick = openViewer;
+      for (const b of $$('[data-turn]', el)) b.onclick = () => setTurn(+b.dataset.turn);
+      $('[data-keep]', el).onclick = () => decide('keep');
+      $('[data-later]', el).onclick = () => decide('later');
+      $('[data-yes]', el).onclick = yes;
+    };
+    const yes = () => {
+      if (kind === 'orient') decide('rotate', turn || cur()?.turn);
+      else decide(kind === 'small' ? 'trash' : 'move');
+    };
+    const setTurn = (deg) => {
+      turn = deg;
+      for (const b of $$('[data-turn]', el)) b.classList.toggle('on', +b.dataset.turn === turn);
+      fit();
+    };
+    const openViewer = () => {
+      const it = itemOf(cur() || {});
+      if (it) SK.Viewer.open([it], 0);
+    };
+    const onResize = () => fit();
+    const onKey = (e) => {
+      if (!el.isConnected) { removeEventListener('keydown', onKey, true); removeEventListener('resize', onResize); return; }
+      if (SK.Viewer.open_ || $('.adm-dlg') || $('.adm-menu') || SK.isTyping(e.target)) return;
+      if (e.key === 'Escape') close();
+      else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') { if (done.length) stepBack(); }
+      else if (ended) return;
+      else if (e.key === 'Enter') yes();
+      else if (e.key === 'k' || e.key === 'K') decide('keep');
+      else if (e.key === 'ArrowRight') decide('later');
+      else if (e.key === 'o' || e.key === 'O') openViewer();
+      else if (kind === 'orient' && /^[lLrRuU]$/.test(e.key)) setTurn({ l: 270, r: 90, u: 180 }[e.key.toLowerCase()]);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    addEventListener('keydown', onKey, true);
+    addEventListener('resize', onResize);
+    full = { close };
+    render();
+  }
+
+  // ---------------------------------------------------------------------------
+  // quick rounds and the sidebar
+  // ---------------------------------------------------------------------------
+  const aiOn = () => S.config?.ai === 'on';
+  SK.Quick.add({ key: 'dupes', order: 30, icon: 'dupes', label: 'Duplikate prüfen', hint: 'Doppelte Fotos und Videos: die beste Kopie behalten',
+    can: () => admin() && S.status?.dupeMode !== 'off', run: () => SK.dupes?.round(), count: () => SK.dupes?.count() ?? Promise.resolve(null) });
+  for (const [k, d] of Object.entries(KIND)) {
+    SK.Quick.add({ key: k, order: d.order, icon: d.icon, label: d.quick, hint: d.hint,
+      can: () => admin() && (k === 'small' || aiOn() || (k === 'docs' && S.config?.ocr && S.config.ocr !== 'off') || C.counts[k] > 0),
+      run: () => round(k), count: async () => { await loadStatus(); return C.counts[k] ?? null; } });
+  }
+
+  const anchor = $('#nav a[data-v="papierkorb"]') || $('#nav a[data-v="favoriten"]');
+  anchor?.insertAdjacentHTML('afterend',
+    `<a href="#/aufraeumen" data-v="aufraeumen" data-need="admin">${icon('broom')}<span>${esc(t('Aufräumen'))}</span><em class="count" id="cleanCount"></em></a>`);
+  new MutationObserver(() => { if (admin()) loadStatus(true); }).observe(document.body, { attributes: true, attributeFilter: ['data-role'] });
+  setInterval(() => { if (admin() && !document.hidden) loadStatus(true); }, 120000);
+})();

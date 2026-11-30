@@ -344,6 +344,11 @@
             ${[['strict', t('streng – nur sehr sichere Treffer')], ['normal', t('normal')], ['loose', t('großzügig – mehr Treffer, mehr prüfen')]].map(([v, l]) => `<option value="${v}" ${(C.dupes?.sensitivity || 'normal') === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select>${lockNote('dupes.sensitivity')}</label>
           ${numField('dupes.similar_minutes', t('Serie: höchstens so viele Minuten zwischen zwei Fotos'), 1, 1440, 1, defaultNote('dupes.similar_minutes'))}
+          <div class="row2">
+            ${numField('cleanup.small_width', t('Kleine Bilder: schmaler als (Pixel)'), 16, 4000, 1, defaultNote('cleanup.small_width'))}
+            ${numField('cleanup.small_height', t('und niedriger als (Pixel)'), 16, 4000, 1, defaultNote('cleanup.small_height'))}
+          </div>
+          <p class="muted small">${t('Solche Fotos sind meist Vorschaubilder; Admins finden sie unter Aufräumen → Kleine Bilder.')}</p>
           <label class="field"><span>${t('Ordner mit Dokumenten (Scans, Belege; standardmäßig ausgeblendet, kommagetrennt)')}</span>
           <input id="fdocs" value="${esc((C.library.documents || []).join(', '))}" ${dis('library.documents')}>${lockNote('library.documents')}</label>
           <label class="field"><span>${t('Diese Datei- und Ordnernamen auslassen (Muster, kommagetrennt)')}</span>
@@ -777,6 +782,10 @@
             <label class="check"><input type="checkbox" data-lang="de" ${langs.includes('de') ? 'checked' : ''} ${dis('ai.languages')}><span>${t('Deutsch')}</span></label>
             <label class="check"><input type="checkbox" data-lang="en" ${langs.includes('en') ? 'checked' : ''} ${dis('ai.languages')}><span>${t('Englisch')}</span></label>
           </div></div>
+        <label class="field"><span>${t('Eigene Anweisungen für die Beschreibungen')}</span>
+          <textarea id="ainstr" rows="5" maxlength="4000" placeholder="${esc(t('z. B. „Fotos vom Haus am See bekommen das Stichwort seehaus.“ oder „Steht in einer Notiz Kita, ist der Kindergarten Sonnenschein gemeint.“'))}" ${dis('ai.instructions')}>${esc(C.ai.instructions || '')}</textarea>
+          ${lockNote('ai.instructions')}${fieldHelp(t('Gehen mit jeder Beschreibung an das Modell: besondere Stichwörter, was bestimmte Notizen bedeuten, wie Orte heißen. Gilt für neue Beschreibungen.'))}</label>
+        <p class="muted small">${t('Erkannte Personen (mit Spitzname und Geschlecht), Notizen und erkannter Text gehen mit. Ändern sie sich, wird die Beschreibung neu gemacht.')}</p>
         <div class="addrow"><button class="btn primary" id="atest">${t('Beschreibung testen')}</button></div>
         <div class="stat" id="ares"></div>
         <p class="muted small">${t('Der Test schickt ein kleines gezeichnetes Bild, kein Foto. Für Bilder braucht es ein Modell, das Bilder versteht (z.B. {m}).', { m: '<code>Qwen3.8-27B-NVFP4</code>' })}</p>`}
@@ -916,6 +925,7 @@
     if (model) {
       model.oninput = model.onchange = () => { C.ai.model = model.value.trim(); validate(); };
       $('#awork', el).oninput = (e) => { C.ai.workers = Math.max(1, Math.min(16, +e.target.value || 1)); };
+      $('#ainstr', el).oninput = (e) => { C.ai.instructions = e.target.value; };
       for (const c of $$('[data-lang]', el)) c.onchange = () => {
         const l = $$('[data-lang]', el).filter((x) => x.checked).map((x) => x.dataset.lang);
         if (!l.length) { c.checked = true; return; }

@@ -35,6 +35,7 @@ type Config struct {
 	Faces   Faces   `yaml:"faces" json:"faces"`
 	AI      AI      `yaml:"ai" json:"ai"`
 	Dupes   Dupes   `yaml:"dupes" json:"dupes"`
+	Cleanup Cleanup `yaml:"cleanup" json:"cleanup"`
 	UI      UI      `yaml:"ui" json:"ui"`
 	Backup  Backup  `yaml:"backup" json:"backup"`
 	Worker  Worker  `yaml:"worker" json:"worker"`
@@ -384,6 +385,9 @@ type AI struct {
 	// sound (e.g. cohere-transcribe-03-2026); empty: no second try.
 	SpeechFallback string `yaml:"speech_fallback" json:"speech_fallback"`
 	SpeechWorkers  int    `yaml:"speech_workers" json:"speech_workers"`
+	// Instructions are added to every description request: special tags,
+	// what certain notes mean, how to call places … (free text).
+	Instructions string `yaml:"instructions" json:"instructions"`
 }
 
 // Used reports whether anything is sent to the service (descriptions, text
@@ -401,6 +405,14 @@ type Dupes struct {
 	Sensitivity string `yaml:"sensitivity" json:"sensitivity"`
 	// SimilarMinutes: photos of a series are at most this far apart.
 	SimilarMinutes int `yaml:"similar_minutes" json:"similar_minutes"`
+}
+
+// Cleanup is what the cleanup page looks for.
+type Cleanup struct {
+	// SmallWidth, SmallHeight: a photo narrower than SmallWidth and lower
+	// than SmallHeight pixels is likely a thumbnail.
+	SmallWidth  int `yaml:"small_width" json:"small_width"`
+	SmallHeight int `yaml:"small_height" json:"small_height"`
 }
 
 // MittwaldAIURL is the OpenAI-compatible endpoint of mittwald AI hosting.
@@ -474,7 +486,8 @@ func Defaults() *Config {
 		AI: AI{Mode: "off", URL: MittwaldAIURL, Model: "Qwen3.8-27B-NVFP4", Workers: 2, Languages: []string{"de", "en"}, ImageSize: 1024,
 			OCR: "off", OCRModel: "GLM-OCR", OCRWorkers: 2,
 			Speech: "off", SpeechModel: "whisper-large-v3-turbo", SpeechFallback: "cohere-transcribe-03-2026", SpeechWorkers: 2},
-		Dupes: Dupes{Mode: "on", Sensitivity: "normal", SimilarMinutes: 10},
+		Dupes:   Dupes{Mode: "on", Sensitivity: "normal", SimilarMinutes: 10},
+		Cleanup: Cleanup{SmallWidth: 500, SmallHeight: 500},
 		UI: UI{Title: "Schuhkarton", Theme: "system", Logo: LogoList{Logos[0]}, LogoChange: "daily", Language: "auto",
 			MapTiles: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", MapAttribution: "© OpenStreetMap"},
 		Backup: Backup{Interval: "24h", Originals: true, Cache: true, Config: true},
@@ -564,6 +577,13 @@ func (c *Config) normalize() {
 	if c.Dupes.SimilarMinutes <= 0 {
 		c.Dupes.SimilarMinutes = d.Dupes.SimilarMinutes
 	}
+	if c.Cleanup.SmallWidth <= 0 {
+		c.Cleanup.SmallWidth = d.Cleanup.SmallWidth
+	}
+	if c.Cleanup.SmallHeight <= 0 {
+		c.Cleanup.SmallHeight = d.Cleanup.SmallHeight
+	}
+	c.AI.Instructions = strings.TrimSpace(c.AI.Instructions)
 	c.AI.URL = strings.TrimRight(cmpOr(strings.TrimSpace(c.AI.URL), d.AI.URL), "/")
 	c.AI.Model = cmpOr(strings.TrimSpace(c.AI.Model), d.AI.Model)
 	c.AI.APIKeyEnv = strings.TrimPrefix(strings.TrimSpace(c.AI.APIKeyEnv), "$")
@@ -740,6 +760,7 @@ func (c *Config) Validate() error {
 		{"media.thumb_size", c.Media.ThumbSize, 64, 2000}, {"media.preview_size", c.Media.PreviewSize, 256, 8192},
 		{"media.jpeg_quality", c.Media.JPEGQuality, 1, 100}, {"media.video_preview_size", c.Media.VideoPreviewSize, 64, 1080},
 		{"ai.image_size", c.AI.ImageSize, 256, 4096}, {"dupes.similar_minutes", c.Dupes.SimilarMinutes, 1, 1440},
+		{"cleanup.small_width", c.Cleanup.SmallWidth, 16, 4000}, {"cleanup.small_height", c.Cleanup.SmallHeight, 16, 4000},
 	} {
 		if r.v != 0 && (r.v < r.min || r.v > r.max) { // 0: the default
 			errs = append(errs, fmt.Sprintf("%s %d: zwischen %d und %d", r.key, r.v, r.min, r.max))

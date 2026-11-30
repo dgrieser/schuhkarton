@@ -313,6 +313,9 @@ func (l *Library) recognizeOne(ctx context.Context, it *Item) error {
 	}
 	l.recogPub.Unlock()
 	l.kickXMP()
+	if o.Text != "" {
+		l.kickAI() // the description reads the text
+	}
 	tokens, failed, err := l.translateOCR(ctx, it, o)
 	if err != nil {
 		j.tokens.Add(int64(o.Tokens)) // the text is kept; its translation waits for the next pass
