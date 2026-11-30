@@ -89,6 +89,8 @@ type Options struct {
 	OCR    OCROptions    // text recognition; empty Model or Scope: off
 	Speech SpeechOptions // speech recognition in videos; empty Model: off
 	Dupes  DupeOptions   // the search for duplicates
+	// Cleanup: what counts as a small photo (cleanup.go)
+	Cleanup CleanupOptions
 	// Window: the background work (thumbnails, faces, remote jobs, metadata,
 	// duplicates, import) runs only inside it; zero: any time.
 	Window schedule.Window
@@ -281,6 +283,14 @@ type Status struct {
 	XMPFail  int64   `json:"xmpFail"`
 	XMPError string  `json:"xmpError,omitempty"`
 	XMPRate  float64 `json:"xmpRate,omitempty"`
+	// The picture check (cleanup.go), progress like AI*.
+	CheckOn     bool    `json:"checkOn"`
+	CheckDone   int64   `json:"checkDone"`
+	CheckTodo   int64   `json:"checkTodo"`
+	CheckFail   int64   `json:"checkFail"`
+	CheckError  string  `json:"checkError,omitempty"`
+	CheckPaused int64   `json:"checkPausedUntil,omitempty"`
+	CheckRate   float64 `json:"checkRate,omitempty"`
 	// Duplicates: hashed photos of all, and the groups found.
 	DupeMode   string `json:"dupeMode"`
 	DupeDone   int64  `json:"dupeDone"`
@@ -343,6 +353,9 @@ type Library struct {
 	dupe      dupeStore
 	marks     markStore // guarded by favMu
 	notes     noteStore
+	clean     cleanupStore  // picture checks and cleanup decisions (cleanup.go)
+	checkJob  remoteJob     // the picture check: turned the wrong way, documents
+	kindWake  chan struct{} // guess what named people are (personinfo.go)
 
 	opMu         sync.Mutex // one admin operation (edit, rotate, move, trash) at a time
 	rules        atomic.Pointer[compiledRules]
@@ -460,7 +473,14 @@ func Open(opt Options) (*Library, error) {
 		l.aiJob.wake = make(chan struct{}, 1)
 		l.aiJob.urgentWake = make(chan struct{}, 1)
 		l.aiJob.name, l.aiJob.kind = "descriptions", schedule.JobAI
+		// the picture check asks the same model, in the same window
+		l.checkJob.client = newAIClient(opt.AI)
+		l.checkJob.wake = make(chan struct{}, 1)
+		l.checkJob.urgentWake = make(chan struct{}, 1)
+		l.checkJob.name, l.checkJob.kind = "picture check", schedule.JobAI
+		l.kindWake = make(chan struct{}, 1)
 	}
+	l.loadCleanup()
 	l.loadOCR()
 	if o := opt.OCR; o.Model != "" && o.URL != "" && (o.Scope == "documents" || o.Scope == "all") {
 		l.ocrJob.client = newAIClient(AIOptions{URL: o.URL, Key: o.Key, Model: o.Model, Workers: o.Workers})
@@ -550,6 +570,9 @@ func (l *Library) Close() {
 		l.logf("%v", err)
 	}
 	if err := l.saveOCR(); err != nil {
+		l.logf("%v", err)
+	}
+	if err := l.saveCleanup(); err != nil {
 		l.logf("%v", err)
 	}
 	if err := l.saveDupes(); err != nil {
@@ -743,6 +766,13 @@ func (l *Library) Status() Status {
 		s.SpeechError, _ = j.err.Load().(string)
 		s.SpeechPaused = j.paused.Load()
 		s.SpeechRate = j.rate.perHour(time.Now())
+	}
+	if j := &l.checkJob; j.client != nil {
+		s.CheckOn = true
+		s.CheckDone, s.CheckTodo, s.CheckFail = j.done.Load(), j.todo.Load(), j.fail.Load()
+		s.CheckError, _ = j.err.Load().(string)
+		s.CheckPaused = j.paused.Load()
+		s.CheckRate = j.rate.perHour(time.Now())
 	}
 	if j := &l.xmpJob; j.on {
 		s.XMPOn = true
@@ -1161,6 +1191,7 @@ func (l *Library) RenameKeys(pairs map[string]string) error {
 	l.renameSpeech(pairs)
 	l.renameDupes(pairs)
 	l.renameNotes(pairs)
+	l.renameCleanup(pairs)
 	l.favMu.Lock()
 	defer l.favMu.Unlock()
 	if l.renameMarks(pairs) {

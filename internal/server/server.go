@@ -104,6 +104,7 @@ func New(ctx context.Context, o Options) http.Handler {
 	s.socialRoutes(mux)
 	s.trashRoutes(mux)
 	s.adminRoutes(mux, s.requireAdmin)
+	s.cleanupRoutes(mux, s.requireAdmin)
 	s.rulesRoutes(mux, s.requireAdmin)
 	if o.Setup != nil {
 		mux.Handle("/setup", o.Setup)
@@ -228,7 +229,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		st.Import, st.Unreadable = nil, nil // folder paths and file errors are for admins
 		// that something failed shows to everybody, what exactly (addresses
 		// of services, paths) only to admins
-		for _, e := range []*string{&st.FaceErr, &st.AIError, &st.OCRError, &st.SpeechError, &st.XMPError, &st.RulesError} {
+		for _, e := range []*string{&st.FaceErr, &st.AIError, &st.OCRError, &st.SpeechError, &st.XMPError, &st.CheckError, &st.RulesError} {
 			if *e != "" {
 				*e = "Fehler"
 			}
@@ -425,7 +426,7 @@ func (s *Server) people(w http.ResponseWriter, r *http.Request) {
 	if st.FaceErr != "" && !isAdmin(r) {
 		st.FaceErr = "Fehler" // the text names the address of the face service
 	}
-	writeJSON(w, r, map[string]any{"people": s.lib.People(), "pending": s.lib.PendingNames(), "mode": st.FaceMode, "detection": st.FaceOK,
+	writeJSON(w, r, map[string]any{"people": s.lib.People(), "pending": s.lib.PendingNames(), "info": s.lib.PeopleInfo(), "mode": st.FaceMode, "detection": st.FaceOK,
 		"recognition": st.FaceRec, "error": st.FaceErr, "faces": st.Faces, "faceTodo": st.FaceTodo})
 }
 

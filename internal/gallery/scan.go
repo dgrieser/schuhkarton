@@ -323,6 +323,7 @@ func (l *Library) Scan(ctx context.Context) error {
 	l.firstOnce.Do(func() { close(l.firstScan) })
 	l.media.kick()
 	l.kickAI()
+	l.kickCheck()
 	l.ocrJob.kick()
 	l.speechJob.kick()
 	l.kickXMP()

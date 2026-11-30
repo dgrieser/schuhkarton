@@ -36,6 +36,9 @@ type AIOptions struct {
 	Languages []string // de, en
 	ImageSize int      // long edge of the image sent
 	Thinking  bool     // let reasoning models think first
+	// Instructions from the admin, added to every description request
+	// (special tags, what certain notes mean …)
+	Instructions string
 }
 
 // AIInfo is what the model said about one photo. It lives in ai.json,
@@ -58,6 +61,11 @@ type AIInfo struct {
 	Tried int64 `json:"tried,omitempty"`
 	// Err is the last failure for this file; it is tried again after ai.retry_failed.
 	Err string `json:"err,omitempty"`
+	// Ctx is the signature of what the model got besides the picture
+	// (aicontext.go); the description is made again when that changes.
+	// CtxTry: when making it again failed (the old one is kept meanwhile).
+	Ctx    string `json:"ctx,omitempty"`
+	CtxTry int64  `json:"ctxTry,omitempty"`
 }
 
 // ok reports a usable description.
@@ -224,6 +232,9 @@ func (l *Library) aiTask() jobTask {
 			case a.ok() && it.Kind == Video && l.media.ffmpeg != "" &&
 				(a.From == "" || a.From == "frame" && now.Sub(time.Unix(a.Tried, 0)) >= aiRetryFrame):
 				return false, false // described from one frame: now from the video
+			case a.ok() && a.Ctx != l.aiFacts(it).sig() && !l.recognizedPinned(ChAI, it) &&
+				(a.CtxTry == 0 || now.Sub(time.Unix(a.CtxTry, 0)) >= l.retryFailed()):
+				return false, false // people, notes or text changed: made again
 			case a.ok():
 				return true, false
 			case a != nil && a.Err != "" && now.Sub(time.Unix(a.At, 0)) < l.retryFailed():
@@ -259,6 +270,7 @@ func (l *Library) describeOne(ctx context.Context, it *Item) error {
 			return err
 		}
 	}
+	facts := l.aiFacts(it)
 	img, err := l.jobImage(ctx, it, l.opt.AI.ImageSize, false)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -269,20 +281,20 @@ func (l *Library) describeOne(ctx context.Context, it *Item) error {
 			return nil
 		}
 		l.logf("describe %s: %v", it.Rel, err)
-		l.setAI(it, &AIInfo{Err: err.Error(), At: time.Now().Unix()})
-		j.handled(true, 0)
+		l.aiFailed(it, &AIInfo{Err: err.Error(), At: time.Now().Unix()})
 		return nil
 	}
-	info, err := j.client.describe(ctx, img)
+	w, h := jpegSize(img)
+	info, err := j.client.describe(ctx, img, facts.text("photo", w, h), len(facts.People) > 0)
 	if err != nil {
 		if stop := jobStop(ctx, err); stop != nil {
 			return stop
 		}
 		l.logf("describe %s: %v", it.Rel, err)
-		l.setAI(it, &AIInfo{Err: err.Error(), At: time.Now().Unix(), Model: j.client.opt.Model})
-		j.handled(true, 0)
+		l.aiFailed(it, &AIInfo{Err: err.Error(), At: time.Now().Unix(), Model: j.client.opt.Model})
 		return nil
 	}
+	info.Ctx = facts.sig()
 	if it.Kind == Video && l.media.ffmpeg != "" {
 		info.From, info.Tried = "frame", time.Now().Unix() // the clip could not be made
 	}
@@ -294,6 +306,28 @@ func (l *Library) describeOne(ctx context.Context, it *Item) error {
 	j.handled(false, info.Tokens)
 	l.kickXMP()
 	return nil
+}
+
+// aiFailed records a failed description; one there already stays (made
+// again for new facts), tried again after ai.retry_failed.
+func (l *Library) aiFailed(it *Item, failed *AIInfo) {
+	if old := l.AIOf(it); old != nil {
+		old.CtxTry = time.Now().Unix()
+		l.setAI(it, old)
+		l.aiJob.handled(false, 0)
+		return
+	}
+	l.setAI(it, failed)
+	l.aiJob.handled(true, 0)
+}
+
+// jpegSize returns the size of a JPEG (0, 0 when it cannot be read).
+func jpegSize(b []byte) (int, int) {
+	c, err := jpeg.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		return 0, 0
+	}
+	return c.Width, c.Height
 }
 
 // jobImage returns a JPEG of what the viewer shows, at most n pixels on the
@@ -472,7 +506,8 @@ const aiSystem = "You write search metadata for photos and videos in a private f
 
 // prompt asks for the description of a photo; subject "video" asks for a
 // video, extra adds rules about what the model gets.
-func (c *aiClient) prompt(subject string, extra ...string) string {
+// named: the people recognized are named in extra.
+func (c *aiClient) prompt(subject string, named bool, extra ...string) string {
 	de, en := false, false
 	for _, l := range c.opt.Languages {
 		de = de || l == "de"
@@ -508,6 +543,9 @@ func (c *aiClient) prompt(subject string, extra ...string) string {
 		people = "- people: the most people visible at the same time (0 if none).\n"
 		names = "- Never identify people by their looks (names only from spoken words)"
 	}
+	if named {
+		names = "- Name only the people recognized above, with the names given; never identify anybody else by their looks"
+	}
 	return "Describe this " + subject + " for a search index.\n" + strings.Join(extra, "") +
 		"Return JSON: {" + strings.Join(keys, ", ") + "}\n" +
 		strings.Join(rules, "\n") + "\n" +
@@ -517,12 +555,21 @@ func (c *aiClient) prompt(subject string, extra ...string) string {
 		"text) when it is not an ordinary photo.\n" +
 		people +
 		names + " and never guess the age of adults or anybody's ethnicity; say child, baby, woman, man, group.\n" +
-		"- If there is readable text, say what kind of text it is instead of copying it."
+		"- If there is readable text, say what kind of text it is instead of copying it." + c.instructions()
+}
+
+// instructions are the admin's own rules for descriptions ("" without).
+func (c *aiClient) instructions() string {
+	in := strings.TrimSpace(c.opt.Instructions)
+	if in == "" {
+		return ""
+	}
+	return "\nInstructions of the library's owner (follow them; they come before the rules above where they differ):\n" + in
 }
 
 // describe sends one JPEG and parses the answer.
-func (c *aiClient) describe(ctx context.Context, img []byte) (*AIInfo, error) {
-	return c.ask(ctx, c.prompt("photo"), imagePart(img))
+func (c *aiClient) describe(ctx context.Context, img []byte, facts string, named bool) (*AIInfo, error) {
+	return c.ask(ctx, c.prompt("photo", named, facts), imagePart(img))
 }
 
 func imagePart(jpg []byte) any {
@@ -765,7 +812,7 @@ func TestAI(ctx context.Context, o AIOptions, describe bool) AITest {
 		return res
 	}
 	t0 := time.Now()
-	info, err := c.describe(ctx, testPicture())
+	info, err := c.describe(ctx, testPicture(), "", false)
 	res.Ms = time.Since(t0).Milliseconds()
 	if err != nil {
 		res.Error = err.Error()

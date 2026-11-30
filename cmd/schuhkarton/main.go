@@ -273,6 +273,7 @@ func libOptions(cfg *config.Config) gallery.Options {
 		Import:      importOptions(cfg),
 		Dupes: gallery.DupeOptions{Off: cfg.Dupes.Mode == "off", Sensitivity: cfg.Dupes.Sensitivity,
 			SimilarWindow: time.Duration(cfg.Dupes.SimilarMinutes) * time.Minute},
+		Cleanup: gallery.CleanupOptions{SmallWidth: cfg.Cleanup.SmallWidth, SmallHeight: cfg.Cleanup.SmallHeight},
 	}
 }
 
@@ -324,7 +325,7 @@ func aiOptions(cfg *config.Config) gallery.AIOptions {
 		return gallery.AIOptions{}
 	}
 	return gallery.AIOptions{URL: cfg.AI.URL, Key: cfg.AI.Key(), Model: cfg.AI.Model, Workers: cfg.AI.Workers,
-		Languages: cfg.AI.Languages, ImageSize: cfg.AI.ImageSize, Thinking: cfg.AI.Thinking}
+		Languages: cfg.AI.Languages, ImageSize: cfg.AI.ImageSize, Thinking: cfg.AI.Thinking, Instructions: cfg.AI.Instructions}
 }
 
 func runServe(cmd string, args []string) error {

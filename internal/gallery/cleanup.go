@@ -1,0 +1,661 @@
+package gallery
+
+// Cleanup: photos that are likely turned the wrong way, photos too small to
+// be more than thumbnails, and documents among the photos. A background job
+// (the picture check) shows each photo without faces to the description
+// model: four copies of it, turned, and the question which one is upright
+// and whether it is a document. Small photos need no job: their size is in
+// the index. What an admin left as it is ("keep") is remembered per file.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// The kinds of cleanup.
+const (
+	CleanOrient = "orient" // turned the wrong way
+	CleanSmall  = "small"  // too small: likely a thumbnail
+	CleanDocs   = "docs"   // a document among the photos
+)
+
+// CleanupKinds lists the kinds of cleanup a candidate list exists for.
+var CleanupKinds = []string{CleanOrient, CleanSmall, CleanDocs}
+
+// Default size below which a photo counts as small (both edges below).
+const (
+	DefaultSmallWidth  = 500
+	DefaultSmallHeight = 500
+)
+
+// CleanupOptions configure what counts as small.
+type CleanupOptions struct {
+	SmallWidth, SmallHeight int // a photo narrower and lower than this is small (0: the defaults)
+}
+
+func (o CleanupOptions) small() (w, h int) {
+	return cmpInt(o.SmallWidth, DefaultSmallWidth), cmpInt(o.SmallHeight, DefaultSmallHeight)
+}
+
+// checkInfo is what the picture check found out about one photo.
+type checkInfo struct {
+	Turn int     `json:"turn,omitempty"` // clockwise degrees that make it upright: 0, 90, 180, 270
+	Sure float64 `json:"sure,omitempty"` // how sure the model was of Turn (0..1)
+	// Shown: how the photo was shown when it was checked (its orientation
+	// and an admin rotation, composeOrient); turned since, it is not listed
+	Shown int    `json:"shown,omitempty"`
+	Doc   bool   `json:"doc,omitempty"`  // a document, not a photo
+	Kind  string `json:"kind,omitempty"` // what kind of document (receipt, letter …)
+	// Model, At: who checked and when; Err: why it failed (tried again after ai.retry_failed)
+	Model string `json:"model,omitempty"`
+	At    int64  `json:"at"`
+	Err   string `json:"err,omitempty"`
+}
+
+// cleanupStore keeps the checks and the decisions in cleanup.json, keyed
+// like favorites (root name + "/" + rel).
+type cleanupStore struct {
+	mu     sync.Mutex
+	check  map[string]*checkInfo
+	keep   map[string]map[string]int64 // kind -> file -> when it was left as it is
+	dirty  atomic.Bool
+	saveMu sync.Mutex
+	ver    atomic.Int64 // changes with every check and decision
+}
+
+type cleanupFile struct {
+	Version int                         `json:"version"`
+	Check   map[string]*checkInfo       `json:"check"`
+	Keep    map[string]map[string]int64 `json:"keep"`
+}
+
+func (l *Library) loadCleanup() {
+	c := &l.clean
+	c.check, c.keep = map[string]*checkInfo{}, map[string]map[string]int64{}
+	b, err := os.ReadFile(filepath.Join(l.opt.CacheDir, "cleanup.json"))
+	if err != nil {
+		return
+	}
+	var f cleanupFile
+	if json.Unmarshal(b, &f) != nil {
+		return
+	}
+	if f.Check != nil {
+		c.check = f.Check
+	}
+	if f.Keep != nil {
+		c.keep = f.Keep
+	}
+}
+
+func (l *Library) saveCleanup() error {
+	c := &l.clean
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	if !c.dirty.Swap(false) {
+		return nil
+	}
+	c.mu.Lock()
+	b, err := json.Marshal(cleanupFile{Version: 1, Check: c.check, Keep: c.keep})
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(filepath.Join(l.opt.CacheDir, "cleanup.json"), b); err != nil {
+		c.dirty.Store(true)
+		return fmt.Errorf("cleanup.json: %w", err)
+	}
+	return nil
+}
+
+// markCleanDirty saves a while later (checks); now: decisions by hand go
+// to disk at once.
+func (l *Library) markCleanDirty(now bool) {
+	l.clean.ver.Add(1)
+	if now {
+		l.clean.dirty.Store(true)
+		if err := l.saveCleanup(); err != nil {
+			l.logf("%v", err)
+		}
+		return
+	}
+	if l.clean.dirty.Swap(true) {
+		return
+	}
+	time.AfterFunc(resultsEvery, func() {
+		if err := l.saveCleanup(); err != nil {
+			l.logf("%v", err)
+		}
+	})
+}
+
+// renameCleanup moves checks and decisions to new keys ("" drops them).
+func (l *Library) renameCleanup(pairs map[string]string) {
+	c := &l.clean
+	c.mu.Lock()
+	changed := false
+	for from, to := range pairs {
+		if ci, ok := c.check[from]; ok {
+			delete(c.check, from)
+			if to != "" {
+				c.check[to] = ci
+			}
+			changed = true
+		}
+		for _, m := range c.keep {
+			if at, ok := m[from]; ok {
+				delete(m, from)
+				if to != "" {
+					m[to] = at
+				}
+				changed = true
+			}
+		}
+	}
+	c.mu.Unlock()
+	if changed {
+		l.markCleanDirty(false)
+	}
+}
+
+func (l *Library) checkOf(it *Item) *checkInfo {
+	l.clean.mu.Lock()
+	defer l.clean.mu.Unlock()
+	if ci := l.clean.check[l.favKey(it)]; ci != nil {
+		cp := *ci
+		return &cp
+	}
+	return nil
+}
+
+func (l *Library) setCheck(it *Item, ci *checkInfo) {
+	l.clean.mu.Lock()
+	l.clean.check[l.favKey(it)] = ci
+	l.clean.mu.Unlock()
+	l.markCleanDirty(false)
+}
+
+func (l *Library) kept(kind string, it *Item) bool {
+	l.clean.mu.Lock()
+	defer l.clean.mu.Unlock()
+	_, ok := l.clean.keep[kind][l.favKey(it)]
+	return ok
+}
+
+// CleanupKeep remembers that files stay as they are (undo: forgets it, so
+// they are candidates again).
+func (l *Library) CleanupKeep(kind string, ids []string, undo bool) (int, error) {
+	if !slices.Contains(CleanupKinds, kind) {
+		return 0, fmt.Errorf("unknown kind %q", kind)
+	}
+	n := 0
+	now := time.Now().Unix()
+	l.clean.mu.Lock()
+	m := l.clean.keep[kind]
+	if m == nil {
+		m = map[string]int64{}
+		l.clean.keep[kind] = m
+	}
+	for _, id := range ids {
+		it := l.Get(id)
+		if it == nil {
+			continue
+		}
+		k := l.favKey(it)
+		if undo {
+			if _, ok := m[k]; ok {
+				delete(m, k)
+				n++
+			}
+		} else if _, ok := m[k]; !ok {
+			m[k] = now
+			n++
+		}
+	}
+	l.clean.mu.Unlock()
+	if n > 0 {
+		l.markCleanDirty(true)
+	}
+	return n, nil
+}
+
+// --- candidates -----------------------------------------------------------------
+
+// CleanupItem is one file that is likely worth a look.
+type CleanupItem struct {
+	ID   string  `json:"id"`
+	Turn int     `json:"turn,omitempty"` // orient: clockwise degrees suggested
+	Sure float64 `json:"sure,omitempty"` // orient: how sure the check was
+	W    int     `json:"w,omitempty"`
+	H    int     `json:"h,omitempty"`
+	Size int64   `json:"size,omitempty"`
+	Why  string  `json:"why,omitempty"` // docs: what makes it look like one (a kind, words)
+	// Name, Album, Taken: the file name, its folder (in Root) and when it was taken
+	Name  string `json:"name"`
+	Album string `json:"album"`
+	Taken int64  `json:"taken,omitempty"`
+	// Root, Dir: the library folder; docs: the folder it moves to as a document
+	Root string `json:"root"`
+	Dir  string `json:"dir,omitempty"`
+}
+
+// orientSure: a turn the model is less sure of is not suggested.
+const orientSure = 0.5
+
+// docWords are tags of descriptions that make a photo look like a document.
+var docWords = map[string]string{
+	"document": "document", "dokument": "document", "receipt": "receipt", "kassenbon": "receipt", "quittung": "receipt",
+	"beleg": "receipt", "invoice": "invoice", "rechnung": "invoice", "letter": "letter", "brief": "letter",
+	"form": "form", "formular": "form", "certificate": "certificate", "urkunde": "certificate", "zeugnis": "certificate",
+	"contract": "contract", "vertrag": "contract", "bill": "invoice", "ticket": "ticket", "fahrkarte": "ticket",
+	"scan": "scan", "paper": "paper", "papier": "paper", "page": "page", "seite": "page", "id card": "id card",
+	"ausweis": "id card", "passport": "passport", "reisepass": "passport", "manual": "manual", "anleitung": "manual",
+	"bescheinigung": "certificate", "bescheid": "letter", "statement": "statement", "kontoauszug": "statement",
+}
+
+// docOCRChars: this much recognized text makes a photo look like a document.
+const docOCRChars = 400
+
+// docWhy tells why a photo looks like a document ("" when it does not).
+func (l *Library) docWhy(it *Item, ci *checkInfo) string {
+	if ci != nil && ci.Err == "" && ci.Doc {
+		return cmpStr(ci.Kind, "document")
+	}
+	if a := l.AIOf(it); a != nil {
+		hits := 0
+		var first string
+		for _, t := range append(append([]string(nil), a.TagsEn...), a.TagsDe...) {
+			if w, ok := docWords[strings.ToLower(strings.TrimSpace(t))]; ok {
+				hits++
+				if first == "" {
+					first = w
+				}
+			}
+		}
+		if hits >= 2 || hits == 1 && first != "paper" && first != "page" && first != "scan" && it.Faces == nil {
+			return first
+		}
+	}
+	if o := l.ocrOf(it); o != nil && o.Err == "" && len([]rune(o.Text)) >= docOCRChars && len(it.Faces) == 0 {
+		return "text"
+	}
+	return ""
+}
+
+func cmpStr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// docTarget is the folder a photo moves to as a document: the first
+// documents folder with the photo's folder below it.
+func (l *Library) docTarget(it *Item) (root, dir string) {
+	names := l.opt.DocFolders
+	if names == nil {
+		names = DefaultDocFolders
+	}
+	top := "Dokumente"
+	if len(names) > 0 {
+		top = names[0]
+	}
+	dir = top
+	if it.Album != "" && it.Album != "." {
+		dir = path.Join(top, it.Album)
+	}
+	return l.opt.Roots[it.Root].Name, dir
+}
+
+// FileDocuments hands files just moved to the documents to the filing
+// rules (when they file after edits): the rules for documents take them on.
+// It returns how many went to the rules.
+func (l *Library) FileDocuments(ids []string, by string) int {
+	c := l.rules.Load()
+	if c == nil || !c.Auto || len(c.List) == 0 {
+		return 0
+	}
+	var in []string
+	for _, id := range ids {
+		if it := l.Get(id); it != nil && l.IsDocument(it) {
+			in = append(in, id)
+		}
+	}
+	if len(in) > 0 {
+		l.queueRules(in, by)
+	}
+	return len(in)
+}
+
+// docsOn tells whether documents can be told apart at all (documents
+// folders exist).
+func (l *Library) docsOn() bool { return l.opt.DocFolders == nil || len(l.opt.DocFolders) > 0 }
+
+// CleanupList returns the files of one kind of cleanup, newest first.
+func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
+	if !slices.Contains(CleanupKinds, kind) {
+		return nil, fmt.Errorf("unknown kind %q", kind)
+	}
+	sw, sh := l.opt.Cleanup.small()
+	out := []CleanupItem{}
+	add := func(it *Item, c CleanupItem) {
+		c.ID, c.W, c.H, c.Size = it.ID, it.W, it.H, it.Size
+		c.Name, c.Album, c.Taken, c.Root = path.Base(it.Rel), it.Album, it.Taken, l.opt.Roots[it.Root].Name
+		out = append(out, c)
+	}
+	for _, it := range l.Items() {
+		if it.Kind != Photo || l.unreadable(it) != nil {
+			continue
+		}
+		switch kind {
+		case CleanOrient:
+			ci := l.checkOf(it)
+			if ci == nil || ci.Err != "" || ci.Turn == 0 || ci.Sure < orientSure || ci.Shown != shownOrient(it) || l.kept(kind, it) {
+				continue
+			}
+			add(it, CleanupItem{Turn: ci.Turn, Sure: ci.Sure})
+		case CleanSmall:
+			if it.W <= 0 || it.H <= 0 || it.W >= sw || it.H >= sh || l.kept(kind, it) {
+				continue
+			}
+			add(it, CleanupItem{})
+		case CleanDocs:
+			if !l.docsOn() || l.IsDocument(it) || l.kept(kind, it) {
+				continue
+			}
+			why := l.docWhy(it, l.checkOf(it))
+			if why == "" {
+				continue
+			}
+			_, dir := l.docTarget(it)
+			add(it, CleanupItem{Why: why, Dir: dir})
+		}
+	}
+	return out, nil
+}
+
+// CleanupCounts counts the files of every kind of cleanup.
+func (l *Library) CleanupCounts() map[string]int {
+	out := map[string]int{}
+	for _, k := range CleanupKinds {
+		list, _ := l.CleanupList(k)
+		out[k] = len(list)
+	}
+	return out
+}
+
+// --- the picture check ------------------------------------------------------------
+
+// checkEligible: photos without faces found (with faces the photo is
+// upright and no document), once their faces were looked for.
+func (l *Library) checkEligible(it *Item) bool {
+	if it.Kind != Photo {
+		return false
+	}
+	if l.faces != nil && !it.FacesDone {
+		return false
+	}
+	for _, f := range it.Faces {
+		if !f.Manual && !f.Missing && !f.Twin && f.Score >= 0.9 {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *Library) checkTask() jobTask {
+	return jobTask{
+		workers:  max(1, l.opt.AI.Workers/2),
+		eligible: l.checkEligible,
+		state: func(it *Item, now time.Time) (handled, failed bool) {
+			ci := l.checkOf(it)
+			switch {
+			case ci == nil:
+				return false, false
+			case ci.Err != "" && now.Sub(time.Unix(ci.At, 0)) >= l.retryFailed():
+				return false, false
+			}
+			return true, ci.Err != ""
+		},
+		one:   l.checkOne,
+		save:  l.saveCleanup,
+		first: l.haveThumb,
+	}
+}
+
+// haveThumb returns a test for photos whose thumbnail exists (read in a moment).
+func (l *Library) haveThumb() func(*Item) bool {
+	has := l.haveCached()
+	return func(it *Item) bool { return has(it, VarSmall) }
+}
+
+func (l *Library) checkLoop(ctx context.Context) { l.jobLoop(ctx, &l.checkJob, l.checkTask()) }
+
+func (l *Library) kickCheck() { l.checkJob.kick() }
+
+// checkOne checks one photo; an error only when the whole pass has to stop.
+func (l *Library) checkOne(ctx context.Context, it *Item) error {
+	j := &l.checkJob
+	shown := shownOrient(it) // what the model sees; turned meanwhile, the answer is dropped
+	img, err := l.checkImage(ctx, it)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if isUnreadable(err) {
+			j.handled(true, 0)
+			return nil
+		}
+		l.setCheck(it, &checkInfo{Err: err.Error(), At: time.Now().Unix(), Shown: shownOrient(it)})
+		j.handled(true, 0)
+		return nil
+	}
+	ci, tokens, err := j.client.checkPicture(ctx, img)
+	if err != nil {
+		if stop := jobStop(ctx, err); stop != nil {
+			return stop
+		}
+		l.logf("check %s: %v", it.Rel, err)
+		l.setCheck(it, &checkInfo{Err: err.Error(), At: time.Now().Unix(), Model: j.client.opt.Model, Shown: shownOrient(it)})
+		j.handled(true, 0)
+		return nil
+	}
+	if shownOrient(it) != shown {
+		j.handled(false, tokens) // checked again in the next pass
+		return nil
+	}
+	ci.Shown = shown
+	l.setCheck(it, ci)
+	j.handled(false, tokens)
+	return nil
+}
+
+// shownOrient tells how a photo is turned: its orientation (written into
+// the file by a rotation) with an admin rotation (kept beside it).
+func shownOrient(it *Item) int { return composeOrient(it.Orient, it.Rot) }
+
+// checkSide is the long edge of the copies the model gets.
+const checkSide = 320
+
+// checkImage is the photo as shown, small (its thumbnail when there is one).
+func (l *Library) checkImage(ctx context.Context, it *Item) (image.Image, error) {
+	var b []byte
+	if p, _ := l.cached(it, VarSmall, true); p != "" {
+		b, _ = os.ReadFile(p)
+	}
+	if b == nil {
+		var err error
+		if b, err = l.jobImage(ctx, it, 640, false); err != nil {
+			return nil, err
+		}
+	}
+	img, err := jpeg.Decode(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	return resizeFit(img, checkSide, checkSide), nil
+}
+
+// turnCW turns an image clockwise by 90 degrees.
+func turnCW(img image.Image) *image.RGBA {
+	b := img.Bounds()
+	out := image.NewRGBA(image.Rect(0, 0, b.Dy(), b.Dx()))
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			out.Set(b.Max.Y-1-y, x-b.Min.X, img.At(x, y))
+		}
+	}
+	return out
+}
+
+func jpegBytes(img image.Image) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+const checkPrompt = `These are four copies of one picture from a family photo library, each turned differently: A is the picture as it is now, B is A turned 90° clockwise, C is A turned 180°, D is A turned 90° counter-clockwise.
+1. Which copy is upright, the way the scene was seen or the page is read? Judge by people, faces, animals, the sky, the horizon, buildings, trees, furniture and text. Answer A when A is upright or when nobody could tell (an abstract pattern, a top-down shot of a table or the floor).
+2. Is the picture a document rather than a photo: a scan or photo of paper or a card (a letter, form, receipt, invoice, ticket, certificate, contract, ID card, manual, a page of a book, a handwritten note)? A photo of a scene with some text in it, a sign, a screenshot, a drawing or a painting is no document.
+Return JSON: {"upright": "A", "sure": 0.9, "document": false, "kind": ""}
+- upright: A, B, C or D.
+- sure: how sure you are of upright, 0 to 1.
+- kind: for a document, what kind it is in one or two lowercase English words (receipt, letter, invoice …); else "".`
+
+// checkPicture asks which way a picture is upright and whether it is a
+// document.
+func (c *aiClient) checkPicture(ctx context.Context, img image.Image) (*checkInfo, int, error) {
+	parts := []any{map[string]any{"type": "text", "text": checkPrompt}}
+	cur := img
+	for i, label := range []string{"A", "B", "C", "D"} {
+		if i > 0 {
+			cur = turnCW(cur)
+		}
+		b, err := jpegBytes(cur)
+		if err != nil {
+			return nil, 0, err
+		}
+		parts = append(parts, map[string]any{"type": "text", "text": label + ":"}, imagePart(b))
+	}
+	var m map[string]any
+	tokens, err := c.askJSON(ctx, "You check pictures of a private family photo library. Reply with one JSON object only, without markdown.", parts, 300, &m)
+	if err != nil {
+		return nil, tokens, err
+	}
+	ci := &checkInfo{Model: c.opt.Model, At: time.Now().Unix()}
+	up, _ := m["upright"].(string)
+	switch strings.ToUpper(strings.TrimSpace(up)) {
+	case "B":
+		ci.Turn = 90
+	case "C":
+		ci.Turn = 180
+	case "D":
+		ci.Turn = 270
+	}
+	switch v := m["sure"].(type) {
+	case float64:
+		ci.Sure = min(1, max(0, v))
+	case string:
+		fmt.Sscanf(v, "%g", &ci.Sure)
+	}
+	switch v := m["document"].(type) {
+	case bool:
+		ci.Doc = v
+	case string:
+		ci.Doc = strings.EqualFold(strings.TrimSpace(v), "true") || strings.EqualFold(strings.TrimSpace(v), "yes")
+	}
+	if k, ok := m["kind"].(string); ok && ci.Doc {
+		ci.Kind = strings.ToLower(strings.TrimSpace(k))
+		if len([]rune(ci.Kind)) > 40 {
+			ci.Kind = string([]rune(ci.Kind)[:40])
+		}
+	}
+	return ci, tokens, nil
+}
+
+// askJSON sends one user message (text and pictures) and reads a JSON
+// object from the answer into out; it returns the tokens used.
+func (c *aiClient) askJSON(ctx context.Context, system string, parts []any, maxTokens int, out any) (int, error) {
+	req := map[string]any{
+		"model":       c.opt.Model,
+		"temperature": 0.1,
+		"max_tokens":  maxTokens,
+		"messages": []any{
+			map[string]any{"role": "system", "content": system},
+			map[string]any{"role": "user", "content": parts},
+		},
+	}
+	if c.opt.Thinking {
+		req["max_tokens"] = maxTokens + 4000
+	} else if !c.noKwargs.Load() {
+		req["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+	}
+	var resp struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage struct {
+			Total int `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := c.chat(ctx, req, &resp); err != nil {
+		return 0, err
+	}
+	if len(resp.Choices) == 0 {
+		return resp.Usage.Total, &aiError{msg: "leere Antwort"}
+	}
+	s := reThink.ReplaceAllString(resp.Choices[0].Message.Content, "")
+	if i := strings.Index(s, "</think>"); i >= 0 {
+		s = s[i+len("</think>"):]
+	}
+	s = reFence.ReplaceAllString(s, "")
+	if err := lenientUnmarshal(s, out); err != nil {
+		return resp.Usage.Total, &aiError{msg: "Antwort ist kein gültiges JSON: " + err.Error(), badAnswer: true}
+	}
+	return resp.Usage.Total, nil
+}
+
+// CleanupStatus is the progress of the picture check for the UI.
+type CleanupStatus struct {
+	On     bool           `json:"on"` // the picture check runs (descriptions are on)
+	Done   int64          `json:"done"`
+	Todo   int64          `json:"todo"`
+	Fail   int64          `json:"fail"`
+	Error  string         `json:"error,omitempty"`
+	Paused int64          `json:"pausedUntil,omitempty"`
+	Counts map[string]int `json:"counts"`
+	// SmallW, SmallH: photos below both count as small; Docs: documents
+	// folders exist
+	SmallW int  `json:"smallW"`
+	SmallH int  `json:"smallH"`
+	Docs   bool `json:"docs"`
+}
+
+// Cleanup returns the counts and the progress of the picture check.
+func (l *Library) Cleanup() CleanupStatus {
+	j := &l.checkJob
+	s := CleanupStatus{On: j.client != nil, Counts: l.CleanupCounts(), Docs: l.docsOn()}
+	s.SmallW, s.SmallH = l.opt.Cleanup.small()
+	if s.On {
+		s.Done, s.Todo, s.Fail = j.done.Load(), j.todo.Load(), j.fail.Load()
+		s.Error, _ = j.err.Load().(string)
+		s.Paused = j.paused.Load()
+	}
+	return s
+}

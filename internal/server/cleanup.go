@@ -1,0 +1,92 @@
+package server
+
+import (
+	"net/http"
+
+	"github.com/dgrieser/schuhkarton/internal/gallery"
+)
+
+// cleanupRoutes registers the cleanup page (admins) and what is known about
+// people besides their names (accounts).
+func (s *Server) cleanupRoutes(mux *http.ServeMux, admin func(http.HandlerFunc) http.HandlerFunc) {
+	mux.HandleFunc("GET /api/admin/cleanup", admin(s.adminCleanup))
+	mux.HandleFunc("GET /api/admin/cleanup/{kind}", admin(s.adminCleanupList))
+	mux.HandleFunc("POST /api/admin/cleanup/{kind}/keep", admin(s.adminCleanupKeep))
+	mux.HandleFunc("POST /api/admin/cleanup/docs/file", admin(s.adminFileDocs))
+	mux.HandleFunc("POST /api/people/info", s.requireUser(s.personInfo))
+}
+
+// adminCleanup answers with the counts of every kind and the picture check.
+func (s *Server) adminCleanup(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, r, s.lib.Cleanup())
+}
+
+// adminCleanupList lists the files of one kind of cleanup.
+func (s *Server) adminCleanupList(w http.ResponseWriter, r *http.Request) {
+	list, err := s.lib.CleanupList(r.PathValue("kind"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	writeJSON(w, r, map[string]any{"items": list, "version": s.lib.Version()})
+}
+
+// adminCleanupKeep remembers files that stay as they are (undo: forgets it).
+func (s *Server) adminCleanupKeep(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs  []string `json:"ids"`
+		Undo bool     `json:"undo"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	n, err := s.lib.CleanupKeep(r.PathValue("kind"), req.IDs, req.Undo)
+	if err != nil {
+		writeJSON(w, r, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, r, map[string]any{"ok": true, "changed": n})
+}
+
+// adminFileDocs hands photos just moved to the documents to the filing rules.
+func (s *Server) adminFileDocs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, r, map[string]any{"ok": true, "queued": s.lib.FileDocuments(req.IDs, userName(r))})
+}
+
+// personInfo sets the nickname and the kind of a named person (a field
+// left out stays); it answers with what was there before, for undo.
+func (s *Server) personInfo(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string  `json:"name"`
+		Nick *string `json:"nick"`
+		Kind *string `json:"kind"`
+		// Was puts back what an earlier answer returned (undo)
+		Was *gallery.PersonInfo `json:"was"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.Was != nil {
+		if err := s.lib.RestorePersonInfo(req.Name, *req.Was); err != nil {
+			writeJSON(w, r, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, r, map[string]any{"ok": true, "info": s.lib.InfoOf(req.Name)})
+		return
+	}
+	was, err := s.lib.SetPersonInfo(req.Name, req.Nick, req.Kind)
+	if err != nil {
+		writeJSON(w, r, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, r, map[string]any{"ok": true, "was": was, "info": s.lib.InfoOf(req.Name)})
+}

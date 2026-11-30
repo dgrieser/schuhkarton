@@ -62,6 +62,12 @@ func (l *Library) Start(ctx context.Context) {
 		l.bg.Add(1)
 		go l.ocrLoop(ctx)
 	}
+	if l.checkJob.client != nil {
+		l.bg.Add(1)
+		go l.checkLoop(ctx)
+		l.bg.Add(1)
+		go l.kindLoop(ctx)
+	}
 	if l.speechJob.client != nil {
 		l.bg.Add(1)
 		go l.speechLoop(ctx)
@@ -125,6 +131,7 @@ func (l *Library) generate(ctx context.Context) {
 	thumbs, previews, faces := l.mediaTodo()
 	if len(thumbs)+len(previews)+len(faces) == 0 {
 		l.kickDupes()
+		l.kickCheck()
 		return
 	}
 	l.logf("background: %d thumbnails, %d video previews, %d face scans", len(thumbs), len(previews), len(faces))
@@ -215,6 +222,7 @@ func (l *Library) generate(ctx context.Context) {
 	}
 	l.saveIndex()
 	l.kickDupes() // the new thumbnails can be compared now
+	l.kickCheck() // and checked: their faces are known
 	l.logf("background: done")
 }
 
