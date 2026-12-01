@@ -14,6 +14,37 @@ func (s *Server) cleanupRoutes(mux *http.ServeMux, admin func(http.HandlerFunc) 
 	mux.HandleFunc("POST /api/admin/cleanup/{kind}/keep", admin(s.adminCleanupKeep))
 	mux.HandleFunc("POST /api/admin/cleanup/docs/file", admin(s.adminFileDocs))
 	mux.HandleFunc("POST /api/people/info", s.requireUser(s.personInfo))
+	mux.HandleFunc("GET /api/admin/jobs/{kind}/failures", admin(s.adminJobFailures))
+	mux.HandleFunc("POST /api/admin/jobs/{kind}/retry", admin(s.adminJobRetry))
+}
+
+// adminJobFailures lists the files a background job failed on, and why
+// (the newest 200; total: all of them).
+func (s *Server) adminJobFailures(w http.ResponseWriter, r *http.Request) {
+	list, err := s.lib.JobFailures(r.PathValue("kind"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	total := len(list)
+	writeJSON(w, r, map[string]any{"items": list[:min(total, 200)], "total": total})
+}
+
+// adminJobRetry has a background job try failed files again (all without ids).
+func (s *Server) adminJobRetry(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	n, err := s.lib.RetryJob(r.PathValue("kind"), req.IDs)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	writeJSON(w, r, map[string]any{"ok": true, "changed": n})
 }
 
 // adminCleanup answers with the counts of every kind and the picture check.

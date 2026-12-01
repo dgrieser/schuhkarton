@@ -461,6 +461,7 @@ const xmpRetryFailed = 6 * time.Hour
 type xmpFailure struct {
 	sig string
 	at  time.Time
+	err string
 }
 
 // xmpEligible: files with something to write, or with something to remove.
@@ -582,6 +583,9 @@ func (l *Library) writeXMPOne(ctx context.Context, it *Item) error {
 	l.mu.Lock()
 	it.MetaSig = sig
 	l.mu.Unlock()
+	l.xmpMu.Lock()
+	delete(l.xmpFails, l.favKey(it)) // written: an older failure is no more
+	l.xmpMu.Unlock()
 	if !side {
 		l.afterWrite(it, 0)
 	}
@@ -618,7 +622,7 @@ func (l *Library) xmpFailed(it *Item, sig string, err error) {
 		l.logf("metadata %s: %v", it.Rel, err)
 	}
 	l.xmpMu.Lock()
-	l.xmpFails[l.favKey(it)] = xmpFailure{sig, time.Now()}
+	l.xmpFails[l.favKey(it)] = xmpFailure{sig, time.Now(), err.Error()}
 	l.xmpMu.Unlock()
 	l.xmpJob.handled(true, 0)
 }
