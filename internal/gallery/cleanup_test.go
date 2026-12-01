@@ -275,3 +275,90 @@ func TestPromptNamesAndInstructions(t *testing.T) {
 		t.Errorf("named prompt:\n%s", p)
 	}
 }
+
+// A photo is suggested as a document only when the signs agree: not for a
+// tag given in both languages, not for paper alone, not with faces, not
+// when the model said so without being sure.
+func TestDocWhy(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg", "i.jpg")
+	it := func(n string) *Item { return byRel(l, n) }
+	c, g, i := it("c.jpg"), it("g.jpg"), it("i.jpg")
+	l.mu.Lock()
+	c.Faces = []Face{{Score: .7}}
+	g.Faces = []Face{{Score: .7, Missing: true}}
+	i.Faces = []Face{{Score: .7}}
+	l.mu.Unlock()
+	l.people.mu.Lock()
+	if l.people.labels == nil {
+		l.people.labels = map[string]string{}
+	}
+	l.people.labels[FaceRef{i.ID, 0}.key()] = labelNoFace // somebody said: no face
+	l.people.mu.Unlock()
+	l.setAI(i, &AIInfo{En: "x", TagsEn: []string{"receipt", "paper"}, At: 1})
+	// the same word twice (English and German): one kind, and a weak one
+	l.setAI(it("a.jpg"), &AIInfo{En: "x", TagsEn: []string{"child", "paper", "drawing"}, TagsDe: []string{"Kind", "Papier"}, At: 1})
+	// a receipt on paper: two kinds, one strong
+	l.setAI(it("b.jpg"), &AIInfo{En: "x", TagsEn: []string{"receipt", "paper"}, At: 1})
+	// the same with a face: a photo
+	l.setAI(it("c.jpg"), &AIInfo{En: "x", TagsEn: []string{"receipt", "paper"}, At: 1})
+	// the model: sure, not sure, and an old answer without how sure
+	l.setCheck(it("d.jpg"), &checkInfo{Doc: true, DocSure: .95, DocAsked: true, Kind: "letter", At: 1})
+	l.setCheck(it("e.jpg"), &checkInfo{Doc: true, DocSure: .5, DocAsked: true, Kind: "letter", At: 1})
+	l.setCheck(it("f.jpg"), &checkInfo{Doc: false, DocSure: .9, DocAsked: true, At: 1})
+	l.setCheck(it("h.jpg"), &checkInfo{Doc: true, DocAsked: true, Kind: "letter", At: 1}) // asked, sure 0
+	l.setAI(it("f.jpg"), &AIInfo{En: "x", TagsEn: []string{"receipt", "paper"}, At: 1})   // the model said no
+	l.setCheck(it("g.jpg"), &checkInfo{Doc: true, Kind: "form", At: 1})                   // a missing face is none
+	want := map[string]string{"a.jpg": "", "b.jpg": "receipt", "c.jpg": "", "d.jpg": "letter", "e.jpg": "", "f.jpg": "", "g.jpg": "form", "h.jpg": "", "i.jpg": "receipt"}
+	for n, w := range want {
+		if got := l.docWhy(it(n), l.checkOf(it(n))); got != w {
+			t.Errorf("%s: %q, want %q", n, got, w)
+		}
+	}
+}
+
+// The failures of a background job are listed with why, and a retry makes
+// them due again.
+func TestJobFailures(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg")
+	a, b := byRel(l, "a.jpg"), byRel(l, "b.jpg")
+	l.checkJob.client = &aiClient{}
+	now := time.Now().Unix()
+	l.setCheck(a, &checkInfo{Err: "Antwort ohne JSON", At: now})
+	l.setCheck(b, &checkInfo{Turn: 0, At: now})
+	list, err := l.JobFailures("check")
+	if err != nil || len(list) != 1 || list[0].ID != a.ID || list[0].Why != "Antwort ohne JSON" || list[0].Next <= now {
+		t.Fatalf("failures: %+v %v", list, err)
+	}
+	if _, err := l.JobFailures("nope"); err == nil {
+		t.Error("an unknown job lists")
+	}
+	if n, err := l.RetryJob("check", []string{b.ID}); n != 0 || err != nil {
+		t.Errorf("retry of one that did not fail: %d %v", n, err)
+	}
+	if n, err := l.RetryJob("check", nil); n != 1 || err != nil {
+		t.Errorf("retry: %d %v", n, err)
+	}
+	if handled, _ := l.checkTask().state(a, time.Now()); handled {
+		t.Error("not due after the retry")
+	}
+	// listed until it is tried, as due now
+	if list, _ := l.JobFailures("check"); len(list) != 1 || list[0].At != 0 || list[0].Next != 0 {
+		t.Errorf("after the retry: %+v", list)
+	}
+}
+
+// A failure past its pause is still listed (due on the next pass) and can
+// be tried again by hand.
+func TestJobFailureDue(t *testing.T) {
+	l, _ := testLib(t, "a.jpg")
+	a := byRel(l, "a.jpg")
+	l.checkJob.client = &aiClient{}
+	l.setCheck(a, &checkInfo{Err: "kaputt", At: 1}) // long ago
+	list, _ := l.JobFailures("check")
+	if len(list) != 1 || list[0].Why != "kaputt" {
+		t.Fatalf("due failure not listed: %+v", list)
+	}
+	if n, _ := l.RetryJob("check", []string{a.ID}); n != 1 {
+		t.Errorf("due failure not retried: %d", n)
+	}
+}

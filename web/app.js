@@ -1294,9 +1294,10 @@
         }
       }
       // the faces of the photo (also none) approved as a whole: none comes or goes when
-      // faces are looked for again (also offered when every face is approved on its own:
-      // a face may still be missing)
-      const approveBtn = !Account.can('user') || (it.k !== 1 && it.k !== 2) ? '' // photos and videos
+      // faces are looked for again (not offered when every face is approved on its own:
+      // nothing left to approve)
+      const allOk = (d.faces || []).length > 0 && d.faces.every((f) => f.ok);
+      const approveBtn = !Account.can('user') || (it.k !== 1 && it.k !== 2) || (allOk && !d.facesMine) ? '' // photos and videos
         : d.facesMine ? `<span class="faces-ok" title="${t('Die Gesichter in diesem Bild sind vollständig bestätigt und bleiben so, wenn neu gesucht wird')}">${icon('check')}<span>${t('Bestätigt')}</span></span><button class="link ai-redo mark-face" data-unapprove title="${t('Bestätigung aufheben')}">${icon('x')}</button>`
           : `<button class="link ai-redo mark-face" data-approve title="${t('Die Gesichter in diesem Bild sind vollständig (auch wenn keins da ist): keins kommt dazu oder fällt weg, wenn neu gesucht wird')}">${icon('check')}<span>${t('Bestätigen')}</span></button>`;
       const faces = (d.faces || []).map((f) => {
@@ -3167,11 +3168,12 @@
   const infoOf = (name) => S.peopleInfo?.info?.[name] || {};
   function personInfoRow(name) {
     const inf = infoOf(name);
-    return `<div class="pinfo"><label class="pi-nick" title="${t('Spitzname: so nennen ihn die Beschreibungen')}"><span>${t('Spitzname')}</span>
-        <input id="pnick" value="${esc(inf.nick || '')}" maxlength="60" placeholder="${t('keiner')}" autocomplete="off" enterkeyhint="done"></label>
-      <label class="pi-kind" title="${t('Geschlecht oder Tierart: für die Grammatik der Beschreibungen')}"><span>${t('Art')}</span>
-        <select id="pkind"><option value="">${t('unbekannt')}</option>${PKINDS.map(([k, l]) => `<option value="${k}"${inf.kind === k ? ' selected' : ''}>${t(l)}</option>`).join('')}</select>
-        ${inf.kind && inf.auto ? `<em class="pi-auto" title="${t('Von der KI vermutet, bis jemand es festlegt')}">${t('vermutet')}</em>` : ''}</label></div>`;
+    // labels in one column, the fields in the next: both start at the same place
+    return `<div class="pinfo"><label for="pnick" title="${t('Spitzname: so nennen ihn die Beschreibungen')}">${t('Spitzname')}</label>
+        <span class="pi-field"><input id="pnick" value="${esc(inf.nick || '')}" maxlength="60" placeholder="${t('keiner')}" autocomplete="off" enterkeyhint="done"></span>
+      <label for="pkind" title="${t('Geschlecht oder Tierart: für die Grammatik der Beschreibungen')}">${t('Art')}</label>
+        <span class="pi-field"><select id="pkind"><option value="">${t('unbekannt')}</option>${PKINDS.map(([k, l]) => `<option value="${k}"${inf.kind === k ? ' selected' : ''}>${t(l)}</option>`).join('')}</select>
+        ${inf.kind && inf.auto ? `<em class="pi-auto" title="${t('Von der KI vermutet, bis jemand es festlegt')}">${t('vermutet')}</em>` : ''}</span></div>`;
   }
   function bindPersonInfo(view, name) {
     const nick = $('#pnick', view), kind = $('#pkind', view);
@@ -3472,10 +3474,10 @@
         before: '',
       });
       const head = $('.head', view);
-      head.firstElementChild.outerHTML = `<div class="person-head"><span class="face"><img src="${faceURL(p.cover.item, p.cover.idx)}" alt=""></span><div>
+      head.firstElementChild.outerHTML = `<div class="person-head"><span class="face"><img src="${faceURL(p.cover.item, p.cover.idx)}" alt=""></span><div class="ph-main">
         <input class="name-in" id="pname" value="${esc(p.name)}" placeholder="${Account.can('user') ? t('Name hinzufügen') : t('Unbenannt')}" list="pn2" ${Account.can('user') ? '' : 'readonly'}><datalist id="pn2">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
-        <div class="sub">${appr !== 'all' ? `${pl(items.length, '{n} Foto', '{n} Fotos')} ${t('von {n}', { n: num(all.length) })}` : pl(items.length, '{n} Foto', '{n} Fotos')}</div>
-        ${p.name && Account.can('user') ? personInfoRow(p.name) : ''}</div></div>`;
+        <div class="sub">${appr !== 'all' ? `${pl(items.length, '{n} Foto', '{n} Fotos')} ${t('von {n}', { n: num(all.length) })}` : pl(items.length, '{n} Foto', '{n} Fotos')}</div></div>
+        ${p.name && Account.can('user') ? personInfoRow(p.name) : ''}</div>`;
       bindPersonInfo(view, p.name);
       const apprSet = [['all', 'Alle', 'people'], ['ok', 'Bestätigt', 'check'], ['open', 'Offen', 'face']];
       $('.head .tools', view).insertAdjacentHTML('afterbegin', `<div class="kindset seg" role="group" aria-label="${t('Bestätigung')}">${apprSet.map(([k, l, ic]) =>
@@ -3695,13 +3697,14 @@
   function drawStatus() {
     const v = statusView;
     if (!v) return;
-    if (!v.head) { $('#status').innerHTML = v.rows.join(''); return; }
+    const more = Account.can('admin') ? `<div class="row more"><a class="link" href="#/hintergrund">${esc(t('Details und Fehler'))}${icon('right')}</a></div>` : '';
+    if (!v.head) { $('#status').innerHTML = v.rows.join('') + (v.fails ? more : ''); return; }
     const open = statusOpen;
     // drawn anew every few seconds: a focused toggle keeps the focus
     const focused = document.activeElement?.matches?.('[data-status-toggle]');
     $('#status').innerHTML = `<button class="status-head" data-status-toggle aria-expanded="${open}" title="${esc(t(open ? 'Einklappen' : 'Ausklappen'))}">
         ${!open && v.frac !== null ? ring(v.frac) : ''}<span class="txt">${v.head}</span>${v.bad ? `<span class="bad n" title="${esc(t('Probleme, Details beim Ausklappen'))}">${icon('warn')}</span>` : ''}${icon('down', 'chev')}</button>
-      ${open ? v.rows.join('') : ''}`;
+      ${open ? `<div class="status-rows">${v.rows.join('')}${more}</div>` : ''}`;
     if (focused) $('[data-status-toggle]')?.focus();
   }
   $('#status').addEventListener('click', (e) => {
@@ -3819,7 +3822,9 @@
         rows.push(`<div class="row"><span class="bad" title="${esc(t('Das Netzlaufwerk hängt beim Lesen dieser Dateien. Sie werden ausgelassen, bis sie sich ändern.') + '\n\n' + list)}">${t('Nicht lesbar')}: ${pl(s.unreadable.length, '{n} Datei', '{n} Dateien')}</span><button class="link" data-unread-retry title="${esc(t('Jeder Versuch kann das Netzlaufwerk für einige Minuten anhalten.'))}">${unreadLabel()}</button></div>`);
       }
       // folded while work runs (one line, a bar for all of it); idle, the summary shows as it is
-      statusView = { rows, head, frac: jobs ? fracSum / jobs : null, bad: rows.filter((r) => r.includes('class="bad"')).length };
+      statusView = { rows, head, frac: jobs ? fracSum / jobs : null, bad: rows.filter((r) => r.includes('class="bad"')).length,
+        // the link to the details: failures of any job, a job stopped, files the share hangs on
+        fails: ['ai', 'ocr', 'speech', 'check', 'xmp'].reduce((n, p) => n + (s[`${p}Fail`] || 0) + (s[`${p}Error`] ? 1 : 0), 0) + (s.unreadable?.length || 0) };
       drawStatus();
       const mini = $('#statusMini');
       mini.hidden = first === null;
@@ -4492,7 +4497,7 @@
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce,
     fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, tileLayer, galleryView,
     Quiz, Quick, NAV_PARENT, route: () => route, render, rerender, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
-    fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring,
+    fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus,
   };
 
   // ---------------------------------------------------------------------------

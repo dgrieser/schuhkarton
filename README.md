@@ -396,20 +396,35 @@ and undoes the last decision. What is left as it is (*So lassen*,
   the descriptions) shows the description model every photo without a
   clear face found (a face found means it is upright) as four small copies,
   turned 0°, 90°, 180° and 270°, and asks which one is upright. The page
-  shows the photo turned as suggested; 90° left, 180° and 90° right switch
-  the preview (keys L, U, R), *Drehen* (Enter) turns the photo, *So lassen*
-  (K) keeps it.
+  shows the photo turned as suggested, marked *gedreht*; a tap on the photo
+  shows it as it is (*unverändert*) and back. 90° left, 180° and 90° right
+  (keys L, U, R) pick another turn; pressed again, the photo shows as it is.
+  *Drehen* (Enter) turns the photo, *So lassen* (K) keeps it.
 - **Kleine Bilder:** photos narrower than `cleanup.small_width` and lower
   than `cleanup.small_height` pixels (500 × 500 by default), mostly
   thumbnails another program left: *Löschen* (into the trash) or
   *Behalten*. Their size is known from the index; no job needed.
 - **Dokumente:** documents among the photos (outside the documents
   folders): the picture check asks the model whether a photo is a document
-  (a letter, receipt, form, ticket …), and the tags of its description and
-  much recognized text count too. *Zu den Dokumenten* moves it into the
+  (a letter, receipt, form, ticket …) and how sure it is; only sure answers
+  count. Without an answer of the check, the tags of its description count
+  when they name two kinds of paper, one of them more than "paper" or
+  "page", and much recognized text counts too. A photo with faces is a
+  photo. *Zu den Dokumenten* moves it into the
   first documents folder, below the folder it was in
   (`2020/05 Mai/x.jpg` → `Dokumente/2020/05 Mai/x.jpg`); filing rules that
   file after edits (`rules.auto`) then take it where documents belong.
+
+## Background work in detail (admins)
+
+The background work panel in the sidebar links to *Details und Fehler*
+(`#/hintergrund`): every job (descriptions, text and speech recognition,
+the picture check, writing into the files) with its progress, why it
+stopped or waits, and the files it failed on, with the reason, when, and
+when it is tried again by itself. *Erneut versuchen* tries one file on the
+next pass (descriptions and recognition at once, also outside the time
+window), *Alle erneut versuchen* every failed one. Files the network share hangs on are listed below and tried
+again one by one.
 
 ## Notes and the trash
 

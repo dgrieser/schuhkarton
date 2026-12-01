@@ -128,7 +128,13 @@ body:has(#view .loading) .top .activity { opacity: 0; visibility: hidden; }
 .status-head svg.chev { width: 15px; height: 15px; transition: transform .2s var(--ease); }
 .status-head[aria-expanded="true"] svg.chev { transform: rotate(180deg); }
 .status-head:hover { color: var(--text); }
-.status .row.sub { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; margin-top: -3px; font-size: 11.5px; color: var(--faint); }
+.status .row.sub { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 0 6px; margin-top: -4px; font-size: 11.5px; color: var(--faint); }
+.status .row.sub > span + span::before { content: '·'; margin-right: 6px; }
+/* the open panel: everything lines up with the text after the rings */
+.status-rows { display: grid; gap: 6px; }
+.status-rows .row:not(.prog) { padding-left: 24px; }
+.status .row.more a { display: inline-flex; align-items: center; gap: 2px; justify-self: start; color: var(--accent); font-size: 11.5px; text-decoration: none; }
+.status .row.more svg.i { width: 13px; height: 13px; }
 .side-tools { display: flex; gap: 6px; }
 .side-tools #theme { padding: 0 10px; gap: 8px; font-size: 13px; color: var(--muted); }
 .side-tools #theme:hover { color: var(--text); }
@@ -1732,24 +1738,73 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 .cl-full .qz-top .cl-back { margin: 0 -6px 0 -10px; }
 .cl-full .qz-top .cl-back:disabled { opacity: .3; }
 .cl-stage { cursor: zoom-in; }
-.dp-stage img.cl-img { inset: auto; left: 50%; top: 50%; width: auto; height: auto; max-width: none; object-fit: fill; transform: translate(-50%, -50%); transition: transform .2s; }
+.cl-stage.cl-toggle { cursor: pointer; }
+/* turning animates: the picture turns and grows or shrinks to fit */
+.dp-stage img.cl-img { inset: auto; left: 50%; top: 50%; width: auto; height: auto; max-width: none; object-fit: fill; transform: translate(-50%, -50%);
+  transition: transform .35s var(--ease), width .35s var(--ease), height .35s var(--ease); }
 .cl-stage::after { box-shadow: none; }
+.cl-badge { position: absolute; left: 12px; bottom: 12px; z-index: 2; padding: 4px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 650;
+  background: rgba(20, 21, 24, .78); color: #e9eaec; border: 1px solid rgba(255, 255, 255, .18); pointer-events: none; transition: background .2s, color .2s; }
+.cl-badge.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.cl-open { position: absolute; right: 10px; bottom: 10px; z-index: 2; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, .18); background: rgba(20, 21, 24, .7); color: #e9eaec; cursor: zoom-in; }
+.cl-open .i { width: 18px; height: 18px; }
 .cl-why { color: var(--accent); }
-.cl-turns { display: flex; justify-content: center; gap: 8px; padding: 10px 12px 0; }
-.cl-turns button { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px; border-radius: 10px; border: 1px solid #333;
+/* the turns sit right above the button that turns, as wide as it */
+.cl-turnrow { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 8px; }
+.cl-turns { grid-column: 3; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding-top: 6px; }
+.cl-turns button { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 0; height: 40px; padding: 0; border-radius: 10px; border: 1px solid #333;
   background: #1c1d20; color: #e9eaec; font: inherit; font-size: 14px; cursor: pointer; }
 .cl-turns button .i { width: 18px; height: 18px; }
 .cl-turns button.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, #1c1d20); }
-.cl-turns em { position: absolute; top: -8px; right: -6px; padding: 1px 6px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-style: normal; font-weight: 650; }
+.cl-turns em { position: absolute; top: -9px; left: 50%; transform: translateX(-50%); white-space: nowrap; padding: 1px 6px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-style: normal; font-weight: 650; }
 @media (max-width: 480px) {
-  .cl-turns button span { display: none; }
   .cl-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
   .qk-list, .cl-cards { grid-template-columns: 1fr; }
 }
 
-/* a named person: nickname and kind */
-.pinfo { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; font-size: 13px; color: var(--muted); }
-.pinfo label { display: inline-flex; align-items: center; gap: 6px; }
-.pinfo input, .pinfo select { height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
-.pinfo input { width: 150px; }
-.pi-auto { font-style: normal; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--surface2); color: var(--muted); }
+/* a named person: nickname and kind, under the name (on phones under the picture too);
+   the labels in one column, the fields aligned in the next */
+.person-head { display: grid; grid-template-columns: 96px minmax(0, 1fr); grid-template-areas: "face main" "face info"; column-gap: 20px; align-items: center; }
+.person-head:not(:has(.pinfo)) { grid-template-areas: "face main"; }
+.person-head .face { grid-area: face; }
+.person-head .ph-main { grid-area: main; min-width: 0; align-self: end; }
+.pinfo { grid-area: info; align-self: start; display: grid; grid-template-columns: max-content minmax(0, 220px); align-items: center; gap: 6px 10px; margin-top: 10px; font-size: 13px; color: var(--muted); }
+.pinfo .pi-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pinfo input, .pinfo select { box-sizing: border-box; width: 100%; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
+.pi-auto { flex: none; font-style: normal; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--surface2); color: var(--muted); }
+@media (max-width: 720px) {
+  .person-head { grid-template-columns: 56px minmax(0, 1fr); grid-template-areas: "face main" "info info"; column-gap: 12px; width: 100%; }
+  .person-head .ph-main { align-self: center; }
+  .pinfo { grid-template-columns: max-content minmax(0, 1fr); margin-top: 12px; }
+}
+
+/* the background work in detail (jobs.js) */
+.bg-jobs { display: grid; gap: 12px; max-width: 860px; }
+.bg-job { padding: 14px 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); display: grid; gap: 8px; }
+.bg-top { display: flex; align-items: center; gap: 10px; }
+.bg-top .ring { width: 20px; height: 20px; }
+.bg-top > svg.i { width: 18px; height: 18px; color: var(--danger); }
+.bg-top b { flex: 1; min-width: 0; }
+.bg-n { color: var(--muted); font-variant-numeric: tabular-nums; }
+.bg-state { padding-left: 30px; font-size: 13px; color: var(--muted); }
+.bg-state .note { display: inline-flex; flex-wrap: wrap; gap: 0 6px; }
+.bg-state .note > span + span::before { content: '·'; margin-right: 6px; }
+.bg-state .ok, .bg-state .bad { display: inline-flex; align-items: center; gap: 6px; }
+.bg-state .ok { color: var(--muted); }
+.bg-state svg.i { width: 15px; height: 15px; flex: none; }
+.bg-fail { padding-left: 30px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.bg-fail .link { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; color: var(--danger); font: inherit; font-size: 13px; cursor: pointer; }
+.bg-fail .link svg.chev { width: 15px; height: 15px; transition: transform .2s var(--ease); }
+.bg-fail .link[aria-expanded="true"] svg.chev { transform: rotate(180deg); }
+.bg-list { display: grid; gap: 6px; padding-left: 30px; }
+.bg-row { display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: 10px; background: var(--surface2); }
+.bg-pic { flex: none; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 8px; overflow: hidden; background: var(--bg); cursor: pointer; display: grid; place-items: center; color: var(--muted); }
+.bg-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bg-txt { flex: 1; min-width: 0; display: grid; gap: 1px; font-size: 12.5px; }
+.bg-txt b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-txt .bad { color: var(--danger); white-space: normal; }
+.bg-txt small { color: var(--faint); }
+@media (max-width: 720px) {
+  .bg-state, .bg-fail, .bg-list { padding-left: 0; }
+}

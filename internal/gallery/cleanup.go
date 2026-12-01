@@ -58,6 +58,10 @@ type checkInfo struct {
 	Shown int    `json:"shown,omitempty"`
 	Doc   bool   `json:"doc,omitempty"`  // a document, not a photo
 	Kind  string `json:"kind,omitempty"` // what kind of document (receipt, letter …)
+	// DocSure: how sure the model was of Doc (0..1). DocAsked: it was
+	// asked; checks made before count when the photo has no faces.
+	DocSure  float64 `json:"docSure,omitempty"`
+	DocAsked bool    `json:"docAsked,omitempty"`
 	// Model, At: who checked and when; Err: why it failed (tried again after ai.retry_failed)
 	Model string `json:"model,omitempty"`
 	At    int64  `json:"at"`
@@ -268,30 +272,73 @@ var docWords = map[string]string{
 // docOCRChars: this much recognized text makes a photo look like a document.
 const docOCRChars = 400
 
+// docSure: a document the model is less sure of is not suggested.
+const docSure = 0.8
+
+// weakDocWords are tags that alone say little (a drawing on paper, a page
+// of a picture book); they count only along with another kind.
+var weakDocWords = map[string]bool{"paper": true, "page": true, "scan": true, "form": true}
+
 // docWhy tells why a photo looks like a document ("" when it does not).
+// Photos with faces (people, not a passport photo on a card the model
+// called a document) are photos.
 func (l *Library) docWhy(it *Item, ci *checkInfo) string {
-	if ci != nil && ci.Err == "" && ci.Doc {
-		return cmpStr(ci.Kind, "document")
+	if l.faces != nil && !it.FacesDone {
+		return "" // its faces are not known yet
+	}
+	faces := l.realFaces(it)
+	if ci != nil && ci.Err == "" { // the model looked at it: its answer counts, besides much text
+		if ci.Doc && (ci.DocAsked && ci.DocSure >= docSure || !ci.DocAsked && faces == 0) {
+			return cmpStr(ci.Kind, "document")
+		}
+		return l.docText(it, faces)
+	}
+	if faces > 0 {
+		return ""
 	}
 	if a := l.AIOf(it); a != nil {
-		hits := 0
-		var first string
-		for _, t := range append(append([]string(nil), a.TagsEn...), a.TagsDe...) {
-			if w, ok := docWords[strings.ToLower(strings.TrimSpace(t))]; ok {
-				hits++
-				if first == "" {
-					first = w
-				}
+		// one language (the same tag in both would count twice), each kind once
+		tags := a.TagsEn
+		if len(tags) == 0 {
+			tags = a.TagsDe
+		}
+		kinds := map[string]bool{}
+		var strong string
+		for _, t := range tags {
+			w, ok := docWords[strings.ToLower(strings.TrimSpace(t))]
+			if !ok || kinds[w] {
+				continue
+			}
+			kinds[w] = true
+			if strong == "" && !weakDocWords[w] {
+				strong = w
 			}
 		}
-		if hits >= 2 || hits == 1 && first != "paper" && first != "page" && first != "scan" && it.Faces == nil {
-			return first
+		if strong != "" && len(kinds) >= 2 {
+			return strong
 		}
 	}
-	if o := l.ocrOf(it); o != nil && o.Err == "" && len([]rune(o.Text)) >= docOCRChars && len(it.Faces) == 0 {
+	return l.docText(it, faces)
+}
+
+// docText: much recognized text and no faces make a photo look like a document.
+func (l *Library) docText(it *Item, faces int) string {
+	if o := l.ocrOf(it); faces == 0 && o != nil && o.Err == "" && len([]rune(o.Text)) >= docOCRChars {
 		return "text"
 	}
 	return ""
+}
+
+// realFaces counts the faces found in a photo (not those marked missing,
+// twins of others, or marked as no face by somebody).
+func (l *Library) realFaces(it *Item) int {
+	n := 0
+	for i, f := range it.Faces {
+		if !f.Missing && !f.Twin && !l.IsNoFace(it.ID, i) {
+			n++
+		}
+	}
+	return n
 }
 
 func cmpStr(a, b string) string {
@@ -530,10 +577,11 @@ func jpegBytes(img image.Image) ([]byte, error) {
 
 const checkPrompt = `These are four copies of one picture from a family photo library, each turned differently: A is the picture as it is now, B is A turned 90° clockwise, C is A turned 180°, D is A turned 90° counter-clockwise.
 1. Which copy is upright, the way the scene was seen or the page is read? Judge by people, faces, animals, the sky, the horizon, buildings, trees, furniture and text. Answer A when A is upright or when nobody could tell (an abstract pattern, a top-down shot of a table or the floor).
-2. Is the picture a document rather than a photo: a scan or photo of paper or a card (a letter, form, receipt, invoice, ticket, certificate, contract, ID card, manual, a page of a book, a handwritten note)? A photo of a scene with some text in it, a sign, a screenshot, a drawing or a painting is no document.
-Return JSON: {"upright": "A", "sure": 0.9, "document": false, "kind": ""}
+2. Is the picture a document rather than a photo: a scan or close-up photo of a flat paper or card that fills most of the picture and is its only subject (a letter, form, receipt, invoice, ticket, certificate, contract, ID card, manual, a page of a book, a handwritten note)? Not a document: any picture with people, children or animals in it (also a child drawing or writing on paper), food, products and packaging, objects, rooms, maps, signs, screenshots, drawings, paintings, puzzles, crafts. When in doubt it is no document.
+Return JSON: {"upright": "A", "sure": 0.9, "document": false, "document_sure": 0.9, "kind": ""}
 - upright: A, B, C or D.
 - sure: how sure you are of upright, 0 to 1.
+- document_sure: how sure you are of document, 0 to 1.
 - kind: for a document, what kind it is in one or two lowercase English words (receipt, letter, invoice …); else "".`
 
 // checkPicture asks which way a picture is upright and whether it is a
@@ -556,7 +604,7 @@ func (c *aiClient) checkPicture(ctx context.Context, img image.Image) (*checkInf
 	if err != nil {
 		return nil, tokens, err
 	}
-	ci := &checkInfo{Model: c.opt.Model, At: time.Now().Unix()}
+	ci := &checkInfo{Model: c.opt.Model, At: time.Now().Unix(), DocAsked: true}
 	up, _ := m["upright"].(string)
 	switch strings.ToUpper(strings.TrimSpace(up)) {
 	case "B":
@@ -571,6 +619,12 @@ func (c *aiClient) checkPicture(ctx context.Context, img image.Image) (*checkInf
 		ci.Sure = min(1, max(0, v))
 	case string:
 		fmt.Sscanf(v, "%g", &ci.Sure)
+	}
+	switch v := m["document_sure"].(type) {
+	case float64:
+		ci.DocSure = min(1, max(0, v))
+	case string:
+		fmt.Sscanf(v, "%g", &ci.DocSure)
 	}
 	switch v := m["document"].(type) {
 	case bool:

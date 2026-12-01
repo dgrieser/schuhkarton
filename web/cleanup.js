@@ -113,8 +113,10 @@
   // files whose decision is still on its way: not offered again meanwhile (turned twice …)
   const pending = new Set();
   async function list(kind) {
+    // those on their way when asking: the answer may still list them, also once they are done
+    const was = new Set(pending);
     const r = await api(`/api/admin/cleanup/${kind}`);
-    L[kind] = (r.items || []).filter((c) => !pending.has(c.id));
+    L[kind] = (r.items || []).filter((c) => !pending.has(c.id) && !was.has(c.id));
     C.counts[kind] = L[kind].length;
     drawCounts();
     return L[kind];
@@ -196,7 +198,10 @@
       return r && { undo: () => ui.call(`/api/admin/cleanup/${kind}/keep`, { ids: [c.id], undo: true }) };
     },
     async trash(c) {
-      const r = applied(await ui.call('/api/trash/delete', { ids: [c.id] }));
+      // gone already (deleted as a duplicate meanwhile …): nothing left to do, nothing to undo
+      const r0 = await ui.call('/api/trash/delete', { ids: [c.id] }, { quiet: (m) => m === 'keine Elemente' });
+      if (r0?.quiet || (r0?.ok && !r0.changed && !r0.warnings?.length)) return { undo: async () => ({ ok: true }) };
+      const r = applied(r0);
       ui.trashCount();
       return r && { undo: () => ui.call('/api/trash/restore', { ids: r.entries || [] }).then((u) => { ui.trashCount(); return applied(u); }) };
     },
@@ -249,9 +254,10 @@
     el.setAttribute('aria-modal', 'true');
     document.body.appendChild(el);
     document.body.classList.add('locked');
-    let ids = items.map((c) => c.id), pos = at, ended = false, turn = 0, undoing = false;
+    let ids = items.map((c) => c.id), pos = at, ended = false, turn = null, picked = 0, undoing = false;
     const byId = new Map(items.map((c) => [c.id, c]));
-    const done = []; // { id, what, act } in order, for "back"
+    const done = []; // { id, what, act, round } in order, for "back"
+    let roundNo = 0; // another round starts afresh: what the one before still sends counts there only
     const stats = { rotate: 0, trash: 0, move: 0, keep: 0, later: 0 };
     const cur = () => byId.get(ids[pos]);
     const close = () => {
@@ -280,17 +286,21 @@
           <div class="qz-endacts">${isRound && left ? `<button type="button" class="primary" data-again>${icon('bolt')}<span>${esc(t('Noch eine Runde ({n})', { n: num(left) }))}</span></button>` : ''}
             <button type="button" data-x>${esc(t('Schließen'))}</button></div></div></div>`;
       bindTop();
-      $('[data-again]', el)?.addEventListener('click', async () => {
-        if (undoing) return;
-        await queue.catch(() => {});
+      $('[data-again]', el)?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        if (undoing || btn.disabled) return;
+        // right away: the decisions still on their way are left out (pending), not waited for
+        btn.disabled = true;
         let all;
-        try { all = await list(kind); } catch { toast(t('Nicht erreichbar')); return; }
+        try { all = await list(kind); } catch { toast(t('Nicht erreichbar')); btn.disabled = false; return; }
+        if (!el.isConnected || !ended) return;
         const next = roundOf(all);
         if (!next.length) { toast(t(d.empty)); close(); return; }
         for (const c of next) byId.set(c.id, c);
         ids = next.map((c) => c.id);
         pos = 0; ended = false;
         done.length = 0;
+        roundNo++;
         for (const k of Object.keys(stats)) stats[k] = 0;
         render();
       });
@@ -301,15 +311,17 @@
       back.disabled = !done.length;
       back.onclick = stepBack;
     };
+    // orientation: the turn shown (0: as it is); null until the file is shown (its suggestion);
+    // picked: the turn a tap on the picture brings back
     const next = () => {
-      turn = 0;
+      turn = null;
       if (pos + 1 < ids.length) { pos++; render(); } else end();
     };
     // a decision: shown done at once, sent in the background
     const decide = (what, arg) => {
       const c = cur();
       if (!c || ended || undoing) return;
-      const entry = { id: c.id, what, act: null };
+      const entry = { id: c.id, what, act: null, round: roundNo };
       done.push(entry);
       if (what === 'later') {
         putOff.set(c.id, ++putN);
@@ -323,8 +335,11 @@
           const r = await (what === 'rotate' ? ACTS.rotate(c, arg) : what === 'keep' ? ACTS.keep(kind, c) : what === 'trash' ? ACTS.trash(c) : ACTS.move(c));
           if (!r) { // it failed: the message said why; the summary of a round over says so too
             entry.failed = true;
-            stats[what]--; C.counts[kind]++; drawCounts();
-            if (ended && el.isConnected) end();
+            C.counts[kind]++; drawCounts();
+            if (entry.round === roundNo) {
+              stats[what]--;
+              if (ended && el.isConnected) end();
+            }
           }
           else reloadSoon();
           pending.delete(c.id); // settled: the server's list says now
@@ -350,7 +365,7 @@
       const i = ids.indexOf(e.id);
       if (i >= 0) pos = i;
       ended = false;
-      turn = 0;
+      turn = null;
       render();
     };
     // the picture as big as it goes, turned as chosen
@@ -358,55 +373,77 @@
       const img = $('.cl-img', el), stage = $('.dp-stage', el);
       if (!img || !stage || !img.naturalWidth) return;
       const sw = stage.clientWidth, sh = stage.clientHeight;
-      const side = turn % 180 !== 0;
+      const side = (turn || 0) % 180 !== 0;
       const w = img.naturalWidth, h = img.naturalHeight;
       const s = Math.min(sw / (side ? h : w), sh / (side ? w : h));
       img.style.width = `${w * s}px`;
       img.style.height = `${h * s}px`;
-      img.style.transform = `translate(-50%, -50%) rotate(${turn}deg)`;
+      img.style.transform = `translate(-50%, -50%) rotate(${turn || 0}deg)`;
+    };
+    // the badge on the picture and the buttons: turned or as it is
+    const showTurn = () => {
+      for (const b of $$('[data-turn]', el)) {
+        const on = +b.dataset.turn === turn;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
+      const badge = $('.cl-badge', el);
+      if (badge) {
+        badge.textContent = turn ? t('gedreht') : t('unverändert');
+        badge.classList.toggle('on', !!turn);
+      }
+      const yesB = $('[data-yes]', el);
+      if (yesB && kind === 'orient') yesB.disabled = !turn;
+      fit();
     };
     const render = () => {
       if (ended) { end(); return; }
       const c = cur();
       if (!c) { end(); return; }
-      if (kind === 'orient' && !turn) turn = c.turn;
+      if (kind === 'orient' && turn === null) turn = picked = c.turn;
       const when = c.taken ? `${SK.fmtDay(c.taken)} ${SK.fmtTime(c.taken)}` : '';
-      const turns = kind === 'orient' ? `<div class="cl-turns" role="group" aria-label="${esc(t('Drehen'))}">${[[270, 'rotl', '90° nach links', 'L'], [180, 'refresh', '180°', 'U'], [90, 'rotate', '90° nach rechts', 'R']].map(([deg, ic, l, key]) =>
-        `<button type="button" data-turn="${deg}" class="${turn === deg ? 'on' : ''}" title="${esc(t(l))} (${key})">${icon(ic)}<span>${esc(t(l))}</span>${deg === c.turn ? `<em>${esc(t('Vorschlag'))}</em>` : ''}</button>`).join('')}</div>` : '';
+      // the turns: a toggle each (pressed again: as it is), right above the button that turns
+      const turns = kind === 'orient' ? `<div class="cl-turnrow"><div class="cl-turns" role="group" aria-label="${esc(t('Drehen'))}">${[[270, 'rotl', '90° nach links', 'L'], [180, 'refresh', '180°', 'U'], [90, 'rotate', '90° nach rechts', 'R']].map(([deg, ic, l, key]) =>
+        `<button type="button" data-turn="${deg}" class="${turn === deg ? 'on' : ''}" aria-pressed="${turn === deg}" title="${esc(t(l))} (${key})">${icon(ic)}${deg === c.turn ? `<em>${esc(t('Vorschlag'))}</em>` : ''}</button>`).join('')}</div></div>` : '';
       const [noLabel, yesLabel, yesIcon] = {
         orient: [t('So lassen'), t('Drehen'), 'rotate'],
         small: [t('Behalten'), t('Löschen'), 'trash'],
         docs: [t('Kein Dokument'), t('Zu den Dokumenten'), 'file'],
       }[kind];
       el.innerHTML = `${top}
-        <div class="dp-stage cl-stage" title="${esc(t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false" src="${large(c)}">
+        <div class="dp-stage cl-stage${kind === 'orient' ? ' cl-toggle' : ''}" title="${esc(kind === 'orient' ? t('Antippen: gedreht oder unverändert zeigen') : t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false" src="${large(c)}">
+          ${kind === 'orient' ? `<span class="cl-badge${turn ? ' on' : ''}">${esc(turn ? t('gedreht') : t('unverändert'))}</span>
+            <button type="button" class="cl-open" data-open title="${esc(t('Im Betrachter öffnen (O)'))}">${icon('expand')}</button>` : ''}
           <div class="dp-info"><div class="grow"><b>${[dims(c) && `<span>${esc(dims(c))}</span>`, kind === 'small' && esc(SK.fmtSize(c.size || 0)),
             kind === 'docs' && `<span class="cl-why">${esc(docWhy(c.why))}</span>`].filter(Boolean).join('<i>·</i>')}</b>
             <small>${esc([when, c.album, c.name].filter(Boolean).join(' · '))}</small></div></div></div>
-        ${turns}
-        <div class="dp-qacts">${kind === 'docs' ? `<span class="dp-sum">${esc(t('Nach {d}', { d: `${c.root}/${c.dir}` }))}</span>` : ''}
+        <div class="dp-qacts">${turns}${kind === 'docs' ? `<span class="dp-sum">${esc(t('Nach {d}', { d: `${c.root}/${c.dir}` }))}</span>` : ''}
           <div class="dp-qbtns"><button type="button" data-keep title="${esc(noLabel)} (K)">${esc(noLabel)}</button>
           <button type="button" data-later title="${esc(t('Später entscheiden'))} (→)">${esc(t('Später'))}</button>
-          <button type="button" class="primary" data-yes title="${esc(yesLabel)} (Enter)">${icon(yesIcon)}<span>${esc(yesLabel)}</span></button></div></div>`;
+          <button type="button" class="primary" data-yes title="${esc(yesLabel)} (Enter)"${kind === 'orient' && !turn ? ' disabled' : ''}>${icon(yesIcon)}<span>${esc(yesLabel)}</span></button></div></div>`;
       bindTop();
       $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
       const img = $('.cl-img', el);
       img.onload = fit;
       if (img.complete) fit();
-      $('.dp-stage', el).onclick = openViewer;
+      $('.dp-stage', el).onclick = (e) => {
+        if (e.target.closest('[data-open]') || kind !== 'orient') { openViewer(); return; }
+        setTurn(turn ? 0 : picked || c.turn); // a tap: turned as picked, or as it is
+      };
       for (const b of $$('[data-turn]', el)) b.onclick = () => setTurn(+b.dataset.turn);
       $('[data-keep]', el).onclick = () => decide('keep');
       $('[data-later]', el).onclick = () => decide('later');
       $('[data-yes]', el).onclick = yes;
     };
     const yes = () => {
-      if (kind === 'orient') decide('rotate', turn || cur()?.turn);
+      if (kind === 'orient') { if (turn) decide('rotate', turn); }
       else decide(kind === 'small' ? 'trash' : 'move');
     };
+    // a turn button pressed again (or a tap on the picture): shown as it is
     const setTurn = (deg) => {
-      turn = deg;
-      for (const b of $$('[data-turn]', el)) b.classList.toggle('on', +b.dataset.turn === turn);
-      fit();
+      turn = deg === turn ? 0 : deg;
+      if (turn) picked = turn;
+      showTurn();
     };
     const openViewer = () => {
       const it = itemOf(cur() || {});

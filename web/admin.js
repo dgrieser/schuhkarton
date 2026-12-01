@@ -65,14 +65,17 @@
   const snack = (msg, action, onAction, ms = 6000) => toast(msg, action, onAction, ms);
 
   // call posts and returns the result; work that runs in the background queue is waited for
-  // (the page goes on meanwhile, and the work also when the page closes)
-  async function call(path, body) {
+  // (the page goes on meanwhile, and the work also when the page closes). quiet: a test for
+  // errors that are no news to anybody; such a one comes back as { ok: false, quiet: true, error }
+  async function call(path, body, { quiet } = {}) {
     try {
       const r = await untilDone(await post(path, body));
       if (!r.ok) throw new Error(r.error || t('Fehler'));
       return r;
     } catch (e) {
-      snack(t('Fehler: {e}', { e: t(String(e.message || e).replace(/^\d{3} /, '').trim()) }), '', null, 8000);
+      const msg = String(e.message || e).replace(/^\d{3} /, '').trim();
+      if (quiet?.(msg)) return { ok: false, quiet: true, error: msg };
+      snack(t('Fehler: {e}', { e: t(msg) }), '', null, 8000);
       return null;
     }
   }
