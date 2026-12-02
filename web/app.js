@@ -4060,8 +4060,10 @@
         ? `<div class="qz-q">${t('Wer ist das?')}</div><div class="qz-sub">${f.photos > 1 ? t('Gilt für die ganze Gruppe ({n}), noch nicht bestätigt', { n: pl(f.photos, '{n} Foto', '{n} Fotos') }) : ''}</div>`
         : `<div class="qz-q">${t('Ist das {name}?', { name: `<b>${esc(f.name)}</b>` })}</div>`;
       const it = S.byId.get(f.item), when = it ? [fmtLong(it.t), it.ap ? '' : fmtTime(it.t), it.p].filter(Boolean).map(esc).join(' · ') : '';
-      body.innerHTML = `<div class="qz-crop"><img alt="" draggable="false"><div class="qz-box"></div>${when ? `<div class="qz-when">${when}</div>` : ''}
-        <button type="button" class="qz-zoom" data-q="zoom" title="${this.whole ? t('Gesicht vergrößern') : t('Ganzes Foto')} (V)">${icon(this.whole ? 'zoom-in' : 'zoom-out')}</button></div>${info}<div class="qz-acts"></div>`;
+      body.innerHTML = `<div class="qz-crop"><div class="qz-pan"><img alt="" draggable="false"><div class="qz-box"></div></div>${when ? `<div class="qz-when">${when}</div>` : ''}
+        <button type="button" class="qz-zoom" data-q="zoom"></button></div>${info}<div class="qz-acts"></div>`;
+      this.fz = null; // zoomed by hand: none yet
+      this.zoomBtn();
       const img = $('.qz-crop img', body);
       img.src = largeURL({ id: f.item, v: f.v });
       this.place();
@@ -4080,6 +4082,7 @@
     place() {
       const f = this.list[this.i], crop = $('.qz-crop', this.el);
       if (!f || !crop) return;
+      this.freeZoom(null); // a new size: as placed
       const cw = crop.clientWidth, ch = crop.clientHeight, a = f.aspect || 1;
       let iw, left, top;
       if (this.whole) {
@@ -4107,7 +4110,7 @@
       $('.qz-acts', this.el).innerHTML = `<div class="qz-yesno${alt ? ' alt' : ''}">
           ${alt ? `<button type="button" class="qz-alt" data-q="alt" title="${esc(t('Nein, das ist {name}', { name: alt }))} (A)">${pic(alt) || icon('user')}<span>${esc(alt)}</span></button>` : ''}
           <button type="button" class="qz-yes" data-q="yes" title="${esc(t('Ja, das ist {name}', { name: f.name }))} (J, Enter, →)">${pic(f.name) || icon('check')}<span>${esc(f.name)}</span></button></div>
-        <div class="qz-more">${this.done.length ? `<button type="button" class="qz-back" data-q="back" title="${t('Zurück')} (Z)">${icon('left')}</button>` : ''}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button><button type="button" data-q="nonenamed" title="${t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button><button type="button" class="qz-no" data-q="no" title="${t('Jemand anders')} (N, ←)">${icon('user')}<span>${t('Jemand anders …')}</span></button><button type="button" data-q="skip" title="S">${icon('right')}<span>${t('Überspringen')}</span></button></div>`;
+        <div class="qz-more"><button type="button" class="qz-back" data-q="back" title="${t('Zurück')} (Z)"${this.done.length ? '' : ' disabled'}>${icon('left')}</button><button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button><button type="button" data-q="nonenamed" title="${t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button><button type="button" class="qz-no" data-q="no" title="${t('Jemand anders')} (N, ←)">${icon('user')}<span>${t('Jemand anders …')}</span></button><button type="button" data-q="skip" title="S">${icon('right')}<span>${t('Überspringen')}</span></button></div>`;
     },
 
     // no, it is the other person offered: "no" to the name shown and that name, one step
@@ -4142,7 +4145,7 @@
         // a row of equal buttons (the back arrow only as a symbol)
         acts.innerHTML = `${cover.size ? '<div class="qz-chips"></div>' : ''}
           <form class="qz-form"><input class="qz-name" list="qzNames" placeholder="${t('Name eingeben …')}" autocomplete="off" enterkeyhint="done"><datalist id="qzNames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><button class="btn primary" title="Enter">${icon('check')}</button></form>
-          <div class="qz-more">${this.done.length ? `<button type="button" class="qz-back" data-q="back" title="${t('Zurück')} (Z)">${icon('left')}</button>` : ''}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button>${this.mode === 'name'
+          <div class="qz-more"><button type="button" class="qz-back" data-q="back" title="${t('Zurück')} (Z)"${this.done.length ? '' : ' disabled'}>${icon('left')}</button><button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button>${this.mode === 'name'
             ? `<button type="button" data-q="hide" title="${t('Ausblenden')}">${icon('eye-off')}<span>${t('Ausblenden')}</span></button>` : ''}${named.length
             ? `<button type="button" data-q="nonenamed" title="${this.mode === 'name' ? t('Unbekannt: keine der Personen mit Namen (die ganze Gruppe)') : t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button>` : ''}<button type="button" data-q="skip">${icon('right')}<span>${this.mode === 'name' ? t('Überspringen') : t('Weiter')}</span></button></div>`;
         const form = $('.qz-form', acts), inp = $('.qz-name', acts), row = $('.qz-chips', acts);
@@ -4181,12 +4184,38 @@
       return this.suggs.get(k);
     },
 
-    // the whole photo or the face zoomed, for the rest of the round
+    // the whole photo or the face zoomed, for the rest of the round; zoomed by hand: back to
+    // how it was placed
     zoom() {
+      if (this.fz) { this.freeZoom(null); return; }
       this.whole = !this.whole;
-      const b = $('.qz-zoom', this.el);
-      if (b) { b.title = `${this.whole ? t('Gesicht vergrößern') : t('Ganzes Foto')} (V)`; b.innerHTML = icon(this.whole ? 'zoom-in' : 'zoom-out'); }
+      this.zoomBtn();
       this.place();
+    },
+    // the button on the picture: zoomed by hand it puts the picture back, else it switches
+    // between the face and the whole photo
+    zoomBtn() {
+      const b = $('.qz-zoom', this.el);
+      if (!b) return;
+      const ic = this.fz ? 'recenter' : this.whole ? 'zoom-in' : 'zoom-out';
+      b.title = `${this.fz ? t('Zurücksetzen') : this.whole ? t('Gesicht vergrößern') : t('Ganzes Foto')} (V)`;
+      if (b.dataset.ic !== ic) { b.dataset.ic = ic; b.innerHTML = icon(ic); }
+    },
+    // zoomed by hand ({ s, x, y }: scale and shift of the placed picture; null: as placed)
+    freeZoom(z) {
+      const crop = $('.qz-crop', this.el), pan = crop && $('.qz-pan', crop);
+      if (z && Math.abs(z.s - 1) < 0.02 && Math.abs(z.x) < 2 && Math.abs(z.y) < 2) z = null;
+      this.fz = z;
+      if (pan) pan.style.transform = z ? `translate(${z.x}px, ${z.y}px) scale(${z.s})` : '';
+      crop?.classList.toggle('free', !!z);
+      this.zoomBtn();
+    },
+    // zooms by hand around a point of the frame (cx, cy: relative to it)
+    zoomAround(cx, cy, ns) {
+      const z = this.fz || { s: 1, x: 0, y: 0 };
+      ns = clamp(ns, 1, 8);
+      const k = ns / z.s;
+      this.freeZoom({ s: ns, x: cx - (cx - z.x) * k, y: cy - (cy - z.y) * k });
     },
 
     onClick(e) {
@@ -4229,17 +4258,73 @@
       if (k === 'backspace' || k === 'z') { e.preventDefault(); this.back(); }
     },
 
-    // a swipe on the picture: right yes, left no (approving)
+    // the picture by hand: two fingers zoom, one moves it once zoomed, the wheel zooms; a swipe
+    // while not zoomed by hand answers (approving: right yes, left no)
     bindSwipe(crop) {
-      let st = null;
-      crop.onpointerdown = (e) => { st = { x: e.clientX, y: e.clientY }; };
-      crop.onpointerup = (e) => {
-        if (!st || this.busy || this.mode !== 'approve' || !$('.qz-yesno', this.el)) return;
-        const dx = e.clientX - st.x, dy = e.clientY - st.y;
-        st = null;
+      const pts = new Map();
+      let st = null, pinch = null, multi = false;
+      const at = (e) => { const r = crop.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+      const two = () => {
+        const [a, b] = [...pts.values()];
+        return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
+      };
+      crop.onpointerdown = (e) => {
+        if (e.target.closest('button')) return;
+        pts.set(e.pointerId, at(e));
+        crop.setPointerCapture?.(e.pointerId);
+        if (pts.size === 2) {
+          multi = true;
+          const g = two(), z = this.fz || { s: 1, x: 0, y: 0 };
+          pinch = { ...g, s: z.s, x: z.x, y: z.y };
+        } else if (pts.size === 1) {
+          multi = false;
+          const p = at(e), z = this.fz || { s: 1, x: 0, y: 0 };
+          st = { px: p.x, py: p.y, zx: z.x, zy: z.y };
+        }
+      };
+      crop.onpointermove = (e) => {
+        if (!pts.has(e.pointerId)) return;
+        pts.set(e.pointerId, at(e));
+        if (pinch && pts.size >= 2) {
+          const g = two(), ns = clamp(pinch.s * g.d / pinch.d, 1, 8), k = ns / pinch.s;
+          // the point under the fingers stays under them, and follows them
+          this.freeZoom({ s: ns, x: g.cx - (pinch.cx - pinch.x) * k, y: g.cy - (pinch.cy - pinch.y) * k });
+        } else if (st && this.fz && pts.size === 1) {
+          const p = at(e);
+          this.freeZoom({ ...this.fz, x: st.zx + p.x - st.px, y: st.zy + p.y - st.py });
+        }
+      };
+      const up = (e) => {
+        if (!pts.has(e.pointerId)) return;
+        const p = at(e);
+        pts.delete(e.pointerId);
+        if (pts.size === 1) { // one finger of the pinch lifted: the other one moves on
+          pinch = null;
+          const [q] = [...pts.values()], z = this.fz || { s: 1, x: 0, y: 0 };
+          st = { px: q.x, py: q.y, zx: z.x, zy: z.y };
+          return;
+        }
+        if (pts.size) return;
+        const s0 = st;
+        st = pinch = null;
+        if (e.type !== 'pointerup' || multi || this.fz || !s0) return;
+        if (this.busy || this.mode !== 'approve' || !$('.qz-yesno', this.el)) return;
+        const dx = p.x - s0.px, dy = p.y - s0.py;
         if (Math.abs(dx) < 70 || Math.abs(dy) > Math.abs(dx)) return;
         const f = this.list[this.i];
         if (dx > 0) this.approve(f); else this.reject(f);
+      };
+      crop.onpointerup = up;
+      crop.onpointercancel = up;
+      crop.onwheel = (e) => {
+        e.preventDefault();
+        const p = at(e), z = this.fz || { s: 1 };
+        this.zoomAround(p.x, p.y, z.s * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0022)));
+      };
+      crop.ondblclick = (e) => { // a mouse: twice zooms in there, or back
+        if (e.target.closest('button')) return;
+        const p = at(e);
+        if (this.fz) this.freeZoom(null); else this.zoomAround(p.x, p.y, 2.5);
       };
     },
 

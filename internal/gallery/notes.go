@@ -100,7 +100,7 @@ func cleanNote(text string) (string, error) {
 func (l *Library) notesChanged() {
 	l.notes.ver.Add(1)
 	l.bump()
-	l.kickAI() // the description reads the notes
+	l.kickContext() // the description reads the notes
 }
 
 // AddNote adds a note by user to an item.

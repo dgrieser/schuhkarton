@@ -1539,6 +1539,11 @@ select.sel, .setup .user select, .setup #nrole, .adm-shift select {
 .dp-qacts { display: grid; gap: 8px; width: min(100%, 640px); margin: 0 auto; padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
 .dp-qacts .dp-sum { text-align: center; color: rgba(255, 255, 255, .65); font-size: 13px; }
 .dp-qbtns { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 8px; }
+.dp-qbtns.orient { grid-template-columns: 1fr 1.6fr; } /* the main button keeps or turns, as shown */
+.dp-qbtns.docs { grid-template-columns: 52px 1fr 1fr 1.3fr; } /* deleting: a symbol */
+@media (max-width: 480px) { /* a phone: four buttons, the words get the room */
+  .dp-qbtns.docs { grid-template-columns: 44px 1fr .8fr 1fr; gap: 6px; }
+}
 .dp-qbtns button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; height: 52px; padding: 0 8px; border-radius: 12px; border: 1px solid #333;
   background: #1c1d20; color: #fff; font: inherit; font-size: 14.5px; font-weight: 650; line-height: 1.15; cursor: pointer; }
 .dp-qbtns button:hover { background: #2a2b2f; }
@@ -1636,7 +1641,9 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 .qz-prog { color: rgba(255, 255, 255, .6); font-variant-numeric: tabular-nums; font-size: 14px; }
 .qz-top .qz-x { margin-left: auto; color: #fff; }
 .qz-body { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 0 16px 16px; overflow: auto; }
-.qz-crop { position: relative; flex: none; width: min(100%, 560px); height: min(48dvh, 460px); border-radius: 14px; overflow: hidden; background: #000; touch-action: pan-y; user-select: none; }
+.qz-crop { position: relative; flex: none; width: min(100%, 560px); height: min(48dvh, 460px); border-radius: 14px; overflow: hidden; background: #000; touch-action: none; user-select: none; } /* two fingers zoom it, from the first touch on */
+.qz-crop.free { cursor: grab; } /* zoomed by hand: the pointer moves the picture */
+.qz-pan { position: absolute; inset: 0; transform-origin: 0 0; pointer-events: none; }
 .qz-crop img { position: absolute; max-width: none; pointer-events: none; }
 .qz-when { position: absolute; left: 10px; top: 10px; max-width: calc(100% - 20px); padding: 4px 10px; border-radius: 8px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 13px; line-height: 1.35; pointer-events: none; }
 .qz-zoom { position: absolute; right: 10px; bottom: 10px; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .55); color: #fff; cursor: pointer; }
@@ -1675,6 +1682,7 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
   border: 1px solid #333; background: #16171a; color: #ddd; font-size: 13.5px; cursor: pointer; white-space: nowrap; }
 .qz-more button span { overflow: hidden; text-overflow: ellipsis; }
 .qz-more .qz-back { flex: 0 0 48px; padding: 0; }
+.qz-more .qz-back:disabled { opacity: .35; cursor: default; }
 .qz-more .i, .qz-endacts .i { width: 16px; height: 16px; flex: none; }
 .qz-end { margin: auto; display: grid; justify-items: center; gap: 12px; text-align: center; width: min(100%, 400px); }
 .qz-end p { text-wrap: balance; }
