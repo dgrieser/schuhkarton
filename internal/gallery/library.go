@@ -402,13 +402,21 @@ type Library struct {
 	saveTimer   *time.Timer
 	saveAt      time.Time
 	saveGen     int
-	// reclusterSoon: a run is queued; one runs at a time
+	// reclusterSoon: a run is queued; one runs at a time; regroupAsk: when
+	// it was last asked for (unix nanoseconds)
 	reclusterQueued atomic.Bool
-	quizMu          sync.Mutex
-	quizRank        *quizRanking // see quizApprove
-	quizRanking     atomic.Bool  // a ranking is being made in the background
-	reclusterRun    sync.Mutex
-	lock            *os.File
+	regroupAsk      atomic.Int64
+	// kickContext: the pending wake-up of the jobs that use names, notes and
+	// what people are, and when the first change it waits for came
+	ctxMu        sync.Mutex
+	ctxTimer     *time.Timer
+	ctxFirst     time.Time
+	ctxGen       uint64 // the newest timer
+	quizMu       sync.Mutex
+	quizRank     *quizRanking // see quizApprove
+	quizRanking  atomic.Bool  // a ranking is being made in the background
+	reclusterRun sync.Mutex
+	lock         *os.File
 
 	stopBG context.CancelFunc
 	bg     sync.WaitGroup

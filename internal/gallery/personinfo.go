@@ -123,7 +123,7 @@ func (l *Library) SetPersonInfo(name string, nick, kind *string) (PersonInfo, er
 		return was, err
 	}
 	l.bump()
-	l.kickAI() // the descriptions of their photos say it
+	l.kickContext() // the descriptions of their photos say it
 	return was, nil
 }
 
@@ -149,7 +149,7 @@ func (l *Library) RestorePersonInfo(name string, was PersonInfo) error {
 	}
 	s.mu.Unlock()
 	l.bump()
-	l.kickAI()
+	l.kickContext()
 	return s.save()
 }
 
@@ -262,7 +262,7 @@ func (l *Library) guessKinds(ctx context.Context) {
 		if err := s.save(); err != nil {
 			l.logf("people.json: %v", err)
 		}
-		l.kickAI()
+		l.kickContext()
 	}()
 	for _, a := range todo {
 		if ctx.Err() != nil {

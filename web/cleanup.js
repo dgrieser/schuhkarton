@@ -393,9 +393,13 @@
         badge.classList.toggle('on', !!turn);
       }
       const yesB = $('[data-yes]', el);
-      if (yesB && kind === 'orient') yesB.disabled = !turn;
+      if (yesB && kind === 'orient') yesB.innerHTML = yesHTML();
       fit();
     };
+    // the main button: orientation as the picture is shown (turned: turn it, as it is: keep it)
+    const yesOf = () => kind === 'orient' ? (turn ? [t('Drehen'), 'rotate'] : [t('So lassen'), 'check'])
+      : kind === 'small' ? [t('Löschen'), 'trash'] : [t('Dokument'), 'file'];
+    const yesHTML = () => { const [l, ic] = yesOf(); return `${icon(ic)}<span>${esc(l)}</span>`; };
     const render = () => {
       if (ended) { end(); return; }
       const c = cur();
@@ -405,11 +409,8 @@
       // the turns: a toggle each (pressed again: as it is), right above the button that turns
       const turns = kind === 'orient' ? `<div class="cl-turnrow"><div class="cl-turns" role="group" aria-label="${esc(t('Drehen'))}">${[[270, 'rotl', '90° nach links', 'L'], [180, 'refresh', '180°', 'U'], [90, 'rotate', '90° nach rechts', 'R']].map(([deg, ic, l, key]) =>
         `<button type="button" data-turn="${deg}" class="${turn === deg ? 'on' : ''}" aria-pressed="${turn === deg}" title="${esc(t(l))} (${key})">${icon(ic)}${deg === c.turn ? `<em>${esc(t('Vorschlag'))}</em>` : ''}</button>`).join('')}</div></div>` : '';
-      const [noLabel, yesLabel, yesIcon] = {
-        orient: [t('So lassen'), t('Drehen'), 'rotate'],
-        small: [t('Behalten'), t('Löschen'), 'trash'],
-        docs: [t('Kein Dokument'), t('Zu den Dokumenten'), 'file'],
-      }[kind];
+      // orientation has no button of its own to keep it: the main one does as the picture shows
+      const noLabel = { small: t('Behalten'), docs: t('Kein Dokument') }[kind];
       el.innerHTML = `${top}
         <div class="dp-stage cl-stage${kind === 'orient' ? ' cl-toggle' : ''}" title="${esc(kind === 'orient' ? t('Antippen: gedreht oder unverändert zeigen') : t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false" src="${large(c)}">
           ${kind === 'orient' ? `<span class="cl-badge${turn ? ' on' : ''}">${esc(turn ? t('gedreht') : t('unverändert'))}</span>
@@ -418,9 +419,9 @@
             kind === 'docs' && `<span class="cl-why">${esc(docWhy(c.why))}</span>`].filter(Boolean).join('<i>·</i>')}</b>
             <small>${esc([when, c.album, c.name].filter(Boolean).join(' · '))}</small></div></div></div>
         <div class="dp-qacts">${turns}${kind === 'docs' ? `<span class="dp-sum">${esc(t('Nach {d}', { d: `${c.root}/${c.dir}` }))}</span>` : ''}
-          <div class="dp-qbtns"><button type="button" data-keep title="${esc(noLabel)} (K)">${esc(noLabel)}</button>
+          <div class="dp-qbtns ${kind}">${kind === 'docs' ? `<button type="button" data-del title="${esc(t('In den Papierkorb (Entf)'))}">${icon('trash')}</button>` : ''}${noLabel ? `<button type="button" data-keep title="${esc(noLabel)} (K)">${esc(noLabel)}</button>` : ''}
           <button type="button" data-later title="${esc(t('Später entscheiden'))} (→)">${esc(t('Später'))}</button>
-          <button type="button" class="primary" data-yes title="${esc(yesLabel)} (Enter)"${kind === 'orient' && !turn ? ' disabled' : ''}>${icon(yesIcon)}<span>${esc(yesLabel)}</span></button></div></div>`;
+          <button type="button" class="primary" data-yes title="${esc(t('Bestätigen'))} (Enter)">${yesHTML()}</button></div></div>`;
       bindTop();
       $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
       const img = $('.cl-img', el);
@@ -431,12 +432,14 @@
         setTurn(turn ? 0 : picked || c.turn); // a tap: turned as picked, or as it is
       };
       for (const b of $$('[data-turn]', el)) b.onclick = () => setTurn(+b.dataset.turn);
-      $('[data-keep]', el).onclick = () => decide('keep');
+      const keepB = $('[data-keep]', el), delB = $('[data-del]', el);
+      if (keepB) keepB.onclick = () => decide('keep');
+      if (delB) delB.onclick = () => decide('trash');
       $('[data-later]', el).onclick = () => decide('later');
       $('[data-yes]', el).onclick = yes;
     };
     const yes = () => {
-      if (kind === 'orient') { if (turn) decide('rotate', turn); }
+      if (kind === 'orient') { if (turn) decide('rotate', turn); else decide('keep'); }
       else decide(kind === 'small' ? 'trash' : 'move');
     };
     // a turn button pressed again (or a tap on the picture): shown as it is
@@ -459,6 +462,7 @@
       else if (e.key === 'Enter') yes();
       else if (e.key === 'k' || e.key === 'K') decide('keep');
       else if (e.key === 'ArrowRight') decide('later');
+      else if (kind === 'docs' && e.key === 'Delete') decide('trash');
       else if (e.key === 'o' || e.key === 'O') openViewer();
       else if (kind === 'orient' && /^[lLrRuU]$/.test(e.key)) setTurn({ l: 270, r: 90, u: 180 }[e.key.toLowerCase()]);
       else return;

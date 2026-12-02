@@ -762,16 +762,29 @@ type faceSnap struct {
 // recluster rebuilds the people from a consistent snapshot of the faces.
 // reclusterSoon groups the faces again in the background; calls while
 // one runs make one more run after it.
-// regroupSettle is the wait before grouping again in the background.
-var regroupSettle = 3 * time.Second
+// regroupSettle is how long no face may be named before grouping again in
+// the background; regroupMax the longest wait while names keep coming.
+var (
+	regroupSettle = 8 * time.Second
+	regroupMax    = 45 * time.Second
+)
 
 func (l *Library) reclusterSoon() {
+	l.regroupAsk.Store(time.Now().UnixNano())
 	if l.reclusterQueued.Swap(true) {
 		return
 	}
 	l.Go(func() { // Close waits for it (its changes go into the last save)
-		// answers coming one after another (a quick round) are grouped once
-		time.Sleep(regroupSettle)
+		// answers coming one after another (a quick round) are grouped once,
+		// when they pause (grouping takes seconds on a small machine)
+		start := time.Now()
+		for !l.closing.Load() {
+			quiet := time.Since(time.Unix(0, l.regroupAsk.Load()))
+			if quiet >= regroupSettle || time.Since(start) >= regroupMax {
+				break
+			}
+			time.Sleep(min(regroupSettle-quiet, time.Second))
+		}
 		l.reclusterRun.Lock()
 		defer l.reclusterRun.Unlock()
 		l.reclusterQueued.Store(false)
@@ -798,6 +811,12 @@ func (l *Library) regroup() {
 }
 
 func (l *Library) recluster() {
+	t0 := time.Now()
+	defer func() {
+		if d := time.Since(t0); d > 2*time.Second {
+			l.logf("faces: grouped in %s", d.Round(100*time.Millisecond))
+		}
+	}()
 	l.dropDuplicateFaces() // a face found twice counts once
 	if apart, changed := l.people.cluster(l.faceSnapshot()); changed {
 		l.logf("faces: %d faces kept apart from a person already in their picture (same_photo_threshold %.2f)", apart, l.people.threshSame)
@@ -808,8 +827,7 @@ func (l *Library) recluster() {
 		l.dropDuplicateFaces() // faces taken in that are there already
 		l.people.cluster(l.faceSnapshot())
 	}
-	l.kickXMP() // names go into the files
-	l.kickAI()  // and into the descriptions
+	l.kickContext() // names go into the files and the descriptions, once naming pauses
 }
 
 // faceSnapshot lists the photos with faces.

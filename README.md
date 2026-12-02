@@ -87,7 +87,8 @@ or another one.
   in the background. Only the name suggestions are missing: the name sheet
   says so and asks again with *Erneut versuchen*, as does a failed save.
   *Schnell benennen* and *Schnell bestätigen* (behind the lightning button,
-  see Quick rounds) are quick rounds of a handful of faces, each zoomed to the face, chosen for the most
+  see Quick rounds) are quick rounds of a handful of faces, each zoomed to the face (two fingers, the
+  mouse wheel or a double click zoom further; the (+) button then puts it back), chosen for the most
   gain per answer. Naming shows one typical, clear face of each of the
   largest groups without a name; the name goes to that face and, not
   approved, to the rest of its group; with fewer groups than the round is
@@ -399,7 +400,8 @@ and undoes the last decision. What is left as it is (*So lassen*,
   shows the photo turned as suggested, marked *gedreht*; a tap on the photo
   shows it as it is (*unverändert*) and back. 90° left, 180° and 90° right
   (keys L, U, R) pick another turn; pressed again, the photo shows as it is.
-  *Drehen* (Enter) turns the photo, *So lassen* (K) keeps it.
+  The main button does what the photo shows: *Drehen* (Enter) turns it,
+  shown as it is it reads *So lassen* and keeps it (also K).
 - **Kleine Bilder:** photos narrower than `cleanup.small_width` and lower
   than `cleanup.small_height` pixels (500 × 500 by default), mostly
   thumbnails another program left: *Löschen* (into the trash) or
@@ -410,10 +412,11 @@ and undoes the last decision. What is left as it is (*So lassen*,
   count. Without an answer of the check, the tags of its description count
   when they name two kinds of paper, one of them more than "paper" or
   "page", and much recognized text counts too. A photo with faces is a
-  photo. *Zu den Dokumenten* moves it into the
+  photo. *Dokument* moves it into the
   first documents folder, below the folder it was in
   (`2020/05 Mai/x.jpg` → `Dokumente/2020/05 Mai/x.jpg`); filing rules that
   file after edits (`rules.auto`) then take it where documents belong.
+  The bin button (Del) puts it into the trash.
 
 ## Background work in detail (admins)
 
@@ -588,7 +591,11 @@ only and names nobody it was not told about. A description does not wait
 for any of that: it is made from the picture alone first and made again
 when the people (a face named, approved as somebody else, or said to be
 unknown), the notes, the recognized text or a nickname change; approving a
-face as the person it was already shown as changes nothing. When making it
+face as the person it was already shown as changes nothing. These changes
+are gathered: the descriptions (and the writing into the files) look for
+work once nothing changed for two minutes (at most fifteen while changes
+keep coming), and then in the background window, so a round of naming
+faces makes one pass, not one per name. When making it
 again fails, the old description stays and it is tried again after
 `ai.retry_failed`. After updating, descriptions of photos with named
 people, notes or recognized text are made again once, in the background
