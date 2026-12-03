@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // Override is what an admin changed on one file. Overrides live in
@@ -332,6 +334,7 @@ func (l *Library) EditItems(ids []string, e Edit) (EditResult, error) {
 			for range 4 {
 				wg.Add(1)
 				go func() {
+					background.LowerThread()
 					defer wg.Done()
 					for j := range ch {
 						err := l.writeTags(j.it, j.args)

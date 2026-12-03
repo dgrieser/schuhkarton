@@ -982,6 +982,10 @@ window.I18N.en = {
   "Empfohlen, wenn die Fotos auf einem langsamen Netzlaufwerk liegen. Braucht mehr Platz.": "Recommended when the photos are on a slow network share. Needs more space.",
   "Animierte Video-Vorschauen": "Animated video previews",
   "Ein paar kurze Ausschnitte je Video, abgespielt beim Darüberfahren.": "A few short snippets per video, played on hover.",
+  "H.264-Kopien": "H.264 copies",
+  'H.264-Kopien vorab erzeugen': 'Prepare H.264 copies in advance',
+  'Wandelt HEVC-Videos im Zeitfenster für Medien um. Das erste Abspielen wird schneller. Die Kopien brauchen zusätzlichen Cache-Speicher.': 'Converts HEVC videos during the media window for faster first playback. Copies use additional cache space.',
+
   "Videos für jeden Browser umwandeln": "Convert videos for every browser",
   "iPhone-Videos (HEVC) laufen nicht überall; sie werden beim Abspielen umgewandelt.": "iPhone videos (HEVC) do not play everywhere; they are converted while playing.",
   "nur beim Start": "only at start",

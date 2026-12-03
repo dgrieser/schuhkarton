@@ -26,6 +26,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
 
@@ -243,7 +244,7 @@ func (l *Library) markDupesDirty() {
 	if l.dupe.dirty.Swap(true) {
 		return
 	}
-	time.AfterFunc(pageDelay, func() {
+	background.AfterFunc(pageDelay, func() {
 		if err := l.saveDupesNow(false); err != nil {
 			l.logf("dupes.json: %v", err)
 		}
@@ -261,7 +262,7 @@ func (l *Library) markSigsDirty() {
 	if at := l.dupe.sigsAt.Load(); at != 0 {
 		wait = max(wait, time.Until(time.Unix(0, at).Add(resultsEvery)))
 	}
-	time.AfterFunc(wait, func() {
+	background.AfterFunc(wait, func() {
 		l.dupe.sigsLater.Store(false)
 		l.dupe.dirty.Store(true)
 		if err := l.saveDupesNow(true); err != nil {
@@ -680,6 +681,9 @@ func (l *Library) findDupes(ctx context.Context) {
 		return
 	}
 	defer l.dupe.running.Store(false)
+	if background.Wait(ctx) != nil {
+		return
+	}
 	todo := l.dupeCount()
 	var hashed atomic.Int64
 	start := time.Now()
@@ -689,8 +693,12 @@ func (l *Library) findDupes(ctx context.Context) {
 		for range max(1, l.opt.Workers/2) {
 			wg.Add(1)
 			go func() {
+				background.LowerThread()
 				defer wg.Done()
 				for it := range ch {
+					if background.Wait(ctx) != nil {
+						return
+					}
 					p := l.CachePath(it, VarSmall)
 					if !exists(p) {
 						continue // the thumbnail comes first
@@ -1417,6 +1425,7 @@ func (l *Library) fillDims(items []*Item) {
 		return
 	}
 	go func() {
+		background.LowerThread()
 		defer l.dupe.filling.Store(false)
 		for _, it := range items {
 			l.dims(it)

@@ -23,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // AIOptions configure descriptions by a vision language model behind an
@@ -137,7 +139,7 @@ func (l *Library) markAIDirty() {
 	if l.ai.dirty.Swap(true) {
 		return
 	}
-	time.AfterFunc(resultsEvery, func() {
+	background.AfterFunc(resultsEvery, func() {
 		if err := l.saveAI(); err != nil {
 			l.logf("%v", err)
 		}

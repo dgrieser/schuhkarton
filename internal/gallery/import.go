@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
 
@@ -222,8 +223,8 @@ func (l *Library) importOnce(ctx context.Context) error {
 			}
 			return nil
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := background.Wait(ctx); err != nil {
+			return err
 		}
 		name := d.Name()
 		if p != base && (strings.HasPrefix(name, ".") || l.excluded(name) || partial(name)) {
@@ -324,7 +325,9 @@ func (l *Library) importOnce(ctx context.Context) error {
 			// no move between reading the folders and publishing the index:
 			// a filing run moving the last import waits for this scan
 			l.opMu.Lock()
-			err := l.Scan(ctx)
+			// Requests may need opMu. Keep the low OS priority but do not wait
+			// for those requests while publishing the imported files.
+			err := l.Scan(background.WithoutVisitors(ctx))
 			l.opMu.Unlock()
 			if err != nil {
 				return err

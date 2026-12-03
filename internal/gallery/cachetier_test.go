@@ -50,7 +50,7 @@ func TestCacheTiers(t *testing.T) {
 	if exists(l.CachePath(it, VarLarge)) {
 		t.Error("tier 2 file made again in tier 1")
 	}
-	l.mediaTodo() // counts a moved preview as there
+	l.mediaTodo(context.Background()) // counts a moved preview as there
 	l.GenerateAll(ctx)
 	if exists(l.CachePath(it, VarLarge)) {
 		t.Error("background made a moved preview again")
@@ -187,7 +187,7 @@ func TestHavePreview(t *testing.T) {
 	if err := l.moveToTier2(ctx, l.CachePath(items[1], VarLarge), l.overflowFile(items[1].key, VarLarge)); err != nil {
 		t.Fatal(err)
 	}
-	have := l.havePreview()
+	have := l.havePreview(ctx)
 	if !have(items[0]) || !have(items[1]) || have(items[2]) {
 		t.Errorf("here %v, tier 2 %v, none %v", have(items[0]), have(items[1]), have(items[2]))
 	}

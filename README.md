@@ -895,6 +895,7 @@ media:
   slow_decodes: 1             # 32-bit ARM: HEIC/AVIF decoded at once by the slow WebAssembly decoder
   video_previews: true
   video_preview_size: 240
+  prepare_h264: false         # with transcode enabled, prepare HEVC playback copies during the media window
   transcode: true             # H.264 for browsers without HEVC
   ffmpeg: ""                  # paths, if not on the PATH (the settings page only takes whole paths
   exiftool: ""                # to programs called ffmpeg… and exiftool…; here anything goes)
@@ -960,6 +961,10 @@ worker:                       # for "schuhkarton worker"
 
 Thumbnail sizes apply to new thumbnails; to rebuild all of them, delete
 `thumbs/` in the cache folder.
+
+While the gallery serves a visitor, scans, backup reads, cache copies, and media workers yield between files or blocks. Linux also runs bulk workers at nice 10 and idle I/O priority, including work requested by hand. In-flight filesystem calls can still take time to finish.
+
+Browsers play supported videos directly. When a browser needs H.264, viewers of the same video share one conversion. Raspberry Pi uses a 960-pixel long edge for these playback copies. Completed copies support seeking. For HEVC originals too costly to decode in real time, enable `media.prepare_h264` alongside `media.transcode` to build copies ahead of time during the media window. This uses cache space for each prepared video, including Live Photo clips. During conversion, allow local space for both the live stream and the finished MP4. Only the finished MP4 stays in the cache and it can move to the configured overflow folder.
 
 **Background work at night:** `background.windows` (on the settings page
 under *Storage*) keep the work Schuhkarton does on its own inside weekly time

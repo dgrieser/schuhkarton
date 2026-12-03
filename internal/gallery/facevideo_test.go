@@ -116,7 +116,7 @@ func TestVideoFaces(t *testing.T) {
 	if v.Duration < 5 {
 		t.Fatalf("duration %v", v.Duration)
 	}
-	_, _, todo := l.mediaTodo()
+	_, _, todo, _ := l.mediaTodo(context.Background())
 	if len(todo) != 1 || todo[0] != v {
 		t.Fatalf("face todo %v", todo)
 	}
@@ -135,7 +135,7 @@ func TestVideoFaces(t *testing.T) {
 			t.Errorf("no crop for face %d", i)
 		}
 	}
-	if _, _, todo := l.mediaTodo(); len(todo) != 0 {
+	if _, _, todo, _ := l.mediaTodo(context.Background()); len(todo) != 0 {
 		t.Errorf("searched again: %v", todo)
 	}
 

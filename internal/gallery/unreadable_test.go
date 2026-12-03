@@ -30,7 +30,7 @@ func TestUnreadableLeftOut(t *testing.T) {
 	if _, err := l.Ensure(ctx, it, VarSmall); !errors.Is(err, nasretry.ErrUnreadable) {
 		t.Fatalf("thumbnail made from a file the share hangs on: %v", err)
 	}
-	thumbs, _, _ := l.mediaTodo()
+	thumbs, _, _, _ := l.mediaTodo(context.Background())
 	if len(thumbs) != 1 || thumbs[0].Rel != "2021/b.jpg" || l.cnt.thumbFail.Load() != 1 {
 		t.Fatalf("background work: %d to do, %d failed", len(thumbs), l.cnt.thumbFail.Load())
 	}

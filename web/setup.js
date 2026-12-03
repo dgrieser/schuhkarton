@@ -475,6 +475,8 @@
           <span><b>${t('Animierte Video-Vorschauen')}</b><br><span class="muted">${t('Ein paar kurze Ausschnitte je Video, abgespielt beim Darüberfahren.')}</span></span></label>
         <label class="check"><input type="checkbox" id="trans" ${C.media.transcode ? 'checked' : ''} ${dis('media.transcode')}>
           <span><b>${t('Videos für jeden Browser umwandeln')}</b><br><span class="muted">${t('iPhone-Videos (HEVC) laufen nicht überall; sie werden beim Abspielen umgewandelt.')}</span></span></label>
+        <label class="check"><input type="checkbox" id="prepareH264" ${C.media.prepare_h264 ? 'checked' : ''} ${C.media.transcode ? dis('media.prepare_h264') : 'disabled'}>
+          <span><b>${t('H.264-Kopien vorab erzeugen')}</b><br><span class="muted">${t('Wandelt HEVC-Videos im Zeitfenster für Medien um. Das erste Abspielen wird schneller. Die Kopien brauchen zusätzlichen Cache-Speicher.')}</span></span></label>
         <div class="row2">
           <label class="field"><span>${t('Ordner neu einlesen')}</span><select id="rescan" ${dis('library.rescan')}>
             ${[['', t('nur beim Start')], ['1h', t('stündlich')], ['6h', t('alle 6 Stunden')], ['24h', t('täglich')]].map(([v, l]) => `<option value="${v}" ${(C.library.rescan || '') === v ? 'selected' : ''}>${l}</option>`).join('')}
@@ -538,7 +540,11 @@
     $('#ibrowse', el).onclick = () => pick(ip.value, (p) => { ip.value = p; checkI(); });
     $('#cprev', el).onchange = (e) => { C.cache.previews = e.target.checked; };
     $('#vprev', el).onchange = (e) => { C.media.video_previews = e.target.checked; };
-    $('#trans', el).onchange = (e) => { C.media.transcode = e.target.checked; };
+    $('#prepareH264', el).onchange = (e) => { C.media.prepare_h264 = e.target.checked; };
+    $('#trans', el).onchange = (e) => {
+      C.media.transcode = e.target.checked;
+      $('#prepareH264', el).disabled = !C.media.transcode || !!locked('media.prepare_h264');
+    };
     $('#rescan', el).onchange = (e) => { C.library.rescan = e.target.value; };
     $('#workers', el).oninput = (e) => { C.media.workers = Math.max(1, +e.target.value || 1); };
     const slowdec = $('#slowdec', el);

@@ -9,11 +9,60 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/dgrieser/schuhkarton/internal/auth"
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/config"
 	"github.com/dgrieser/schuhkarton/internal/gallery"
 )
+
+func TestVisitorPriorityDuringRequest(t *testing.T) {
+	for _, tt := range []struct {
+		path  string
+		pause bool
+	}{
+		{"/v/test", true},
+		{"/api/items", true},
+		{"/api/status", false},
+		{"/api/ops/test", false},
+		{"/healthz", false},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &Server{cfg: config.Defaults(), lib: &gallery.Library{}, token: "test"}
+				s.cfg.Access.Anonymous = true
+				ctx := s.lib.Visitors.Background(t.Context())
+				started, release, resumed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				h := s.gate(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					close(started)
+					<-release
+				}))
+				req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+				req.AddCookie(&http.Cookie{Name: cookieName, Value: s.token})
+				go h.ServeHTTP(httptest.NewRecorder(), req)
+				<-started
+				go func() {
+					background.Wait(ctx)
+					close(resumed)
+				}()
+				synctest.Wait()
+				select {
+				case <-resumed:
+					if tt.pause {
+						t.Error("worker resumed during a visitor request")
+					}
+				default:
+					if !tt.pause {
+						t.Error("poll blocked background work")
+					}
+				}
+				close(release)
+				<-resumed
+			})
+		})
+	}
+}
 
 type fixture struct {
 	t     *testing.T

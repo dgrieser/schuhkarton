@@ -9,10 +9,10 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +22,7 @@ import (
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/helper"
 )
 
@@ -33,6 +34,12 @@ const (
 	VarH264    = "h" // browser-compatible video (mp4)
 )
 
+// HEVC reports the video codec recorded by the scanner (including QuickTime tags).
+func (it *Item) HEVC() bool {
+	codec := strings.ToLower(it.Codec)
+	return strings.Contains(codec, "hev") || strings.Contains(codec, "hvc") || strings.Contains(codec, "h265") || strings.Contains(codec, "h.265")
+}
+
 // thumbnail sizes from the options
 func (l *Library) smallShort() int { return l.opt.ThumbSize }
 func (l *Library) smallLong() int  { return l.opt.ThumbSize * 10 / 3 }
@@ -40,10 +47,12 @@ func (l *Library) largeLong() int  { return l.opt.PreviewSize }
 
 // mediaGen produces and caches thumbnails, previews and transcodes.
 type mediaGen struct {
-	l      *Library
-	flight sync.Map // key -> *call
-	wake   chan struct{}
-	ffmpeg string
+	l          *Library
+	flight     sync.Map // key -> *call
+	encodes    liveEncodes
+	wake       chan struct{}
+	bulkFFmpeg chan struct{}
+	ffmpeg     string
 }
 
 type call struct {
@@ -52,7 +61,7 @@ type call struct {
 }
 
 func newMediaGen(l *Library) *mediaGen {
-	return &mediaGen{l: l, wake: make(chan struct{}, 1), ffmpeg: FindFFmpeg(l.opt.FFmpeg)}
+	return &mediaGen{l: l, bulkFFmpeg: make(chan struct{}, min(4, max(1, runtime.GOMAXPROCS(0)/4))), wake: make(chan struct{}, 1), ffmpeg: FindFFmpeg(l.opt.FFmpeg)}
 }
 
 // FindFFmpeg returns a usable ffmpeg or "".
@@ -62,7 +71,9 @@ func FindFFmpeg(hint string) string {
 			continue
 		}
 		if p, err := exec.LookPath(c); err == nil {
-			return p
+			if absolute, err := filepath.Abs(p); err == nil {
+				return absolute
+			}
 		}
 	}
 	return ""
@@ -100,6 +111,9 @@ func exists(p string) bool {
 // Ensure makes sure a derivative exists and returns its path. Concurrent
 // requests for the same file share one generation.
 func (l *Library) Ensure(ctx context.Context, it *Item, variant string) (string, error) {
+	if variant == VarPreview {
+		return l.ensure(ctx, ctx, it, variant, false)
+	}
 	// what a viewer asks for is made to the end, also when the viewer leaves;
 	// but not started when the viewer left while it waited for a slot
 	return l.ensure(ctx, waitFor(context.WithoutCancel(ctx), ctx), it, variant, false)
@@ -137,8 +151,8 @@ func (l *Library) ensure(ctx, work context.Context, it *Item, variant string, ba
 		return p, nil
 	}
 	defer func() {
-		close(c.done)
 		l.media.flight.Delete(fk)
+		close(c.done)
 	}()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		c.err = err
@@ -228,7 +242,7 @@ func (l *Library) makePhotoThumbs(ctx context.Context, it *Item, want string, ba
 		}
 		l.logf("helper %s: %v", it.Rel, herr)
 	}
-	if err := l.ffmpegImage(src, sp, lp, both); err != nil {
+	if err := l.ffmpegImage(ctx, src, sp, lp, both); err != nil {
 		return err
 	}
 	return l.turnOutputs(it, sp, lp)
@@ -264,7 +278,7 @@ func (l *Library) setAspect(it *Item, w, h int) {
 	}
 }
 
-func (l *Library) ffmpegImage(src, sp, lp string, both bool) error {
+func (l *Library) ffmpegImage(ctx context.Context, src, sp, lp string, both bool) error {
 	if l.media.ffmpeg == "" {
 		return errors.New("no decoder")
 	}
@@ -275,8 +289,8 @@ func (l *Library) ffmpegImage(src, sp, lp string, both bool) error {
 		targets = append(targets, struct{ path, vf string }{lp, scaleLong(l.largeLong())})
 	}
 	for _, t := range targets {
-		cmd := exec.Command(l.media.ffmpeg, "-v", "error", "-y", "-i", src, "-frames:v", "1", "-vf", t.vf, "-q:v", "3", t.path+".tmp.jpg")
-		if out, err := combinedNice(cmd); err != nil {
+		cmd := exec.CommandContext(ctx, l.media.ffmpeg, "-v", "error", "-y", "-i", src, "-frames:v", "1", "-vf", t.vf, "-q:v", "3", t.path+".tmp.jpg")
+		if out, err := l.ffmpegOutput(ctx, cmd); err != nil {
 			return fmt.Errorf("ffmpeg: %v %s", err, firstLine(out))
 		}
 		if err := os.Rename(t.path+".tmp.jpg", t.path); err != nil {
@@ -411,6 +425,22 @@ func (l *Library) posterAt(it *Item) float64 {
 	}
 }
 
+// Background media, face, speech and description workers share a budget.
+// For example, eight description workers seeking four frames each used
+// to run 32 decoders against the same share. Viewer requests bypass it.
+func (l *Library) ffmpegOutput(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
+	if !background.Bulk(ctx) {
+		return cmd.CombinedOutput()
+	}
+	select {
+	case l.media.bulkFFmpeg <- struct{}{}:
+		defer func() { <-l.media.bulkFFmpeg }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return combinedNice(cmd)
+}
+
 // runFFmpeg runs ffmpeg for at most ten minutes; it stops when ctx ends.
 func (l *Library) runFFmpeg(ctx context.Context, args ...string) error {
 	if l.media.ffmpeg == "" {
@@ -422,7 +452,7 @@ func (l *Library) runFFmpeg(ctx context.Context, args ...string) error {
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, l.media.ffmpeg, append([]string{"-v", "error", "-y", "-nostdin"}, args...)...)
-	if out, err := combinedNice(cmd); err != nil {
+	if out, err := l.ffmpegOutput(ctx, cmd); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -505,47 +535,6 @@ func (l *Library) makeVideoPreview(ctx context.Context, it *Item) error {
 	return os.Rename(tmp, p)
 }
 
-// StreamH264 writes a browser-compatible MP4 of a video to w. A finished
-// transcode is cached and served with range support by the caller.
-func (l *Library) StreamH264(ctx context.Context, it *Item, w io.Writer) error {
-	if l.media.ffmpeg == "" || !l.opt.Transcode {
-		return errors.New("transcoding disabled or ffmpeg not found")
-	}
-	final := l.CachePath(it, VarH264)
-	os.MkdirAll(filepath.Dir(final), 0o755)
-	tmp := fmt.Sprintf("%s.%d.tmp", final, time.Now().UnixNano())
-	f, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	cmd := exec.CommandContext(ctx, l.media.ffmpeg, "-v", "error", "-nostdin", "-i", l.Path(it),
-		"-map", "0:v:0", "-map", "0:a:0?", "-vf", scaleLong(1920)+",format=yuv420p",
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "160k",
-		"-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1")
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		f.Close()
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		f.Close()
-		return err
-	}
-	_, copyErr := io.Copy(io.MultiWriter(w, f), out)
-	waitErr := cmd.Wait()
-	f.Close()
-	if copyErr == nil && waitErr == nil {
-		err := os.Rename(tmp, final)
-		l.kickSpill()
-		return err
-	}
-	os.Remove(tmp)
-	if copyErr != nil {
-		return copyErr
-	}
-	return waitErr
-}
-
 // PrintAsIs reports whether the original can go to the printer unchanged:
 // a format every browser shows, turned by nothing but its EXIF orientation.
 func (l *Library) PrintAsIs(it *Item) bool {
@@ -603,7 +592,7 @@ func (l *Library) decodeExternal(ctx context.Context, it *Item) (image.Image, er
 	}
 	if err != nil && l.media.ffmpeg != "" {
 		cmd := exec.CommandContext(ctx, l.media.ffmpeg, "-v", "error", "-y", "-i", src, "-frames:v", "1", "-q:v", "2", "-update", "1", tmp.Name())
-		if out, cerr := combinedNice(cmd); cerr != nil {
+		if out, cerr := l.ffmpegOutput(ctx, cmd); cerr != nil {
 			err = fmt.Errorf("ffmpeg: %v %s", cerr, firstLine(out))
 		} else {
 			err = nil

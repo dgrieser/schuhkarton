@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/nasretry"
 )
 
@@ -516,7 +517,7 @@ func (l *Library) kickXMP() {
 	if !l.xmpJob.on || !l.xmpSoon.CompareAndSwap(false, true) {
 		return
 	}
-	time.AfterFunc(time.Minute, func() {
+	background.AfterFunc(time.Minute, func() {
 		l.xmpSoon.Store(false)
 		l.xmpJob.kick()
 	})

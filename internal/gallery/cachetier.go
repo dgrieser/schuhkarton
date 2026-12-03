@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
 
@@ -168,6 +169,9 @@ func (l *Library) bringBackLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case ft := <-l.tiers.back:
+			if background.Wait(ctx) != nil {
+				return
+			}
 			l.copyBack(ctx, ft[0], ft[1])
 			l.tiers.backing.Delete(ft[1])
 		}
@@ -215,50 +219,54 @@ func (l *Library) hasCached(it *Item, variant string, background bool) bool {
 // havePreview returns a test for photos whose large preview exists, here or
 // in tier 2. Tier 2 (a network share) is listed once, folder by folder, not
 // asked file by file.
-func (l *Library) havePreview() func(*Item) bool {
-	has := l.haveCached()
+func (l *Library) havePreview(ctx context.Context) func(*Item) bool {
+	has := l.haveCached(ctx)
 	return func(it *Item) bool { return it.Kind == Photo && has(it, VarLarge) }
 }
 
-// haveCached returns a test for derivatives that exist here or in tier 2,
-// for checking many items at once: tier 2 (a network share) is listed once,
-// folder by folder, instead of asked file by file (thousands of round
-// trips). When tier 2 cannot be listed, what may be there counts as there:
-// making it looks again.
-func (l *Library) haveCached() func(*Item, string) bool {
-	moved := map[string]bool{}
-	unreadable := map[string]bool{} // shards (key prefixes) that could not be listed; "" all
-	if l.opt.OverflowDir != "" {
-		root := filepath.Join(l.opt.OverflowDir, "thumbs")
+// List the two tiers by shard during bulk passes. With a large library a
+// stat per variant means tens of thousands of extra filesystem lookups.
+func (l *Library) haveCached(ctx context.Context) func(*Item, string) bool {
+	type listing struct{ names, unknown map[string]bool }
+	list := func(dir string) listing {
+		out := listing{map[string]bool{}, map[string]bool{}}
+		if dir == "" {
+			return out
+		}
+		root := filepath.Join(dir, "thumbs")
 		dirs, err := os.ReadDir(root)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			unreadable[""] = true
+			out.unknown[""] = true
 		}
 		for _, d := range dirs {
+			if background.Wait(ctx) != nil {
+				out.unknown[""] = true
+				break
+			}
 			if !d.IsDir() {
-				continue // .DS_Store and the like
+				continue
 			}
 			files, err := os.ReadDir(filepath.Join(root, d.Name()))
 			if err != nil {
-				unreadable[d.Name()] = true
+				out.unknown[d.Name()] = true
 			}
 			for _, f := range files {
-				moved[f.Name()] = true
+				if !f.IsDir() {
+					out.names[f.Name()] = true
+				}
 			}
 		}
+		return out
 	}
+	local, overflow := list(l.opt.CacheDir), list(l.opt.OverflowDir)
 	return func(it *Item, variant string) bool {
 		p := l.CachePath(it, variant)
-		if exists(p) {
+		name, shard := filepath.Base(p), it.key[:2]
+		if local.names[name] || (local.unknown[""] || local.unknown[shard]) && exists(p) {
 			return true
 		}
-		if l.opt.OverflowDir == "" || !inTier2Variant(variant) {
-			return false
-		}
-		if unreadable[""] || len(it.key) >= 2 && unreadable[it.key[:2]] {
-			return true
-		}
-		return moved[filepath.Base(p)]
+		// If the share is away, do not enqueue conversions of everything on it.
+		return inTier2Variant(variant) && (overflow.names[name] || overflow.unknown[""] || overflow.unknown[shard])
 	}
 }
 
@@ -319,7 +327,10 @@ func (l *Library) spill(ctx context.Context) bool {
 	}
 	var total int64
 	var files []file
-	filepath.WalkDir(l.opt.CacheDir, func(p string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(l.opt.CacheDir, func(p string, d fs.DirEntry, err error) error {
+		if err := background.Wait(ctx); err != nil {
+			return err
+		}
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -333,6 +344,9 @@ func (l *Library) spill(ctx context.Context) bool {
 		}
 		return nil
 	})
+	if walkErr != nil {
+		return false
+	}
 	if total <= limit {
 		return true
 	}
@@ -392,6 +406,7 @@ var errSpillGone = errors.New("cache file changed meanwhile")
 func (l *Library) moveToTier2(ctx context.Context, src, dst string) error {
 	whole := runtime.GOOS == "windows"
 	if whole {
+		ctx = background.WithoutVisitors(ctx) // callers may need the tier lock
 		l.tiers.mu.Lock()
 		defer l.tiers.mu.Unlock()
 	}
@@ -474,7 +489,7 @@ type ctxReader struct {
 }
 
 func (c ctxReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
+	if err := background.Wait(c.ctx); err != nil {
 		return 0, err
 	}
 	return c.r.Read(p)

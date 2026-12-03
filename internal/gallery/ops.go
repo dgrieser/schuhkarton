@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // The queue of what accounts ask for that takes a while: deleting,
@@ -492,7 +494,7 @@ func (l *Library) opLoop(ctx context.Context) {
 		return
 	}
 	for {
-		if ctx.Err() != nil {
+		if background.Wait(ctx) != nil {
 			return // the one running is done; the rest goes on at the next start
 		}
 		if l.opStep() {
@@ -901,6 +903,7 @@ func (l *Library) runMove(op *Op, a MoveArgs) (res EditResult, err error) {
 		}
 	}
 	for len(todo) > 0 {
+		l.yieldBetweenEdits()
 		n := min(moveChunk, len(todo))
 		chunk := todo[:n]
 		todo = todo[n:]
@@ -1148,6 +1151,7 @@ func (l *Library) runRotate(op *Op, a RotateArgs) (res EditResult, err error) {
 
 	todo := append(redo, a.IDs...)
 	for len(todo) > 0 {
+		l.yieldBetweenEdits()
 		n := min(rotateChunk, len(todo))
 		chunk := todo[:n]
 		todo = todo[n:]

@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -258,6 +257,7 @@ type compactItem struct {
 	Al     string   `json:"al"`
 	C      string   `json:"c,omitempty"`
 	D      float64  `json:"d,omitempty"`
+	HEVC   bool     `json:"hevc,omitempty"` // the video, or the video paired with this photo
 	Lv     string   `json:"lv,omitempty"`
 	Lk     string   `json:"lk,omitempty"`
 	F      bool     `json:"f,omitempty"`
@@ -285,19 +285,17 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		if it.GPS {
 			c.La, c.Lo = round(it.Lat, 5), round(it.Lon, 5)
 		}
+		if it.Kind == gallery.Video {
+			c.HEVC = it.HEVC()
+		}
 		if it.LiveVideo != "" {
 			if lv := s.lib.Get(it.LiveVideo); lv != nil {
-				c.Lv, c.Lk = lv.ID, lv.Key()[:8]
+				c.Lv, c.Lk, c.HEVC = lv.ID, lv.Key()[:8], lv.HEVC()
 			}
 		}
-		faces := s.lib.ItemFaces(it)
-		var approved []bool
-		var whole bool
-		if len(faces) > 0 {
-			approved, whole = approvalOf(it)
-		}
+		approved, whole := approvalOf(it)
 		seen, open := map[string]bool{}, map[string]bool{}
-		for i := range faces {
+		for i := range approved {
 			pid, _ := s.lib.FacePerson(it.ID, i)
 			if pid == "" {
 				continue
@@ -306,7 +304,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 				seen[pid] = true
 				c.Pp = append(c.Pp, pid)
 			}
-			if !whole && i < len(approved) && !approved[i] && !open[pid] {
+			if !whole && !approved[i] && !open[pid] {
 				open[pid] = true
 				c.Po = append(c.Po, pid)
 			}
@@ -859,11 +857,11 @@ func (s *Server) fav(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rescan(w http.ResponseWriter, r *http.Request) {
-	go func() {
-		if err := s.lib.Scan(s.ctx); err != nil {
+	s.lib.Go(func() {
+		if err := s.lib.Scan(s.lib.Visitors.Background(s.ctx)); err != nil {
 			log.Printf("rescan: %v", err)
 		}
-	}()
+	})
 	writeJSON(w, r, map[string]any{"ok": true})
 }
 
@@ -986,8 +984,8 @@ func contentType(it *gallery.Item) string {
 	case ".heic", ".heif":
 		return "image/heic"
 	case ".mov", ".m4v":
-		if it.Codec == "" || strings.Contains(it.Codec, "avc") || strings.Contains(it.Codec, "h264") {
-			return "video/mp4" // lets Chrome and Firefox play H.264 QuickTime files
+		if it.Codec == "" || it.HEVC() || strings.Contains(it.Codec, "avc") || strings.Contains(it.Codec, "h264") {
+			return "video/mp4" // browser-decodable tracks in QuickTime containers
 		}
 		return "video/quicktime"
 	case ".3gp":
@@ -1054,9 +1052,6 @@ func (s *Server) print(w http.ResponseWriter, r *http.Request) {
 	w.Write(b)
 }
 
-// transcodeSlots: videos converted for browsers at the same time.
-var transcodeSlots = make(chan struct{}, max(2, runtime.NumCPU()))
-
 // video plays the original, or a cached / live H.264 transcode with ?h264=1.
 func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 	it := s.lib.Get(r.PathValue("id"))
@@ -1088,18 +1083,38 @@ func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	// each one is an ffmpeg encoding at full speed: a few at a time
-	select {
-	case transcodeSlots <- struct{}{}:
-		defer func() { <-transcodeSlots }()
-	default:
-		w.Header().Set("Retry-After", "20")
-		http.Error(w, "Gerade werden schon Videos umgewandelt, bitte gleich noch einmal", http.StatusServiceUnavailable)
-		return
-	}
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := s.lib.StreamH264(r.Context(), it, w); err != nil && r.Context().Err() == nil {
-		log.Printf("transcode %s: %v", it.Rel, err)
+	if r.Method == http.MethodHead {
+		return
 	}
+	// The cold stream has no known length. After encoding, ServeFile above
+	// answers seeks against the complete file.
+	stream := &videoWriter{ResponseWriter: w}
+	err = s.lib.StreamH264(r.Context(), it, stream)
+	if err == nil || r.Context().Err() != nil {
+		return
+	}
+	log.Printf("transcode %s: %v", it.Rel, err)
+	if stream.started {
+		panic(http.ErrAbortHandler)
+	}
+	http.Error(w, "Video konnte nicht umgewandelt werden", http.StatusInternalServerError)
+}
+
+type videoWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *videoWriter) Write(b []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(b)
+	if n > 0 && !w.started {
+		w.started = true
+		// Send even a small MP4 initialization fragment immediately.
+		if f, ok := w.ResponseWriter.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+	return n, err
 }
