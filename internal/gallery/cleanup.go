@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"image"
 	"image/jpeg"
 	"os"
@@ -62,6 +63,12 @@ type checkInfo struct {
 	// asked; checks made before count when the photo has no faces.
 	DocSure  float64 `json:"docSure,omitempty"`
 	DocAsked bool    `json:"docAsked,omitempty"`
+	// TurnChecked: a turn suggested was looked at a second time, the photo
+	// as it is beside it turned; Turn is what holds up (0 when it did not,
+	// First then the turn first suggested). Only turns looked at twice are
+	// listed: the four copies alone suggest too many.
+	TurnChecked bool `json:"turnChecked,omitempty"`
+	First       int  `json:"first,omitempty"`
 	// Model, At: who checked and when; Err: why it failed (tried again after ai.retry_failed)
 	Model string `json:"model,omitempty"`
 	At    int64  `json:"at"`
@@ -409,7 +416,7 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 		switch kind {
 		case CleanOrient:
 			ci := l.checkOf(it)
-			if ci == nil || ci.Err != "" || ci.Turn == 0 || ci.Sure < orientSure || ci.Shown != shownOrient(it) || l.kept(kind, it) {
+			if ci == nil || ci.Err != "" || ci.Turn == 0 || !ci.TurnChecked || ci.Sure < orientSure || ci.Shown != shownOrient(it) || l.kept(kind, it) {
 				continue
 			}
 			add(it, CleanupItem{Turn: ci.Turn, Sure: ci.Sure})
@@ -473,6 +480,8 @@ func (l *Library) checkTask() jobTask {
 				return false, false
 			case ci.Err != "" && now.Sub(time.Unix(ci.At, 0)) >= l.retryFailed():
 				return false, false
+			case ci.Err == "" && l.checkAgain(it, ci):
+				return false, false
 			}
 			return true, ci.Err != ""
 		},
@@ -492,10 +501,27 @@ func (l *Library) checkLoop(ctx context.Context) { l.jobLoop(ctx, &l.checkJob, l
 
 func (l *Library) kickCheck() { l.checkJob.kick() }
 
+// checkAgain tells whether a check needs another look: a turn suggested
+// not looked at twice yet (unless turned or decided meanwhile), or a
+// document found before the model was asked how sure it is.
+func (l *Library) checkAgain(it *Item, ci *checkInfo) bool {
+	if ci.Turn != 0 && !ci.TurnChecked && ci.Shown == shownOrient(it) && !l.kept(CleanOrient, it) {
+		return true
+	}
+	return ci.Doc && !ci.DocAsked && !l.kept(CleanDocs, it) && !l.IsDocument(it)
+}
+
 // checkOne checks one photo; an error only when the whole pass has to stop.
+// A photo checked before gets only what is missing: the second look at a
+// turn, or the whole check again for a document asked about before.
 func (l *Library) checkOne(ctx context.Context, it *Item) error {
 	j := &l.checkJob
 	shown := shownOrient(it) // what the model sees; turned meanwhile, the answer is dropped
+	var ci *checkInfo
+	if old := l.checkOf(it); old != nil && old.Err == "" && !(old.Doc && !old.DocAsked) && old.Shown == shown {
+		cp := *old // replaced, not changed: readers keep the copy they took
+		ci = &cp
+	}
 	img, err := l.checkImage(ctx, it)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -509,8 +535,7 @@ func (l *Library) checkOne(ctx context.Context, it *Item) error {
 		j.handled(true, 0)
 		return nil
 	}
-	ci, tokens, err := j.client.checkPicture(ctx, img)
-	if err != nil {
+	fail := func(err error) error {
 		if stop := jobStop(ctx, err); stop != nil {
 			return stop
 		}
@@ -518,6 +543,25 @@ func (l *Library) checkOne(ctx context.Context, it *Item) error {
 		l.setCheck(it, &checkInfo{Err: err.Error(), At: time.Now().Unix(), Model: j.client.opt.Model, Shown: shownOrient(it)})
 		j.handled(true, 0)
 		return nil
+	}
+	tokens := 0
+	if ci == nil {
+		var n int
+		if ci, n, err = j.client.checkPicture(ctx, img); err != nil {
+			return fail(err)
+		}
+		tokens += n
+	}
+	if ci.Turn != 0 && !ci.TurnChecked {
+		ok, n, err := j.client.checkTurn(ctx, img, ci.Turn, turnFirst(it.ID))
+		tokens += n
+		if err != nil {
+			return fail(err)
+		}
+		ci.TurnChecked = true
+		if !ok {
+			ci.First, ci.Turn = ci.Turn, 0
+		}
 	}
 	if shownOrient(it) != shown {
 		j.handled(false, tokens) // checked again in the next pass
@@ -576,7 +620,7 @@ func jpegBytes(img image.Image) ([]byte, error) {
 }
 
 const checkPrompt = `These are four copies of one picture from a family photo library, each turned differently: A is the picture as it is now, B is A turned 90° clockwise, C is A turned 180°, D is A turned 90° counter-clockwise.
-1. Which copy is upright, the way the scene was seen or the page is read? Judge by people, faces, animals, the sky, the horizon, buildings, trees, furniture and text. Answer A when A is upright or when nobody could tell (an abstract pattern, a top-down shot of a table or the floor).
+1. Which copy is upright, the way the scene was seen or the page is read? Judge by people, faces, animals, the sky, the horizon, buildings, trees, furniture and text. Answer A when A is upright or when nobody could tell: an abstract pattern, or a picture taken from above (food or things on a table, toys or a mat on the floor, people lying on a sofa or a bed, an open book lying flat).
 2. Is the picture a document rather than a photo: a scan or close-up photo of a flat paper or card that fills most of the picture and is its only subject (a letter, form, receipt, invoice, ticket, certificate, contract, ID card, manual, a page of a book, a handwritten note)? Not a document: any picture with people, children or animals in it (also a child drawing or writing on paper), food, products and packaging, objects, rooms, maps, signs, screenshots, drawings, paintings, puzzles, crafts. When in doubt it is no document.
 Return JSON: {"upright": "A", "sure": 0.9, "document": false, "document_sure": 0.9, "kind": ""}
 - upright: A, B, C or D.
@@ -639,6 +683,64 @@ func (c *aiClient) checkPicture(ctx context.Context, img image.Image) (*checkInf
 		}
 	}
 	return ci, tokens, nil
+}
+
+const turnPrompt = `These are two copies of one picture from a family photo library, turned differently. Is one of them clearly upright, the way the scene was seen, and the other one clearly not?
+Judge only by clear signs: standing people and their faces, animals, the sky, the horizon, buildings, trees, furniture standing on the floor, lamps hanging down, text to read.
+A picture taken from above has no up: food or things on a table, toys or a mat on the floor, people lying on a sofa or a bed, a baby lying down, an open book lying flat. For those, and whenever you are not sure, answer "same".
+Return JSON: {"upright": "same", "sure": 0.9}
+- upright: "1" or "2" for the copy that is upright, or "same".
+- sure: how sure you are, 0 to 1.`
+
+// turnSure: a turn holds up when the second look picks it this surely.
+const turnSure = 0.8
+
+// turnFirst tells whether the turned copy comes first in the second look:
+// by the photo, so the model cannot learn a side.
+func turnFirst(id string) bool {
+	h := fnv.New32a()
+	h.Write([]byte(id))
+	return h.Sum32()%2 == 0
+}
+
+// checkTurn looks a second time at a turn suggested: the picture as it is
+// and turned that way side by side. It holds up only when the turned copy
+// is picked as upright, surely.
+func (c *aiClient) checkTurn(ctx context.Context, img image.Image, turn int, turnedFirst bool) (bool, int, error) {
+	turned := img
+	for range turn / 90 {
+		turned = turnCW(turned)
+	}
+	pics := []image.Image{img, turned}
+	if turnedFirst {
+		pics[0], pics[1] = turned, img
+	}
+	parts := []any{map[string]any{"type": "text", "text": turnPrompt}}
+	for i, p := range pics {
+		b, err := jpegBytes(p)
+		if err != nil {
+			return false, 0, err
+		}
+		parts = append(parts, map[string]any{"type": "text", "text": fmt.Sprintf("%d:", i+1)}, imagePart(b))
+	}
+	var m map[string]any
+	tokens, err := c.askJSON(ctx, "You check pictures of a private family photo library. Reply with one JSON object only, without markdown.", parts, 100, &m)
+	if err != nil {
+		return false, tokens, err
+	}
+	up := strings.Trim(strings.TrimSpace(fmt.Sprint(m["upright"])), `"'`)
+	var sure float64
+	switch v := m["sure"].(type) {
+	case float64:
+		sure = v
+	case string:
+		fmt.Sscanf(v, "%g", &sure)
+	}
+	want := "2"
+	if turnedFirst {
+		want = "1"
+	}
+	return up == want && sure >= turnSure, tokens, nil
 }
 
 // askJSON sends one user message (text and pictures) and reads a JSON

@@ -3411,16 +3411,19 @@
           ...(more > 0 ? [[t('Auch vollständig bestätigte (+{n})', { n: num(more) }), start(true)]] : [])];
         toast(t(ask, { x: unit(c.n) }), acts);
       };
-      Quick.bind(view);
-      // the face jobs in one menu (admins): matching names anew and looking for faces again
-      $('[data-facejobs]', view)?.addEventListener('click', (e) => menu(e.currentTarget, [
+      // the face jobs in one menu (admins): matching names anew and looking for faces again;
+      // on this page also in the menu of the quick rounds
+      const faceJobs = [
         // names of the faces not approved, matched anew against the approved faces (no search)
         ...(Account.can('admin') && info.recognition ? [{ icon: 'people', label: t('Neu zuordnen'), run: () => bgJob('/api/faces/rematch', 'Keine Gesichter ohne Bestätigung',
           '{x} nicht bestätigt: Namen neu zuordnen?', 'Namen werden im Hintergrund neu zugeordnet ({x})', (n) => pl(n, '{n} Gesicht', '{n} Gesichter')) }] : []),
         // the faces of all photos not approved as a whole are looked for again
         ...(Account.can('admin') && info.detection ? [{ icon: 'refresh', label: t('Neu suchen'), run: () => bgJob('/api/faces/rethink', 'Alle Fotos sind bestätigt oder warten schon',
           '{x} nicht bestätigt: Gesichter neu suchen?', '{x} werden im Hintergrund neu durchsucht', (n) => pl(n, '{n} Foto', '{n} Fotos')) }] : []),
-      ]));
+      ];
+      Quick.extra = { view: 'personen', head: t('Gesichter'), entries: faceJobs };
+      Quick.bind(view);
+      $('[data-facejobs]', view)?.addEventListener('click', (e) => menu(e.currentTarget, faceJobs));
       for (const b of $$('[data-pshow]', view)) {
         b.onclick = () => {
           const k = b.dataset.pshow;
@@ -4531,12 +4534,16 @@
     // q: { key, order, icon, label, hint, can(), run(), count?() -> Promise<number|null> }
     add(q) { this.list = [...this.list.filter((x) => x.key !== q.key), q].sort((a, b) => a.order - b.order); },
     avail() { return this.list.filter((q) => q.can()); },
+    // extra: what a page adds below the rounds ({ view, head, entries }), shown on that page only
+    extra: null,
     menu(anchor) {
       const qs = this.avail();
-      if (!qs.length) { toast(t('Keine Schnellrunden verfügbar')); return; }
+      const x = this.extra?.view === route.view && this.extra.entries.length ? this.extra : null;
+      if (!qs.length && !x) { toast(t('Keine Schnellrunden verfügbar')); return; }
       menu(anchor, [{ head: t('Schnellrunden'), sub: t('Eins nach dem anderen, ein Dutzend auf einmal') },
         ...qs.map((q) => ({ icon: q.icon, label: t(q.label), run: q.run })),
-        { icon: 'bolt', label: t('Alle Schnellrunden …'), run: () => { location.hash = '#/schnell'; } }]);
+        { icon: 'bolt', label: t('Alle Schnellrunden …'), run: () => { location.hash = '#/schnell'; } },
+        ...(x ? [{ head: x.head }, ...x.entries] : [])]);
     },
     // the button for a page's tools ('' when there is nothing for this account)
     button() {

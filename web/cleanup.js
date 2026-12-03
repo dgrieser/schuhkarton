@@ -45,14 +45,22 @@
       $('em', b).textContent = n ? num(n) : '';
     }
   }
+  // counted here (a decision, its undo): the server's counts asked for before are older
+  let counted = 0;
+  const countHere = (kind, d) => { counted++; C.counts[kind] = Math.max(0, (C.counts[kind] || 0) + d); drawCounts(); };
   async function loadStatus(force = false) {
     if (!admin()) return null;
     if (!force && C.status && Date.now() - C.at < 30000) return C.status;
+    const was = counted;
     const st = await api('/api/admin/cleanup', { quiet: true }).catch(() => null);
     if (!st) return C.status;
     C.status = st;
     C.at = Date.now();
-    for (const k of Object.keys(KIND)) C.counts[k] = st.counts?.[k] || 0;
+    if (was !== counted) { setTimeout(() => loadStatus(true), 1500); return st; } // counted meanwhile: asked anew
+    // a kind with decisions still on their way keeps the count made here (each decision took one
+    // off): the server's may or may not count them yet; once all are through it is taken anew
+    const busy = new Set(pending.values());
+    for (const k of Object.keys(KIND)) if (!busy.has(k) || C.counts[k] == null) C.counts[k] = st.counts?.[k] || 0;
     drawCounts();
     return st;
   }
@@ -81,7 +89,7 @@
       const card = (k, r, title, ic, hint, quick) => {
         const n = C.counts[k];
         return `<div class="cl-card"><a class="cl-card-main" href="#/${r}">${icon(ic)}<span class="qk-text"><b>${esc(t(title))}</b><small>${esc(t(hint))}</small></span>
-          <em class="qk-n${n === 0 ? ' none' : ''}">${n == null ? '' : n ? num(n) : '✓'}</em></a>
+          <em class="qk-n${n === 0 ? ' none' : ''}">${n == null ? '' : n ? num(n) : '✓'}</em>${icon('right')}</a>
           ${n ? `<button type="button" class="btn" data-cround="${k}">${icon('bolt')}<span>${esc(t('Schnell prüfen'))}</span></button>` : ''}</div>`;
       };
       view.innerHTML = `<div class="head"><div><h1>${esc(t('Aufräumen'))}</h1><div class="sub">${esc(t('Was in der Sammlung wohl nicht so bleiben soll'))}</div></div></div>
@@ -111,10 +119,11 @@
   // ---------------------------------------------------------------------------
   const L = {}; // kind -> the files found, as the server listed them
   // files whose decision is still on its way: not offered again meanwhile (turned twice …)
-  const pending = new Set();
+  // (id -> kind; also kept out of the counts: the server counts them until they are through)
+  const pending = new Map();
   async function list(kind) {
     // those on their way when asking: the answer may still list them, also once they are done
-    const was = new Set(pending);
+    const was = new Set(pending.keys());
     const r = await api(`/api/admin/cleanup/${kind}`);
     L[kind] = (r.items || []).filter((c) => !pending.has(c.id) && !was.has(c.id));
     C.counts[kind] = L[kind].length;
@@ -328,14 +337,13 @@
         stats.later++;
       } else {
         stats[what]++;
-        C.counts[kind] = Math.max(0, (C.counts[kind] || 1) - 1);
-        drawCounts();
-        pending.add(c.id);
+        countHere(kind, -1);
+        pending.set(c.id, kind);
         entry.act = later(async () => {
           const r = await (what === 'rotate' ? ACTS.rotate(c, arg) : what === 'keep' ? ACTS.keep(kind, c) : what === 'trash' ? ACTS.trash(c) : ACTS.move(c));
           if (!r) { // it failed: the message said why; the summary of a round over says so too
             entry.failed = true;
-            C.counts[kind]++; drawCounts();
+            countHere(kind, 1);
             if (entry.round === roundNo) {
               stats[what]--;
               if (ended && el.isConnected) end();
@@ -343,6 +351,7 @@
           }
           else reloadSoon();
           pending.delete(c.id); // settled: the server's list says now
+          if (!pending.size) loadStatus(true); // the counts as they are now (the quick menu, the sidebar)
           return r;
         });
       }
@@ -359,7 +368,7 @@
         const u = r && await later(() => r.undo());
         undoing = false;
         if (r && !u) return;
-        if (u) { stats[e.what]--; C.counts[kind]++; drawCounts(); reloadSoon(); }
+        if (u) { stats[e.what]--; countHere(kind, 1); reloadSoon(); loadStatus(true); }
       }
       done.pop();
       const i = ids.indexOf(e.id);

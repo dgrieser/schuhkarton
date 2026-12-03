@@ -1601,6 +1601,7 @@ body.selecting:has(#selbar:not([hidden])) .toast { bottom: calc(var(--selh, 0px)
 /* a menu's first line: who or what it is about */
 .adm-menu .mh { display: grid; gap: 1px; padding: 8px 12px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
 .adm-menu .mh small { color: var(--muted); font-size: 12px; }
+.adm-menu .mh:not(:first-child) { margin-top: 4px; border-top: 1px solid var(--line); }
 /* the selection bar on a page with its own things (trash, everybody's marks): only that page's actions */
 .selbar.page .btn:not(.pg, #selClose), .selbar.page .sel-people { display: none !important; }
 .selbar:not(.page) .btn.pg { display: none !important; }
@@ -1719,8 +1720,13 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 .qk-n.none { color: var(--ok); }
 
 /* cleanup: overview, tabs, the files found */
-.cl-card { display: grid; gap: 8px; }
-.cl-card > .btn { justify-self: start; }
+/* a card: the page link on top, its quick round below the words, both in one frame */
+.cl-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); overflow: hidden; transition: border-color .15s; }
+.cl-card:has(.cl-card-main:hover) { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.cl-card .cl-card-main { flex: 1; border: 0; border-radius: 0; background: none; }
+.cl-card .cl-card-main:active { transform: none; background: color-mix(in srgb, var(--text) 4%, transparent); }
+.cl-card .cl-card-main > .i:last-child { width: 18px; height: 18px; flex: none; color: var(--muted); }
+.cl-card > .btn { align-self: flex-start; margin: -6px 16px 14px 58px; }
 .cl-tabs { display: flex; gap: 6px; margin: 0 0 14px; overflow-x: auto; scrollbar-width: none; }
 .cl-tabs::-webkit-scrollbar { display: none; }
 .cl-tabs a { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid var(--line);

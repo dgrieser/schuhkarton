@@ -44,7 +44,14 @@ func TestCleanupLists(t *testing.T) {
 
 	// turned: what the check found, for the rotation it was checked at
 	l.setCheck(turned, &checkInfo{Turn: 90, Sure: .9, At: 1, Shown: shownOrient(turned)})
-	l.setCheck(big, &checkInfo{Turn: 180, Sure: .2, At: 1, Shown: shownOrient(big)}) // not sure enough
+	l.setCheck(big, &checkInfo{Turn: 180, Sure: .2, At: 1, TurnChecked: true, Shown: shownOrient(big)}) // not sure enough
+	if got := ids(CleanOrient); len(got) != 0 {
+		t.Errorf("orient before the second look: %v", got)
+	}
+	if !l.checkAgain(turned, l.checkOf(turned)) || l.checkAgain(big, l.checkOf(big)) {
+		t.Error("second look: wrong photos")
+	}
+	l.setCheck(turned, &checkInfo{Turn: 90, Sure: .9, At: 1, TurnChecked: true, Shown: shownOrient(turned)})
 	if got := ids(CleanOrient); len(got) != 1 || got[0] != turned.Rel {
 		t.Errorf("orient: %v", got)
 	}
@@ -142,6 +149,43 @@ func TestCheckPicture(t *testing.T) {
 	// turned clockwise: the top right pixel goes to the bottom right
 	if r := turnCW(img); r.Bounds().Dx() != 20 || r.Bounds().Dy() != 40 || r.RGBAAt(19, 39) != (color.RGBA{255, 255, 255, 255}) {
 		t.Errorf("turnCW: %v %v", r.Bounds(), r.RGBAAt(19, 39))
+	}
+}
+
+// TestCheckTurn: the second look at a turn holds up only when the turned
+// copy is picked, surely; the copies come in an order by the photo.
+func TestCheckTurn(t *testing.T) {
+	answer := ""
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		json.Unmarshal(b, &got)
+		io.WriteString(w, `{"choices":[{"message":{"content":`+jsonString(answer)+`}}],"usage":{"total_tokens":5}}`)
+	}))
+	defer srv.Close()
+	c := newAIClient(AIOptions{URL: srv.URL, Model: "vision-1"})
+	img := image.NewRGBA(image.Rect(0, 0, 40, 20))
+	for _, tc := range []struct {
+		answer string
+		first  bool
+		ok     bool
+	}{
+		{`{"upright": "1", "sure": 0.9}`, true, true},
+		{`{"upright": "2", "sure": 0.9}`, true, false},
+		{`{"upright": "2", "sure": 0.95}`, false, true},
+		{`{"upright": "2", "sure": 0.5}`, false, false},
+		{`{"upright": "same", "sure": 1}`, false, false},
+		{`{"upright": 2, "sure": "0.9"}`, false, true},
+	} {
+		answer = tc.answer
+		ok, tokens, err := c.checkTurn(context.Background(), img, 90, tc.first)
+		if err != nil || ok != tc.ok || tokens != 5 {
+			t.Errorf("%s first=%v: %v %d %v", tc.answer, tc.first, ok, tokens, err)
+		}
+	}
+	parts := got["messages"].([]any)[1].(map[string]any)["content"].([]any)
+	if len(parts) != 5 { // the question, then a label and a picture for each copy
+		t.Errorf("%d parts sent", len(parts))
 	}
 }
 
