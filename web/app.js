@@ -519,7 +519,7 @@
       this.el.addEventListener('pointerover', (e) => this.hover(e, true));
       this.el.addEventListener('pointerout', (e) => this.hover(e, false));
       this.io = new IntersectionObserver((ents) => this.visibleVideos(ents), { root: this.opts.scrollRoot ? this.opts.scrollRoot : null, threshold: 0.6 });
-      this.playing = new Map();
+      this.visible = new Set();
       this.touch();
     }
 
@@ -617,11 +617,17 @@
 
     scrollPos() { return this.scrollRoot === window ? scrollY : this.scrollRoot.scrollTop; }
 
+    clearPreviews() {
+      this.io.disconnect();
+      this.visible.clear();
+      for (const tile of this.el.querySelectorAll('.tile video')) this.stop(tile.parentElement);
+    }
+
     destroy() {
       this.untouch?.();
       this.scrollRoot.removeEventListener('scroll', this.onScroll);
       this.ro.disconnect();
-      this.io.disconnect();
+      this.clearPreviews();
       this.el.remove();
     }
 
@@ -659,6 +665,7 @@
       const mode = this.opts.small ? 'rows' : S.layout;
       const headH = this.opts.group === 'none' ? 0 : 54;
       let y = 0;
+      this.clearPreviews();
       for (const s of this.sections) s.el?.remove();
       this.sections = this.groups().map((g) => {
         const tiles = layoutTiles(g.items, w, size, gap, mode);
@@ -691,7 +698,10 @@
       for (const s of this.sections) {
         const vis = s.y + s.h > from && s.y < to;
         if (!vis) {
-          if (s.el) { s.el.remove(); s.el = null; s.buckets.clear(); }
+          if (s.el) {
+            for (const tiles of s.buckets.values()) for (const a of tiles) this.forgetTile(a);
+            s.el.remove(); s.el = null; s.buckets.clear();
+          }
           continue;
         }
         if (!s.el) this.mountSection(s);
@@ -701,7 +711,7 @@
           const bv = (b + 1) * BUCKET + 600 > rel0 && b * BUCKET < rel1;
           const have = s.buckets.get(b);
           if (bv && !have) this.mountBucket(s, b);
-          else if (!bv && have) { for (const el of have) { this.io.unobserve(el); el.remove(); } s.buckets.delete(b); }
+          else if (!bv && have) { for (const el of have) { this.forgetTile(el); el.remove(); } s.buckets.delete(b); }
         }
       }
     }
@@ -814,7 +824,7 @@
     }
 
     play(a, it) {
-      if (a.querySelector('video')) return;
+      if (Viewer.open_ || document.hidden || !a.isConnected || a.querySelector('video')) return;
       const v = document.createElement('video');
       v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'auto';
       v.src = previewURL(it);
@@ -826,21 +836,34 @@
 
     stop(a) {
       const v = a.querySelector('video');
-      if (v) { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); }
+      if (v) { releaseVideo(v); v.remove(); }
+    }
+
+    forgetTile(a) {
+      this.io.unobserve(a);
+      this.visible.delete(a);
+      clearTimeout(a._hov);
+      this.stop(a);
     }
 
     visibleVideos(entries) {
       for (const e of entries) {
-        const it = S.byId.get(e.target.dataset.id);
-        if (!it) continue;
-        if (e.isIntersecting) {
-          if (this.playing.size >= 10) continue;
-          this.playing.set(e.target, true);
-          this.play(e.target, it);
-        } else if (this.playing.has(e.target)) {
-          this.playing.delete(e.target);
-          this.stop(e.target);
-        }
+        if (e.target.isConnected && e.isIntersecting) this.visible.add(e.target);
+        else { this.visible.delete(e.target); this.stop(e.target); }
+      }
+      this.updatePreviews();
+    }
+
+    updatePreviews() {
+      if (Viewer.open_ || document.hidden) {
+        for (const v of this.el.querySelectorAll('.tile video')) this.stop(v.parentElement);
+        return;
+      }
+      let n = 0;
+      for (const a of this.visible) {
+        const it = S.byId.get(a.dataset.id);
+        if (it && n++ < 2) this.play(a, it);
+        else this.stop(a);
       }
     }
 
@@ -1084,6 +1107,30 @@
   // ---------------------------------------------------------------------------
   // viewer
   // ---------------------------------------------------------------------------
+  function releaseVideo(v) {
+    v.onerror = null;
+    v.pause();
+    v.removeAttribute('src');
+    v.load(); // abort the media request even if the detached element still has listeners
+  }
+
+  function videoSource(v, id, hevc) {
+    const original = `/v/${id}`, compatible = original + '?h264=1';
+    const convert = S.config?.transcode && hevc && !canHevc;
+    v.onerror = () => {
+      if (!S.config?.transcode || v.src.endsWith(compatible) || ![3, 4].includes(v.error?.code)) return;
+      v.src = compatible;
+      v.play().catch(() => {});
+    };
+    v.src = convert ? compatible : original;
+  }
+
+  function updateGridPreviews() {
+    S.gallery?.updatePreviews();
+    for (const g of extraGalleries) g.updatePreviews();
+  }
+  document.addEventListener('visibilitychange', updateGridPreviews);
+
   const Viewer = {
     el: $('#viewer'), media: $('#vMedia'), stage: $('#vStage'),
     list: [], i: 0, it: null, detail: null,
@@ -1096,6 +1143,7 @@
       this.i = clamp(i, 0, list.length - 1);
       if (!this.open_) {
         this.open_ = true;
+        updateGridPreviews();
         this.el.hidden = false;
         document.body.classList.add('locked');
         if (push) history.pushState({ viewer: true }, '', `#${routeBase()}|${this.list[this.i].id}`);
@@ -1108,7 +1156,9 @@
       this.open_ = false;
       this.stopSlides();
       this.el.hidden = true;
+      for (const v of this.media.querySelectorAll('video')) releaseVideo(v);
       this.media.innerHTML = '';
+      updateGridPreviews();
       document.body.classList.remove('locked');
       this.mark?.end();
       $('#pop')?.remove();
@@ -1139,20 +1189,16 @@
       $('#pop')?.remove();
       $('.adm-menu')?.remove(); // its entries were for the photo before
       const m = this.media;
+      for (const v of m.querySelectorAll('video')) releaseVideo(v);
       m.innerHTML = '';
       if (it.k === 2) {
         const v = document.createElement('video');
         v.controls = true; v.autoplay = true; v.playsInline = true;
         v.loop = !!store.get('loop', false);
-        v.poster = largeURL(it);
-        let triedH264 = false;
-        const h264 = () => { if (triedH264) return; triedH264 = true; v.src = `/v/${it.id}?h264=1`; v.play().catch(() => {}); };
-        v.onerror = h264;
-        v.src = `/v/${it.id}`;
+        v.poster = thumbURL(it);
+        videoSource(v, it.id, it.hevc);
         for (const ev of ['pause', 'play', 'seeked']) v.addEventListener(ev, () => { if (this.it === it) this.drawFaces(); });
         m.appendChild(v);
-        // HEVC without browser support: transcode right away
-        api(`/api/item/${it.id}`).then((d) => { if (/hev|hvc|h265/i.test(d.codec || '') && !canHevc && this.it === it) h264(); });
       } else {
         const img = new Image();
         img.className = 'lo';
@@ -1164,7 +1210,12 @@
         let waiting = true; // the full picture counts as loading until it is there (or failed)
         const done = () => { if (waiting) { waiting = false; Busy.end(); } };
         Busy.start();
-        big.onload = () => { done(); if (this.it === it) { img.src = big.src; img.classList.remove('lo'); this.drawFaces(); } };
+        big.onload = () => {
+          done();
+          if (!this.open_ || this.it !== it) return;
+          img.src = big.src; img.classList.remove('lo'); this.drawFaces();
+          if (!it.lv) this.preload();
+        };
         big.onerror = done;
         big.src = largeURL(it);
       }
@@ -1177,10 +1228,9 @@
       $('#vNext').hidden = this.i >= this.list.length - 1;
       $('#vTitle').innerHTML = `<b>${fmtLong(it.t)}</b><span>${[it.ap ? t('ungefähr') : fmtTime(it.t), it.p, t('{i} von {n}', { i: num(this.i + 1), n: num(this.list.length) })].filter(Boolean).map(esc).join(' · ')}</span>`;
       this.strip();
-      this.preload();
       this.detail = null;
       const d = await api(`/api/item/${it.id}`).catch(() => null);
-      if (this.it !== it || !d) return;
+      if (!this.open_ || this.it !== it || !d) return;
       this.detail = d;
       this.renderInfo();
       this.drawFaces();
@@ -1208,10 +1258,8 @@
     videoEl() { return this.it?.k === 2 ? $('video:not(.live-v)', this.media) : null; },
 
     preload() {
-      for (const d of [1, -1, 2]) {
-        const n = this.list[this.i + d];
-        if (n && n.k === 1) { const im = new Image(); im.src = largeURL(n); }
-      }
+      const next = this.list[this.i + 1];
+      if (next?.k === 1) { const im = new Image(); im.fetchPriority = 'low'; im.src = largeURL(next); }
     },
 
     strip() {
@@ -1232,8 +1280,7 @@
         v = document.createElement('video');
         v.className = 'live-v';
         v.muted = once; v.playsInline = true;
-        v.src = canHevc ? `/v/${it.lv}` : `/v/${it.lv}?h264=1`;
-        v.onerror = () => { if (!v.src.includes('h264')) v.src = `/v/${it.lv}?h264=1`; };
+        videoSource(v, it.lv, it.hevc);
         v.onended = () => v.classList.remove('on');
         v.oncanplay = () => { v.classList.add('on'); };
         this.media.appendChild(v);
@@ -3776,7 +3823,8 @@
       }
       const liveVideos = Math.max(0, S.items.filter((it) => it.lv).length);
       bar(t('Vorschaubilder'), s.thumbs + s.posters, s.photos + s.videos + liveVideos, s.thumbFail || 0, { job: 'media' });
-      bar(t('Video-Vorschauen'), s.previews, s.videos + liveVideos, s.previewFail || 0, { job: 'media' });
+      bar(t('H.264-Kopien'), s.preparedVideos || 0, s.prepareTotal, s.prepareFailed || 0, { steady: true, job: 'media' });
+      if (S.config.videoPreviews) bar(t('Video-Vorschauen'), s.previews, s.videos + liveVideos, s.previewFail || 0, { job: 'media' });
       if (s.faceDetection && s.faceTodo) bar(t('Gesichter'), s.faces, s.faceTodo, 0, { job: 'media' });
       // remote jobs: descriptions and text recognition; failures go into the summary once all is tried
       const remote = (p, label, stopped) => {
@@ -3835,7 +3883,7 @@
       const all = document.createElement('div');
       all.innerHTML = rows.join('');
       mini.title = first === null ? '' : $$('.row', all).map((r) => [...r.children].map((c) => c.textContent).filter(Boolean).join(' · ')).join('\n');
-      if (s.version !== S.version) {
+      if (s.version !== S.version && !(Viewer.open_ && (Viewer.it?.k === 2 || Viewer.it?.lv))) {
         const age = Date.now() - S.loadedAt;
         if (!S.items.length || age > (busy ? 30000 : 3000)) {
           const first = !S.items.length;
@@ -4050,7 +4098,6 @@
       this.i = 0;
       this.done = [];
       if (!this.list.length) { this.end(true); return; }
-      for (const f of this.list) { const im = new Image(); im.src = largeURL({ id: f.item, v: f.v }); } // ready when it comes
       this.show();
     },
 
@@ -4068,6 +4115,11 @@
       this.fz = null; // zoomed by hand: none yet
       this.zoomBtn();
       const img = $('.qz-crop img', body);
+      img.onload = () => {
+        if (!img.isConnected) return;
+        const next = this.list[this.i + 1];
+        if (next) { const im = new Image(); im.fetchPriority = 'low'; im.src = largeURL({ id: next.item, v: next.v }); }
+      };
       img.src = largeURL({ id: f.item, v: f.v });
       this.place();
       this.bindSwipe($('.qz-crop', body));

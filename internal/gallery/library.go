@@ -3,7 +3,6 @@
 package gallery
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha1"
@@ -16,12 +15,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/helper"
 	"github.com/dgrieser/schuhkarton/internal/nasretry"
 
@@ -65,6 +66,7 @@ type Options struct {
 	Previews         bool // also pre-generate the large lightbox previews
 	VideoPreviews    bool // animated video previews
 	VideoPreviewSize int  // their short edge
+	PrepareH264      bool // build compatible copies of HEVC videos during the media window
 	Transcode        bool // H.264 for browsers that cannot play the original
 	SlowDecodes      int  // HEIC/AVIF decoded at once where that is slow (see heiftool.go)
 	// MaxCache caps the cache folder in bytes (-1: no cap); above it large
@@ -226,15 +228,19 @@ type Status struct {
 	// WindowWait: the kinds of work (schedule.Job…) whose window is closed
 	// now while others may run, with the unix time it opens (0: no window
 	// ahead allows it)
-	WindowWait map[string]int64 `json:"windowWait,omitempty"`
-	Ops        int              `json:"ops,omitempty"` // work accounts asked for, not done yet
-	Photos     int              `json:"photos"`
-	Videos     int              `json:"videos"`
-	Meta       int64            `json:"meta"`
-	MetaTodo   int64            `json:"metaTodo"`
-	Thumbs     int64            `json:"thumbs"`
-	Posters    int64            `json:"posters"`
-	Previews   int64            `json:"previews"`
+	WindowWait     map[string]int64 `json:"windowWait,omitempty"`
+	Ops            int              `json:"ops,omitempty"` // work accounts asked for, not done yet
+	Photos         int              `json:"photos"`
+	Videos         int              `json:"videos"`
+	Meta           int64            `json:"meta"`
+	MetaTodo       int64            `json:"metaTodo"`
+	Thumbs         int64            `json:"thumbs"`
+	Posters        int64            `json:"posters"`
+	Previews       int64            `json:"previews"`
+	PreparedVideos int64            `json:"preparedVideos,omitempty"`
+	PrepareTotal   int64            `json:"prepareTotal,omitempty"`
+	PrepareFailed  int64            `json:"prepareFailed,omitempty"`
+
 	// ThumbFail and PreviewFail count files whose thumbnail or video preview
 	// could not be made (broken files); the UI counts them as done.
 	ThumbFail   int64  `json:"thumbFail"`
@@ -317,15 +323,17 @@ type Status struct {
 type Library struct {
 	opt Options
 
-	mu    sync.RWMutex
-	items []*Item // sorted by Taken, newest first
-	byID  map[string]*Item
+	mu             sync.RWMutex
+	items          []*Item // sorted by Taken, newest first
+	photos, videos int     // counts of visible media in items, under mu
+	byID           map[string]*Item
 
 	version  atomic.Int64
 	scanning atomic.Bool
 	scans    atomic.Int64 // scans started, so work running beside one can tell
 
 	cnt struct {
+		preparedVideos, prepareTotal, prepareFailed                                 atomic.Int64
 		meta, metaTodo, thumbs, posters, previews, faces, faceTodo, scanned, errors atomic.Int64
 		thumbFail, previewFail                                                      atomic.Int64 // files without a thumbnail / preview (broken)
 	}
@@ -418,6 +426,9 @@ type Library struct {
 	reclusterRun sync.Mutex
 	lock         *os.File
 
+	Visitors background.Visitors
+
+	bgCtx  context.Context // set by Start before serving; also used by queued edits
 	stopBG context.CancelFunc
 	bg     sync.WaitGroup
 }
@@ -694,19 +705,22 @@ func (l *Library) RootName(it *Item) string { return l.opt.Roots[it.Root].Name }
 // Status returns progress counters.
 func (l *Library) Status() Status {
 	s := Status{
-		Phase:       l.phase.Load().(string),
-		Meta:        l.cnt.meta.Load(),
-		MetaTodo:    l.cnt.metaTodo.Load(),
-		Thumbs:      l.cnt.thumbs.Load(),
-		Posters:     l.cnt.posters.Load(),
-		Previews:    l.cnt.previews.Load(),
-		ThumbFail:   l.cnt.thumbFail.Load(),
-		PreviewFail: l.cnt.previewFail.Load(),
-		Faces:       l.cnt.faces.Load(),
-		FaceTodo:    l.cnt.faceTodo.Load(),
-		Scanned:     l.cnt.scanned.Load(),
-		Errors:      l.cnt.errors.Load(),
-		Version:     l.Version(),
+		Phase:          l.phase.Load().(string),
+		Meta:           l.cnt.meta.Load(),
+		MetaTodo:       l.cnt.metaTodo.Load(),
+		Thumbs:         l.cnt.thumbs.Load(),
+		Posters:        l.cnt.posters.Load(),
+		Previews:       l.cnt.previews.Load(),
+		PreparedVideos: l.cnt.preparedVideos.Load(),
+		PrepareTotal:   l.cnt.prepareTotal.Load(),
+		PrepareFailed:  l.cnt.prepareFailed.Load(),
+		ThumbFail:      l.cnt.thumbFail.Load(),
+		PreviewFail:    l.cnt.previewFail.Load(),
+		Faces:          l.cnt.faces.Load(),
+		FaceTodo:       l.cnt.faceTodo.Load(),
+		Scanned:        l.cnt.scanned.Load(),
+		Errors:         l.cnt.errors.Load(),
+		Version:        l.Version(),
 	}
 	if w := l.opt.Window; !w.Any() {
 		now := time.Now()
@@ -742,15 +756,9 @@ func (l *Library) Status() Status {
 	s.RulesError, _ = l.rulesJob.lastErr.Load().(string)
 	fs := l.FaceStatus()
 	s.FaceMode, s.FaceOK, s.FaceRec, s.FaceErr = fs.Mode, fs.Detection, fs.Recognition, fs.Error
-	for _, it := range l.Items() {
-		if it.Kind == Video {
-			if it.LivePhoto == "" {
-				s.Videos++
-			}
-		} else {
-			s.Photos++
-		}
-	}
+	l.mu.RLock()
+	s.Photos, s.Videos = l.photos, l.videos
+	l.mu.RUnlock()
 	s.People = l.people.count()
 	s.AIMode = "off"
 	if l.aiJob.client != nil {
@@ -865,8 +873,14 @@ func (l *Library) setItems(items []*Item) {
 		return items[a].Rel > items[b].Rel
 	})
 	m := make(map[string]*Item, len(items))
+	var photos, videos int
 	for _, it := range items {
 		m[it.ID] = it
+		if it.Kind != Video {
+			photos++
+		} else if it.LivePhoto == "" {
+			videos++
+		}
 	}
 	l.mu.Lock()
 	// faces put aside automatically (found twice) that go now (the photo is
@@ -899,6 +913,7 @@ func (l *Library) setItems(items []*Item) {
 		dropped = true
 	}
 	l.items, l.byID = items, m
+	l.photos, l.videos = photos, videos
 	l.mu.Unlock()
 	if dropped {
 		l.people.save()
@@ -922,17 +937,21 @@ func (l *Library) saveIndexErr() (err error) {
 		l.dirty.Store(true) // try again later
 		l.scheduleSave(saveGap)
 	}
-	// only the encoding holds the lock (a writer waiting for it holds up
-	// every reader, the viewer too); compressing and writing come after
-	var buf bytes.Buffer
+	// Snapshot mutable records under the library lock. Face embedding vectors
+	// are immutable once assigned and can be shared with the writer.
 	l.mu.RLock()
-	err = gob.NewEncoder(&buf).Encode(indexFile{Version: indexVersion, Items: l.items, Formats: l.formatsKnown.Load(), VideoSidecars: true})
+	items := make([]Item, len(l.items))
+	idx := indexFile{Version: indexVersion, Items: make([]*Item, len(items)), Formats: l.formatsKnown.Load(), VideoSidecars: true}
+	for i, it := range l.items {
+		items[i] = *it
+		items[i].Keywords = slices.Clone(it.Keywords)
+		items[i].MetaFaces = slices.Clone(it.MetaFaces)
+		items[i].Faces = slices.Clone(it.Faces)
+		items[i].Extra = slices.Clone(it.Extra)
+		idx.Items[i] = &items[i]
+	}
 	l.mu.RUnlock()
 	locked := time.Since(start)
-	if err != nil {
-		failed(err)
-		return err
-	}
 	diskMu.Lock()
 	defer diskMu.Unlock()
 	path := filepath.Join(l.opt.CacheDir, "index.gob.gz")
@@ -946,7 +965,7 @@ func (l *Library) saveIndexErr() (err error) {
 	// long for an index a seventh smaller (most of it is face embeddings,
 	// which hardly compress)
 	zw, _ := gzip.NewWriterLevel(f, gzip.BestSpeed)
-	_, err = buf.WriteTo(zw)
+	err = gob.NewEncoder(zw).Encode(idx)
 	if err == nil {
 		err = zw.Close()
 	}
@@ -957,6 +976,7 @@ func (l *Library) saveIndexErr() (err error) {
 		err = os.Rename(tmp, path)
 	}
 	if err != nil {
+		os.Remove(tmp)
 		failed(err)
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -1029,7 +1049,7 @@ func (l *Library) scheduleSave(d time.Duration) {
 	l.saveGen++
 	gen := l.saveGen
 	l.saveAt = at
-	l.saveTimer = time.AfterFunc(d, func() {
+	l.saveTimer = background.AfterFunc(d, func() {
 		l.saveTimerMu.Lock()
 		current := l.saveGen == gen
 		if current {

@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // Writing to the disk of a small machine is slow: an SD card in a Raspberry
@@ -56,7 +58,7 @@ func (w *lazyWrite) mark() {
 		return
 	}
 	if w.timer == nil {
-		w.timer = time.AfterFunc(w.delay, w.fire)
+		w.timer = background.AfterFunc(w.delay, w.fire)
 	}
 	w.mu.Unlock()
 }
@@ -124,4 +126,4 @@ func combinedNice(cmd *exec.Cmd) ([]byte, error) {
 
 // bgWorkers is how many goroutines work side by side on background work
 // that keeps the CPU busy: one core is left for answering the page.
-func bgWorkers() int { return max(1, runtime.NumCPU()-1) }
+func bgWorkers() int { return max(1, runtime.GOMAXPROCS(0)-1) }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
 
@@ -194,7 +195,7 @@ func (l *Library) redoManualCrops(ctx context.Context) (bool, time.Duration) {
 			if _, ok := l.cropsRedone.Load(key); ok {
 				continue // made again earlier in this run
 			}
-			if wctx.Err() != nil {
+			if background.Wait(wctx) != nil {
 				break // window closed or shutdown: the checks below, then on later
 			}
 			if frameOf != j.it {
@@ -351,7 +352,7 @@ func (l *Library) manualEmbPass(ctx context.Context) time.Duration {
 	sort.SliceStable(jobs, func(a, b int) bool { return jobs[a].fresh && !jobs[b].fresh })
 	changed := false
 	for _, j := range jobs {
-		if ctx.Err() != nil {
+		if background.Wait(ctx) != nil {
 			return 0
 		}
 		if !j.fresh && !win.Open(time.Now()) {

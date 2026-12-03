@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // Matching names anew: the faces nobody approved get the named person they
@@ -106,9 +108,10 @@ func (l *Library) rematch(person string) (looked, changed int) {
 	need := l.people.threshNamed
 	var wg sync.WaitGroup
 	next := atomic.Int64{}
-	for range bgWorkers() {
+	for range min(bgWorkers(), len(faces)) {
 		wg.Add(1)
 		go func() {
+			background.LowerThread()
 			defer wg.Done()
 			for {
 				k := int(next.Add(1) - 1)

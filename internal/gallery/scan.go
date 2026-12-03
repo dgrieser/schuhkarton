@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 type found struct {
@@ -102,8 +104,8 @@ func (l *Library) Scan(ctx context.Context) error {
 				}
 				return nil
 			}
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if err := background.Wait(ctx); err != nil {
+				return err
 			}
 			name := d.Name()
 			if p != root.Path && (l.excluded(name) || name == TrashDir) {
@@ -361,6 +363,7 @@ func (l *Library) checkFormats(ctx context.Context, items []*Item) (refresh []st
 	for range 8 {
 		wg.Add(1)
 		go func() {
+			background.LowerThread()
 			defer wg.Done()
 			for i := range next {
 				found[i], read[i] = checkFormat(l.Path(todo[i]))
@@ -368,7 +371,7 @@ func (l *Library) checkFormats(ctx context.Context, items []*Item) (refresh []st
 		}()
 	}
 	for i := range todo {
-		if ctx.Err() != nil {
+		if background.Wait(ctx) != nil {
 			break
 		}
 		next <- i
@@ -469,8 +472,8 @@ func (l *Library) readMeta(ctx context.Context, todo []*Item) error {
 	}()
 	const batch = 64
 	for i := 0; i < len(todo); i += batch {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := background.Wait(ctx); err != nil {
+			return err
 		}
 		chunk := todo[i:min(i+batch, len(todo))]
 		// files the share hangs on are not read: read once they are tried

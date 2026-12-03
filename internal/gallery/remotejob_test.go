@@ -40,7 +40,7 @@ func TestJobFirst(t *testing.T) {
 			return nil
 		},
 		save: func() error { return nil },
-		first: func() func(*Item) bool {
+		first: func(context.Context) func(*Item) bool {
 			return func(it *Item) bool { return it.Rel == "p01.jpg" || it.Rel == "p04.jpg" }
 		},
 	}

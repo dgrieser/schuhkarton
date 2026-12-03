@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // Quick rounds: a handful of faces, one after the other, for somebody to
@@ -368,6 +370,7 @@ func (l *Library) quizRankNow(workers int) ([]quizCand, map[string]string, int) 
 	for range workers {
 		wg.Add(1)
 		go func() {
+			background.LowerThread()
 			defer wg.Done()
 			for k := range next {
 				c := &cands[k]

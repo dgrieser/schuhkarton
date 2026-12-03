@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
 
@@ -42,7 +43,7 @@ type jobTask struct {
 	// first, when set, is asked once per pass for a test that puts the
 	// files it returns true for at the front (cheap ones first:
 	// descriptions of photos with a large preview)
-	first func() func(*Item) bool
+	first func(context.Context) func(*Item) bool
 	// reads, when set, returns the files the work reads (else the file
 	// itself): one the share hangs on leaves the work out
 	reads func(*Item) []*Item
@@ -123,6 +124,9 @@ func (l *Library) jobLoop(ctx context.Context, j *remoteJob, t jobTask) {
 			return
 		case <-j.wake:
 		case <-timer.C:
+		}
+		if background.Wait(ctx) != nil {
+			return
 		}
 		win := l.window(j.kind)
 		if !win.Open(time.Now()) {
@@ -218,12 +222,15 @@ func (l *Library) jobLoop(ctx context.Context, j *remoteJob, t jobTask) {
 // jobPass works on every eligible file that is not handled yet, newest
 // first. It returns early on errors that concern the service, not a file.
 func (l *Library) jobPass(ctx context.Context, j *remoteJob, t jobTask) error {
+	if err := background.Wait(ctx); err != nil {
+		return err
+	}
 	todo := l.jobTodo(j, t)
 	if len(todo) == 0 {
 		return nil
 	}
 	if t.first != nil { // one look per file, the order kept otherwise
-		first := t.first()
+		first := t.first(ctx)
 		var front, back []*Item
 		for _, it := range todo {
 			if first(it) {
@@ -241,11 +248,15 @@ func (l *Library) jobPass(ctx context.Context, j *remoteJob, t jobTask) error {
 	var wg sync.WaitGroup
 	var once sync.Once
 	var stopErr error
-	for range max(1, t.workers) {
+	for range min(len(todo), max(1, t.workers)) {
 		wg.Add(1)
 		go func() {
+			background.LowerThread()
 			defer wg.Done()
 			for it := range ch {
+				if background.Wait(ctx) != nil {
+					return
+				}
 				if l.blocked(t, it) { // left out since the list was made
 					j.handled(true, 0)
 					continue

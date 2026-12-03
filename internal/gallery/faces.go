@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // Person is a group of faces: named by the user or found by clustering.
@@ -1006,6 +1008,7 @@ func buildPeople(items []faceSnap, labels map[string]string, threshNew, threshNa
 		for lo := 0; lo < len(rest); lo += step {
 			wg.Add(1)
 			go func(lo, hi int) {
+				background.LowerThread()
 				defer wg.Done()
 				for i := lo; i < hi; i++ {
 					f := rest[i]
@@ -1259,6 +1262,7 @@ func candidates(faces []*faceRec, clusters []*cluster, least float32) [][]match 
 	for start := 0; start < len(faces); start += step {
 		wg.Add(1)
 		go func(lo, hi int) {
+			background.LowerThread()
 			defer wg.Done()
 			for i := lo; i < hi; i++ {
 				for _, c := range clusters {
@@ -1285,6 +1289,7 @@ func bestMatches(faces []*faceRec, clusters []*cluster) []match {
 	for start := 0; start < len(faces); start += step {
 		wg.Add(1)
 		go func(lo, hi int) {
+			background.LowerThread()
 			defer wg.Done()
 			for i := lo; i < hi; i++ {
 				m := match{sim: -2}

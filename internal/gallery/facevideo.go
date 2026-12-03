@@ -8,6 +8,8 @@ import (
 	"math"
 	"os"
 	"sort"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // Faces in videos: a few frames spread over the video go to the face
@@ -76,6 +78,9 @@ func (l *Library) detectVideo(ctx context.Context, it *Item, prefix string, old 
 	var lastErr error
 	searched := 0
 	for fi, t := range videoFaceTimes(it.Duration) {
+		if err := background.Wait(ctx); err != nil {
+			return nil, err
+		}
 		img, found, err := l.searchFrame(ctx, it, t)
 		if err != nil {
 			if ctx.Err() != nil || isTransient(err) {

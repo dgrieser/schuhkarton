@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // The second recognition system: with a model for it in the face service,
@@ -270,9 +272,10 @@ func (l *Library) promoteExtras(force bool) bool {
 	found := make([][]move, len(todo))
 	var wg sync.WaitGroup
 	next := atomic.Int64{}
-	for range bgWorkers() {
+	for range min(bgWorkers(), len(todo)) {
 		wg.Add(1)
 		go func() {
+			background.LowerThread()
 			defer wg.Done()
 			for {
 				k := int(next.Add(1) - 1)

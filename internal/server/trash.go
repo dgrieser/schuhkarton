@@ -142,6 +142,9 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request, kind string, args
 		writeJSON(w, r, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	if leave := identityOf(r).endVisit; leave != nil {
+		leave()
+	}
 	s.opResult(w, r, s.lib.WaitOp(r.Context(), op.ID, 2*time.Second))
 }
 

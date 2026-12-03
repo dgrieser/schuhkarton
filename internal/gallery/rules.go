@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/pathtpl"
 )
 
@@ -429,7 +430,10 @@ func (l *Library) ApplyRules(by string) (int, error) {
 	j.todo.Store(int64(len(moves)))
 	l.saveRulesIntent(true, nil, by) // goes on after a restart
 	// also with nothing to move: the run takes over edits queued meanwhile
-	go l.rulesLoop(c, moves, gen, by)
+	go func() {
+		background.LowerThread()
+		l.rulesLoop(c, moves, gen, by)
+	}()
 	return len(moves), nil
 }
 
@@ -455,7 +459,10 @@ func (l *Library) queueRules(ids []string, by string) {
 		j.fail.Store(0)
 		j.lastErr.Store("")
 		j.todo.Store(0)
-		go l.rulesLoop(nil, nil, 0, by)
+		go func() {
+			background.LowerThread()
+			l.rulesLoop(nil, nil, 0, by)
+		}()
 	}
 }
 
@@ -473,6 +480,7 @@ func (l *Library) rulesLoop(c *compiledRules, moves []RuleMove, gen int64, by st
 	j := &l.rulesJob
 	for {
 		for start := 0; start < len(moves); {
+			l.yieldBetweenEdits()
 			if l.closing.Load() {
 				// stop between chunks: what moved so far is complete
 				j.running.Store(false)

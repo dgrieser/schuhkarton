@@ -32,8 +32,9 @@ const (
 )
 
 type identity struct {
-	user  *auth.User // nil: anonymous
-	keyOK bool       // the access key is not needed or was given
+	endVisit func()     // releases priority once an enqueued edit is only waiting for its result
+	user     *auth.User // nil: anonymous
+	keyOK    bool       // the access key is not needed or was given
 }
 
 type ctxKey struct{}
@@ -108,7 +109,6 @@ func (s *Server) gate(next http.Handler) http.Handler {
 		} else if c, err := r.Cookie(cookieName); err == nil {
 			id.keyOK = keyOK(c.Value)
 		}
-		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, id))
 
 		// state changes only from our own pages
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !s.sameOrigin(r) {
@@ -116,7 +116,18 @@ func (s *Server) gate(next http.Handler) http.Handler {
 			return
 		}
 		if id.user != nil || publicPath(r.URL.Path) || (s.cfg.Access.Anonymous && id.keyOK) {
-			next.ServeHTTP(w, r)
+			// A long poll may be waiting for queued work itself. Status polls and
+			// health checks from idle tabs do not represent demand for the gallery.
+			p := r.URL.Path
+			if s.lib != nil && !publicPath(p) && p != "/api/status" && p != "/api/backup" && !strings.HasPrefix(p, "/api/ops/") {
+				leave := s.lib.Visitors.Begin()
+				if r.Method == http.MethodPost {
+					id.endVisit = sync.OnceFunc(leave)
+					leave = id.endVisit
+				}
+				defer leave()
+			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") || r.Method != http.MethodGet {

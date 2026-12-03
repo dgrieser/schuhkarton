@@ -24,6 +24,8 @@ import (
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // OCROptions configure text recognition by a model made for it (GLM-OCR at
@@ -118,7 +120,7 @@ func (l *Library) markOCRDirty() {
 	if l.ocr.dirty.Swap(true) {
 		return
 	}
-	time.AfterFunc(resultsEvery, func() {
+	background.AfterFunc(resultsEvery, func() {
 		if err := l.saveOCR(); err != nil {
 			l.logf("%v", err)
 		}
@@ -252,7 +254,7 @@ func (l *Library) ocrTask() jobTask {
 		// texts read before only wait for their translation: no picture
 		// to read, so they go first and a file the share hangs on is no
 		// reason to leave them out
-		first: func() func(*Item) bool {
+		first: func(context.Context) func(*Item) bool {
 			return func(it *Item) bool { return l.ocrOf(it) != nil }
 		},
 		avoid: func(it *Item) bool { return l.ocrOf(it) == nil && l.unreadable(it) != nil },

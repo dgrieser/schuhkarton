@@ -70,7 +70,7 @@ func TestRethinkFaces(t *testing.T) {
 	if n, _ := l.RethinkCount(); n != 0 {
 		t.Error("waiting photos counted again")
 	}
-	_, _, todo := l.mediaTodo()
+	_, _, todo, _ := l.mediaTodo(context.Background())
 	if len(todo) != 2 {
 		t.Fatalf("todo %d, want 2", len(todo))
 	}
@@ -190,7 +190,7 @@ func TestApprovalUndoAndQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake.found = nil
-	_, _, todo := l.mediaTodo()
+	_, _, todo, _ := l.mediaTodo(context.Background())
 	if len(todo) != 0 {
 		t.Fatalf("still waiting: %d", len(todo))
 	}

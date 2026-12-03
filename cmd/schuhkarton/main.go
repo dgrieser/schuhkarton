@@ -253,6 +253,7 @@ func libOptions(cfg *config.Config) gallery.Options {
 		ExifTool: gallery.FindExifTool(cfg.Media.ExifTool), FFmpeg: gallery.FindFFmpeg(cfg.Media.FFmpeg),
 		ThumbSize: cfg.Media.ThumbSize, PreviewSize: cfg.Media.PreviewSize, Quality: cfg.Media.JPEGQuality,
 		Previews: cfg.Cache.Previews, VideoPreviews: cfg.Media.VideoPreviews, VideoPreviewSize: cfg.Media.VideoPreviewSize,
+		PrepareH264:   cfg.Media.PrepareH264,
 		Transcode:     cfg.Media.Transcode,
 		SlowDecodes:   cfg.Media.SlowDecodes,
 		MaxCache:      cfg.Cache.MaxBytes(),
@@ -608,7 +609,9 @@ func (r *runner) start(cfg *config.Config) error {
 	}
 	ctx, cancel := context.WithCancel(r.base)
 	lib.Start(ctx)
-	lib.Go(func() { scanLoop(ctx, lib, cfg.RescanInterval(), cfg.Window().For(schedule.JobScan)) })
+	lib.Go(func() {
+		scanLoop(lib.Visitors.Background(ctx), lib, cfg.RescanInterval(), cfg.Window().For(schedule.JobScan))
+	})
 	var br *backup.Runner
 	if cfg.Backup.Dir != "" {
 		var srcs []backup.Source
@@ -618,7 +621,7 @@ func (r *runner) start(cfg *config.Config) error {
 		br = backup.New(backup.Options{Dir: cfg.Backup.Dir, Sources: srcs, Exclude: cfg.Library.Exclude,
 			CacheDir: cfg.Cache.Dir, ConfigPath: cfg.Path(), Originals: cfg.Backup.Originals,
 			Cache: cfg.Backup.Cache, Config: cfg.Backup.Config, Every: cfg.BackupInterval(), Window: cfg.Window().For(schedule.JobBackup)})
-		lib.Go(func() { br.Loop(ctx) })
+		lib.Go(func() { br.Loop(lib.Visitors.Background(ctx)) })
 	}
 	token := appToken(cfg, r.addr())
 	if a := r.users.FirstAdmin(); a != "" {

@@ -538,6 +538,7 @@ func merge(cur, in *config.Config) *config.Config {
 	set("cache.overflow_dir", func() { n.Cache.OverflowDir = config.ExpandHome(strings.TrimSpace(in.Cache.OverflowDir)) })
 	set("media.workers", func() { n.Media.Workers = in.Media.Workers })
 	set("media.video_previews", func() { n.Media.VideoPreviews = in.Media.VideoPreviews })
+	set("media.prepare_h264", func() { n.Media.PrepareH264 = in.Media.PrepareH264 })
 	set("media.transcode", func() { n.Media.Transcode = in.Media.Transcode })
 	set("media.slow_decodes", func() { n.Media.SlowDecodes = in.Media.SlowDecodes })
 	// numbers: 0 means the form did not send one

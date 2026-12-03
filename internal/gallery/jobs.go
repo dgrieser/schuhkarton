@@ -10,16 +10,26 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
 
 // Start runs the background generation of thumbnails, previews and faces
 // until ctx ends. Scan kicks it after every pass.
 func (l *Library) Start(ctx context.Context) {
-	ctx, l.stopBG = context.WithCancel(ctx)
+	ctx, l.stopBG = context.WithCancel(l.Visitors.Background(ctx))
+	l.bgCtx = ctx
+	start := func(loop func(context.Context)) {
+		l.bg.Add(1)
+		go func() {
+			background.LowerThread()
+			loop(ctx)
+		}()
+	}
 	// the first quick round need not wait for the ranking either
 	l.bg.Add(1)
 	go func() {
+		background.LowerThread()
 		defer l.bg.Done()
 		select {
 		case <-ctx.Done():
@@ -31,15 +41,19 @@ func (l *Library) Start(ctx context.Context) {
 	}()
 	l.bg.Add(1)
 	go func() {
+		background.LowerThread()
 		defer l.bg.Done()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-l.media.wake:
+				if background.Wait(ctx) != nil {
+					return
+				}
 				win := l.window(schedule.JobMedia)
 				if !win.Open(time.Now()) {
-					l.mediaTodo() // the counts for the UI meanwhile
+					l.mediaTodo(ctx) // the counts for the UI meanwhile
 				}
 				wctx, cancel, ok := win.Wait(ctx)
 				if !ok {
@@ -55,58 +69,55 @@ func (l *Library) Start(ctx context.Context) {
 	}()
 	l.media.kick()
 	if l.aiJob.client != nil {
-		l.bg.Add(1)
-		go l.aiLoop(ctx)
+		start(l.aiLoop)
 	}
 	if l.ocrJob.client != nil {
-		l.bg.Add(1)
-		go l.ocrLoop(ctx)
+		start(l.ocrLoop)
 	}
 	if l.checkJob.client != nil {
-		l.bg.Add(1)
-		go l.checkLoop(ctx)
-		l.bg.Add(1)
-		go l.kindLoop(ctx)
+		start(l.checkLoop)
+		start(l.kindLoop)
 	}
 	if l.speechJob.client != nil {
-		l.bg.Add(1)
-		go l.speechLoop(ctx)
+		start(l.speechLoop)
 	}
 	if l.xmpJob.on {
-		l.bg.Add(1)
-		go l.xmpLoop(ctx)
+		start(l.xmpLoop)
 	}
 	if !l.opt.Dupes.Off {
-		l.bg.Add(1)
-		go l.dupeLoop(ctx)
+		start(l.dupeLoop)
 	}
 	if l.opt.OverflowDir != "" && l.opt.MaxCache >= 0 {
-		l.bg.Add(1)
-		go l.spillLoop(ctx)
+		start(l.spillLoop)
 	}
 	if l.tiers.back != nil {
-		l.bg.Add(1)
-		go l.bringBackLoop(ctx)
+		start(l.bringBackLoop)
 	}
 	if l.opt.Import.Dir != "" {
-		l.bg.Add(1)
-		go l.importLoop(ctx)
+		start(l.importLoop)
 	}
 	// also without a face service: it makes the crops of hand-marked faces again once
-	l.bg.Add(1)
-	go l.manualEmbLoop(ctx)
+	start(l.manualEmbLoop)
 	// what accounts asked for: right away, also what was left when Schuhkarton stopped
 	l.opsOn.Store(true)
-	l.bg.Add(1)
-	go l.opLoop(ctx)
+	start(l.opLoop)
 	// filing a stop interrupted goes on, once the folders are read again
 	l.bg.Add(1)
 	go func() {
+		background.LowerThread()
 		defer l.bg.Done()
 		if l.waitFirstScan(ctx) {
 			l.resumeRules(ctx)
 		}
 	}()
+}
+
+// yieldBetweenEdits runs outside edit locks. On shutdown the current
+// queued operation still commits its progress under its usual rules.
+func (l *Library) yieldBetweenEdits() {
+	if l.bgCtx != nil {
+		background.Wait(l.bgCtx)
+	}
 }
 
 // waitFirstScan waits until the first scan is through; false: ctx ended.
@@ -128,13 +139,16 @@ func (m *mediaGen) kick() {
 
 // generate creates whatever is missing, newest items first.
 func (l *Library) generate(ctx context.Context) {
-	thumbs, previews, faces := l.mediaTodo()
-	if len(thumbs)+len(previews)+len(faces) == 0 {
+	if background.Wait(ctx) != nil {
+		return
+	}
+	thumbs, previews, faces, compatible := l.mediaTodo(ctx)
+	if len(thumbs)+len(previews)+len(faces)+len(compatible) == 0 {
 		l.kickDupes()
 		l.kickCheck()
 		return
 	}
-	l.logf("background: %d thumbnails, %d video previews, %d face scans", len(thumbs), len(previews), len(faces))
+	l.logf("background: %d thumbnails, %d video previews, %d face scans, %d compatible videos", len(thumbs), len(previews), len(faces), len(compatible))
 	if !wasmCompiled {
 		// HEIC/AVIF that the native tool cannot read take minutes each here:
 		// last, so they do not hold up everything else
@@ -144,12 +158,19 @@ func (l *Library) generate(ctx context.Context) {
 
 	var wg sync.WaitGroup
 	run := func(list []*Item, workers int, fn func(*Item)) {
+		if len(list) == 0 {
+			return
+		}
 		ch := make(chan *Item)
-		for range workers {
+		for range min(workers, len(list)) {
 			wg.Add(1)
 			go func() {
+				background.LowerThread()
 				defer wg.Done()
 				for it := range ch {
+					if background.Wait(ctx) != nil {
+						return
+					}
 					fn(it)
 				}
 			}()
@@ -164,6 +185,29 @@ func (l *Library) generate(ctx context.Context) {
 				}
 			}
 		}()
+	}
+	// One serial preparation worker can make progress in each media window,
+	// even when thumbnails or face scans have several nights of work queued.
+	// Finish and publish those jobs independently of the video backlog.
+	var preparation sync.WaitGroup
+	if len(compatible) != 0 {
+		preparation.Go(func() {
+			background.LowerThread()
+			for _, it := range compatible {
+				if background.Wait(ctx) != nil {
+					return
+				}
+				if err := l.prepareH264(ctx, it); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					l.cnt.prepareFailed.Add(1)
+					l.logf("prepare video %s: %v", it.Rel, err)
+				} else if l.hasCached(it, VarH264, true) {
+					l.cnt.preparedVideos.Add(1)
+				}
+			}
+		})
 	}
 	w := l.opt.Workers
 	run(thumbs, w, func(it *Item) {
@@ -220,20 +264,27 @@ func (l *Library) generate(ctx context.Context) {
 		l.recluster()
 		l.bump()
 	}
-	l.saveIndex()
+	if len(thumbs)+len(faces) > 0 {
+		l.saveIndex()
+	}
 	l.kickDupes() // the new thumbnails can be compared now
 	l.kickCheck() // and checked: their faces are known
+	preparation.Wait()
 	l.logf("background: done")
 }
 
 // mediaTodo returns what is missing and stores the counts for the UI.
-func (l *Library) mediaTodo() (thumbs, previews, faces []*Item) {
+func (l *Library) mediaTodo(ctx context.Context) (thumbs, previews, faces, compatible []*Item) {
 	items := l.Items()
 	var nThumb, nPoster, nPrev, nFace, nThumbFail, nPrevFail int64
+	var prepared, prepareFailed int64
 	fs := l.FaceStatus()
 	faceOK, recog := fs.Detection, fs.Recognition
-	has := l.haveCached() // tier 2 listed once, not asked per file
+	has := l.haveCached(ctx) // tier 2 listed once, not asked per file
 	for _, it := range items {
+		if background.Wait(ctx) != nil {
+			return nil, nil, nil, nil
+		}
 		// a file the share hangs on is left out: what is missing counts as failed
 		off := l.unreadable(it) != nil
 		if !has(it, VarSmall) || (l.opt.Previews && it.Kind == Photo && !has(it, VarLarge)) {
@@ -246,6 +297,16 @@ func (l *Library) mediaTodo() (thumbs, previews, faces []*Item) {
 			nThumb++
 		} else {
 			nPoster++
+		}
+		if l.opt.PrepareH264 && l.opt.Transcode && it.Kind == Video && it.HEVC() && l.media.ffmpeg != "" {
+			switch {
+			case has(it, VarH264):
+				prepared++
+			case off:
+				prepareFailed++
+			default:
+				compatible = append(compatible, it)
+			}
 		}
 		if it.Kind == Video && l.opt.VideoPreviews {
 			if has(it, VarPreview) {
@@ -271,9 +332,12 @@ func (l *Library) mediaTodo() (thumbs, previews, faces []*Item) {
 	l.cnt.previewFail.Store(nPrevFail)
 	l.cnt.posters.Store(nPoster)
 	l.cnt.previews.Store(nPrev)
+	l.cnt.preparedVideos.Store(prepared)
+	l.cnt.prepareFailed.Store(prepareFailed)
+	l.cnt.prepareTotal.Store(prepared + prepareFailed + int64(len(compatible)))
 	l.cnt.faces.Store(nFace)
 	l.cnt.faceTodo.Store(nFace + int64(len(faces))) // total, shown as faces/faceTodo
-	return thumbs, previews, faces
+	return thumbs, previews, faces, compatible
 }
 
 // scanFaces finds the faces of one photo or video; false when ctx ended
@@ -509,6 +573,7 @@ func (l *Library) ItemFaces(it *Item) []Face {
 func (l *Library) Go(fn func()) {
 	l.bg.Add(1)
 	go func() {
+		background.LowerThread()
 		defer l.bg.Done()
 		fn()
 	}()

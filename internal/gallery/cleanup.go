@@ -23,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // The kinds of cleanup.
@@ -145,7 +147,7 @@ func (l *Library) markCleanDirty(now bool) {
 	if l.clean.dirty.Swap(true) {
 		return
 	}
-	time.AfterFunc(resultsEvery, func() {
+	background.AfterFunc(resultsEvery, func() {
 		if err := l.saveCleanup(); err != nil {
 			l.logf("%v", err)
 		}
@@ -492,8 +494,8 @@ func (l *Library) checkTask() jobTask {
 }
 
 // haveThumb returns a test for photos whose thumbnail exists (read in a moment).
-func (l *Library) haveThumb() func(*Item) bool {
-	has := l.haveCached()
+func (l *Library) haveThumb(ctx context.Context) func(*Item) bool {
+	has := l.haveCached(ctx)
 	return func(it *Item) bool { return has(it, VarSmall) }
 }
 

@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/nasretry"
 
 	"github.com/dgrieser/schuhkarton/internal/schedule"
@@ -229,6 +230,9 @@ func (r *Runner) run(ctx context.Context) {
 }
 
 func (r *Runner) backup(ctx context.Context) error {
+	if err := background.Wait(ctx); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(r.opt.Dir, 0o700); err != nil {
 		return fmt.Errorf("Sicherungsordner: %w", err)
 	}
@@ -305,8 +309,8 @@ func (r *Runner) mirror(ctx context.Context, src, dst string, skip func(string) 
 		return nil
 	}
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := background.Wait(ctx); err != nil {
+			return err
 		}
 		if err != nil {
 			r.set(func(s *Status) { s.Failed++ })
@@ -453,7 +457,7 @@ type ctxReader struct {
 }
 
 func (c ctxReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
+	if err := background.Wait(c.ctx); err != nil {
 		return 0, err
 	}
 	return c.r.Read(p)
