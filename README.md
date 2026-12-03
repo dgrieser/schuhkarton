@@ -58,7 +58,7 @@ or another one.
   picture while its faces are shown; approving the last face not approved
   approves the photo as a whole too). Faces framed by hand and faces
   with a name, hidden or "no face" count as approved already ("not this
-  person" does not: who it is stays open). Two jobs in the *Gesichter* menu of the people page (admins) run in the background over
+  person" does not: who it is stays open). Two jobs in the *Gesichter* menu of the people page (admins; also below the quick rounds of its lightning button) run in the background over
   what is not approved:
   *Neu zuordnen* matches the name of every face not approved anew,
   against the approved faces of each person only, without looking for faces:
@@ -396,7 +396,13 @@ and undoes the last decision. What is left as it is (*So lassen*,
   descriptions on, a background job (the picture check, in the window of
   the descriptions) shows the description model every photo without a
   clear face found (a face found means it is upright) as four small copies,
-  turned 0°, 90°, 180° and 270°, and asks which one is upright. The page
+  turned 0°, 90°, 180° and 270°, and asks which one is upright. A turn it
+  suggests gets a second look: the photo as it is beside it turned that
+  way, and only when the turned one is surely upright is it listed (photos
+  taken from above, food on a table, people lying down, have no up and
+  stay as they are). Checks made before this second look get it on the
+  next pass; documents found before the model was asked how sure it is
+  are checked again too. The page
   shows the photo turned as suggested, marked *gedreht*; a tap on the photo
   shows it as it is (*unverändert*) and back. 90° left, 180° and 90° right
   (keys L, U, R) pick another turn; pressed again, the photo shows as it is.
