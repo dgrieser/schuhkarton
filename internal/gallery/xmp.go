@@ -29,6 +29,7 @@ import (
 //   - AI description: XMP-iptcCore:AltTextAccessibility (x-default, de, en)
 //   - AI keywords:    XMP-dc:Subject, next to the keywords already there
 //   - people:         XMP-iptcExt:PersonInImage and MWG face regions
+//   - a crop:         XMP-crs (Camera Raw) CropLeft/Top/Right/Bottom
 //   - recognized text and everything needed to read the rest back:
 //     the XMP-schuhkarton namespace (exiftoolConfig)
 //
@@ -68,6 +69,7 @@ const exiftoolConfig = `# Written by Schuhkarton: the XMP-schuhkarton namespace.
     SpeechLang  => { Name => 'SkSpeechLang' },
     SpeechModel => { Name => 'SkSpeechModel' },
     SpeechDate  => { Name => 'SkSpeechDate' },
+    Crop        => { Name => 'SkCrop' },
 );
 1;
 `
@@ -139,10 +141,12 @@ type xmpPlan struct {
 	People            []string `json:",omitempty"`
 	W, H              int      `json:",omitempty"` // stored size, for the regions
 	Regions           []xmpRegion
+	// Crop: left, top, right, bottom relative to the stored pixels
+	Crop *[4]float64 `json:",omitempty"`
 }
 
 func (p *xmpPlan) empty() bool {
-	return p.AIModel == "" && !p.OCR && !p.Speech && len(p.People) == 0 && len(p.Regions) == 0
+	return p.AIModel == "" && !p.OCR && !p.Speech && len(p.People) == 0 && len(p.Regions) == 0 && p.Crop == nil
 }
 
 // sig identifies a plan; "" for an empty one.
@@ -185,20 +189,33 @@ func (l *Library) xmpPlanFor(it *Item) xmpPlan {
 	// which matches the EXIF orientation other programs go by, so EXIF counts
 	// here for every format (not displayOrient, which skips it for HEIF).
 	o := composeOrient(it.Orient, it.Rot)
+	l.mu.RLock()
+	crop := it.Crop
+	l.mu.RUnlock()
+	if it.Kind == Photo && crop.On() {
+		b := storedBox(crop.box(), o)
+		p.Crop = &[4]float64{round4(b.X), round4(b.Y), round4(b.X + b.W), round4(b.Y + b.H)}
+	}
 	seen := map[string]bool{}
 	for i, f := range l.ItemFaces(it) {
-		pr := l.Person(l.PersonOf(it.ID, i))
-		if pr == nil || pr.Name == "" {
+		var name string
+		if pr := l.Person(l.PersonOf(it.ID, i)); pr != nil {
+			name = pr.Name
+		} else if it.Kind == Photo && f.Cut() {
+			// cut away by a crop, so in no group: the name given stays in the file
+			_, name = l.FacePerson(it.ID, i)
+		}
+		if name == "" {
 			continue
 		}
-		if !seen[strings.ToLower(pr.Name)] {
-			seen[strings.ToLower(pr.Name)] = true
-			p.People = append(p.People, pr.Name)
+		if !seen[strings.ToLower(name)] {
+			seen[strings.ToLower(name)] = true
+			p.People = append(p.People, name)
 		}
 		if it.Kind == Photo {
-			b := storedBox(f, o)
+			b := storedBox(uncropBox(f, crop), o) // regions are of the whole photo
 			p.Regions = append(p.Regions, xmpRegion{X: round4(b.X + b.W/2), Y: round4(b.Y + b.H/2),
-				W: round4(b.W), H: round4(b.H), Name: pr.Name})
+				W: round4(b.W), H: round4(b.H), Name: name})
 		}
 	}
 	l.mu.RLock()
@@ -279,6 +296,9 @@ func (l *Library) adoptXMP(it *Item, m map[string]any) {
 	if it.MetaSig == "" {
 		return
 	}
+	if c := str(m, "SkCrop"); c != "" {
+		l.adoptCrop(it, c)
+	}
 	if model := str(m, "SkAIModel"); model != "" && l.AIOf(it) == nil {
 		l.setAI(it, &AIInfo{De: str(m, "AltTextAccessibility-de"), En: str(m, "AltTextAccessibility-en"),
 			TagsDe: list(m, "SkAITagsDe"), TagsEn: list(m, "SkAITagsEn"), People: int(num(m, "SkAIPeople")),
@@ -348,7 +368,7 @@ func mwgList(m map[string]any) (dims map[string]any, out []mwgRegion) {
 	return dims, out
 }
 
-// MetaFace is a named face from a file's metadata, as shown.
+// MetaFace is a named face from a file's metadata, as shown without a crop.
 type MetaFace struct {
 	X, Y, W, H float32
 	Name       string
@@ -359,7 +379,7 @@ type MetaFace struct {
 // whether a name was set.
 func (l *Library) applyMetaFaces(it *Item) bool {
 	l.mu.RLock()
-	pending, faces, done := it.MetaFaces, it.Faces, it.FacesDone
+	pending, faces, done, crop := it.MetaFaces, it.Faces, it.FacesDone, it.Crop
 	l.mu.RUnlock()
 	if len(pending) == 0 || !done {
 		return false
@@ -371,7 +391,7 @@ func (l *Library) applyMetaFaces(it *Item) bool {
 	for _, mf := range pending {
 		best, bestIoU := -1, 0.3
 		for i, f := range faces {
-			if v := iou(f, Face{X: mf.X, Y: mf.Y, W: mf.W, H: mf.H}); v >= bestIoU {
+			if v := iou(uncropBox(f, crop), Face{X: mf.X, Y: mf.Y, W: mf.W, H: mf.H}); v >= bestIoU {
 				best, bestIoU = i, v
 			}
 		}
@@ -693,6 +713,25 @@ func xmpArgs(p *xmpPlan, sig string, cur map[string]any, video bool) []string {
 				a = append(a, "-XMP-mwg-rs:RegionInfo="+escE(info))
 			}
 			setList("XMP-schuhkarton:SkRegions", sigs)
+		}
+	}
+	// crop: Camera Raw's tags, which other programs show; removed only
+	// when Schuhkarton wrote them (SkCrop)
+	if !video {
+		if p.Crop != nil {
+			c := p.Crop
+			set("XMP-crs:HasCrop", "True")
+			set("XMP-crs:CropLeft", ftoa(c[0]))
+			set("XMP-crs:CropTop", ftoa(c[1]))
+			set("XMP-crs:CropRight", ftoa(c[2]))
+			set("XMP-crs:CropBottom", ftoa(c[3]))
+			set("XMP-crs:CropAngle", "0")
+			set("XMP-schuhkarton:SkCrop", fmt.Sprintf("%s,%s,%s,%s", ftoa(c[0]), ftoa(c[1]), ftoa(c[2]), ftoa(c[3])))
+		} else if str(cur, "SkCrop") != "" {
+			for _, t := range []string{"HasCrop", "CropLeft", "CropTop", "CropRight", "CropBottom", "CropAngle"} {
+				set("XMP-crs:"+t, "")
+			}
+			set("XMP-schuhkarton:SkCrop", "")
 		}
 	}
 	set("XMP-schuhkarton:SkSig", sig)

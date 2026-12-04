@@ -193,6 +193,9 @@ type Item struct {
 	MetaPlace    string // XMP-photoshop:City
 	MetaCategory string // XMP-photoshop:Category
 	Rot          int    // extra clockwise rotation by an admin (0, 90, 180, 270), applied to thumbnails
+	// Crop: the part shown (crop.go), after Rot; faces are relative to it,
+	// W and H stay the size of the whole photo, Aspect is the part's
+	Crop Crop
 
 	LiveVideo string // photo: id of the Live Photo video
 	LivePhoto string // video: id of the photo it belongs to (hidden in grids)
@@ -330,7 +333,9 @@ type Library struct {
 
 	version  atomic.Int64
 	scanning atomic.Bool
-	scans    atomic.Int64 // scans started, so work running beside one can tell
+	// faceScans: one face search per photo at a time (item id -> chan struct{}, size 1)
+	faceScans sync.Map
+	scans     atomic.Int64 // scans started, so work running beside one can tell
 
 	cnt struct {
 		preparedVideos, prepareTotal, prepareFailed                                 atomic.Int64
@@ -809,11 +814,16 @@ func itemKey(root, rel string, size, mtime int64) string {
 	return hex.EncodeToString(h[:10])
 }
 
-// keyOf is the cache key of an item: its file version plus an admin rotation.
+// keyOf is the cache key of an item: its file version plus an admin rotation
+// and crop.
 func (l *Library) keyOf(it *Item) string {
 	k := itemKey(l.opt.Roots[it.Root].Name, it.Rel, it.Size, it.MTime)
 	if it.Rot != 0 {
 		h := sha1.Sum(fmt.Appendf(nil, "%s\x00rot%d", k, it.Rot))
+		k = hex.EncodeToString(h[:10])
+	}
+	if c := it.Crop; c.On() {
+		h := sha1.Sum(fmt.Appendf(nil, "%s\x00crop%.4f,%.4f,%.4f,%.4f", k, c.X, c.Y, c.W, c.H))
 		k = hex.EncodeToString(h[:10])
 	}
 	return k

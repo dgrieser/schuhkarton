@@ -884,6 +884,9 @@ func faceRecs(items []faceSnap, labels map[string]string) (map[string]int64, []*
 	for _, it := range items {
 		taken[it.id] = it.taken
 		for i, f := range it.faces {
+			if f.Cut() {
+				continue // a crop cut it away: not in the picture shown (its name stays)
+			}
 			label := labels[FaceRef{it.id, i}.key()]
 			// without an embedding only a face named by hand counts (it
 			// belongs to its person, but cannot be compared)

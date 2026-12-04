@@ -31,12 +31,14 @@
   // ---------------------------------------------------------------------------
   // counts: for the sidebar, the tabs and the quick rounds
   // ---------------------------------------------------------------------------
-  const C = { counts: {}, status: null, at: 0 };
+  // the counts of the last visit first: counting takes the server a few seconds on a small machine
+  const C = { counts: { ...(SK.store?.get('clean-counts', {}) || {}) }, status: null, at: 0 };
   SK.cleanCount = (kind, n) => {
     if (n === null) delete C.counts[kind]; else C.counts[kind] = n;
     drawCounts();
   };
   function drawCounts() {
+    SK.store?.set('clean-counts', C.counts);
     const total = Object.values(C.counts).reduce((s, n) => s + (n || 0), 0);
     const el = $('#cleanCount');
     if (el) el.textContent = total ? num(total) : '';

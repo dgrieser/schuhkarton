@@ -48,6 +48,7 @@ type Change struct {
 const (
 	ChEdit      = "edit"      // date, place, category, text, position
 	ChRotate    = "rotate"    // Info deg
+	ChCrop      = "crop"      // Undo: {"crop": Crop before}
 	ChDelete    = "delete"    // into the trash; Undo: trash entry ids
 	ChRestore   = "restore"   // out of the trash
 	ChPurge     = "purge"     // trash emptied: gone for good
@@ -724,7 +725,7 @@ func (l *Library) canUndo(c *Change, inTrash map[string]bool) (bool, string) {
 		return false, "nicht mehr im Papierkorb"
 	case ChHide, ChFaces:
 		return true, ""
-	case ChRotate, ChMark, ChUnmarkAll, ChFav, ChNote, ChAI, ChOCR, ChSpeech: // undone only all together
+	case ChRotate, ChCrop, ChMark, ChUnmarkAll, ChFav, ChNote, ChAI, ChOCR, ChSpeech: // undone only all together
 		for _, id := range c.Items {
 			if l.Get(id) == nil {
 				return false, "nicht mehr alle da"
@@ -813,6 +814,12 @@ func (l *Library) UndoChange(id, by string) (EditResult, error) {
 		}
 		if err = json.Unmarshal(cp.Undo, &u); err == nil {
 			res, err = l.Rotate(cp.Items, 360-u.Deg, by)
+		}
+	case ChCrop:
+		var u cropUndo
+		if err = json.Unmarshal(cp.Undo, &u); err == nil && len(cp.Items) == 1 {
+			res, err = l.undoCrop(cp.Items[0], u, by)
+			res.Changed = 1 // also when it is that way already
 		}
 	case ChDelete:
 		var entries []string

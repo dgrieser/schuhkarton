@@ -285,6 +285,7 @@ func (l *Library) recognizeOne(ctx context.Context, it *Item) error {
 		j.handled(failed, tokens)
 		return nil
 	}
+	crop := l.cropNow(it) // cropped meanwhile: the text is of the picture before
 	img, err := l.jobImage(ctx, it, cmpInt(l.opt.OCR.ImageSize, ocrImageSize), true)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -307,6 +308,10 @@ func (l *Library) recognizeOne(ctx context.Context, it *Item) error {
 		l.logf("ocr %s: %v", it.Rel, err)
 		l.setOCR(it, &OCRInfo{Err: err.Error(), At: time.Now().Unix(), Model: j.client.opt.Model})
 		j.handled(true, 0)
+		return nil
+	}
+	if l.cropNow(it) != crop {
+		j.handled(false, 0) // read again in the next pass
 		return nil
 	}
 	l.recogPub.Lock()    // stored and searched together, not torn apart by an undo

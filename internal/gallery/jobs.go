@@ -349,7 +349,19 @@ func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
 	if l.unreadable(it) != nil {
 		return true // left out since the list was made: scanned once it is tried again
 	}
-	prefix := filepath.Join(l.opt.CacheDir, "faces", it.key[:2], it.key)
+	// one search per photo at a time (the media job, and turning a photo in a
+	// quick round): both write the same crop files
+	sem, _ := l.faceScans.LoadOrStore(it.ID, make(chan struct{}, 1))
+	select {
+	case sem.(chan struct{}) <- struct{}{}:
+		defer func() { <-sem.(chan struct{}) }()
+	case <-ctx.Done():
+		return false
+	}
+	l.mu.RLock()
+	key := it.key
+	l.mu.RUnlock()
+	prefix := filepath.Join(l.opt.CacheDir, "faces", key[:2], key)
 	os.MkdirAll(filepath.Dir(prefix), 0o755)
 	// crops first under a name of their own: faces marked by hand or
 	// labeled keep their index and crop, found ones move to where they end up
@@ -418,6 +430,17 @@ func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
 		}
 	}
 	l.mu.Lock()
+	if it.key != key {
+		// turned or cropped while it ran: the boxes are of the picture before;
+		// looked for again on the next pass
+		l.mu.Unlock()
+		if crops, _ := filepath.Glob(tmp + "_*.jpg"); len(crops) > 0 {
+			for _, c := range crops {
+				os.Remove(c)
+			}
+		}
+		return true
+	}
 	approved := it.FacesOK
 	labeled = l.people.labeled(it.ID, false) // under l.mu: names given (or faces put aside) while the search ran count too
 	if !approved && onlyTwinsKept(it.Faces, labeled, func(i int) bool { return l.people.labelOf(FaceRef{it.ID, i}.key()) == labelNoFace }) {
@@ -439,6 +462,18 @@ func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
 		labeled = make(map[int]bool, len(it.Faces))
 		for i := range it.Faces {
 			labeled[i] = true
+		}
+	}
+	if it.Kind == Photo {
+		// faces a crop cuts away are not in the picture searched: they stay
+		// as they are (a larger crop shows them again)
+		for i, f := range it.Faces {
+			if f.Cut() {
+				if labeled == nil {
+					labeled = map[int]bool{}
+				}
+				labeled[i] = true
+			}
 		}
 	}
 	merged, place, cover := mergeFacesOpt(it.Faces, faces, labeled, l.people.threshNew, it.Kind == Photo)

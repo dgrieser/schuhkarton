@@ -278,11 +278,15 @@ var docWords = map[string]string{
 	"bescheinigung": "certificate", "bescheid": "letter", "statement": "statement", "kontoauszug": "statement",
 }
 
-// docOCRChars: this much recognized text makes a photo look like a document.
-const docOCRChars = 400
+// docOCRChars: this much recognized text makes a photo look like a document;
+// docOCRSome along with a tag of a clear kind (a receipt, a letter …).
+const (
+	docOCRChars = 300
+	docOCRSome  = 80
+)
 
 // docSure: a document the model is less sure of is not suggested.
-const docSure = 0.8
+const docSure = 0.7
 
 // weakDocWords are tags that alone say little (a drawing on paper, a page
 // of a picture book); they count only along with another kind.
@@ -323,11 +327,19 @@ func (l *Library) docWhy(it *Item, ci *checkInfo) string {
 				strong = w
 			}
 		}
-		if strong != "" && len(kinds) >= 2 {
+		if strong != "" && (len(kinds) >= 2 || l.ocrChars(it) >= docOCRSome) {
 			return strong
 		}
 	}
 	return l.docText(it, faces)
+}
+
+// ocrChars counts the text recognized in a photo.
+func (l *Library) ocrChars(it *Item) int {
+	if o := l.ocrOf(it); o != nil && o.Err == "" {
+		return len([]rune(o.Text))
+	}
+	return 0
 }
 
 // docText: much recognized text and no faces make a photo look like a document.
@@ -343,7 +355,7 @@ func (l *Library) docText(it *Item, faces int) string {
 func (l *Library) realFaces(it *Item) int {
 	n := 0
 	for i, f := range it.Faces {
-		if !f.Missing && !f.Twin && !l.IsNoFace(it.ID, i) {
+		if !f.Missing && !f.Twin && !f.Cut() && !l.IsNoFace(it.ID, i) {
 			n++
 		}
 	}
@@ -464,7 +476,7 @@ func (l *Library) checkEligible(it *Item) bool {
 		return false
 	}
 	for _, f := range it.Faces {
-		if !f.Manual && !f.Missing && !f.Twin && f.Score >= 0.9 {
+		if !f.Manual && !f.Missing && !f.Twin && !f.Cut() && f.Score >= 0.9 {
 			return false
 		}
 	}
@@ -519,6 +531,7 @@ func (l *Library) checkAgain(it *Item, ci *checkInfo) bool {
 func (l *Library) checkOne(ctx context.Context, it *Item) error {
 	j := &l.checkJob
 	shown := shownOrient(it) // what the model sees; turned meanwhile, the answer is dropped
+	crop := l.cropNow(it)    // cropped meanwhile: dropped too
 	var ci *checkInfo
 	if old := l.checkOf(it); old != nil && old.Err == "" && !(old.Doc && !old.DocAsked) && old.Shown == shown {
 		cp := *old // replaced, not changed: readers keep the copy they took
@@ -565,7 +578,7 @@ func (l *Library) checkOne(ctx context.Context, it *Item) error {
 			ci.First, ci.Turn = ci.Turn, 0
 		}
 	}
-	if shownOrient(it) != shown {
+	if shownOrient(it) != shown || l.cropNow(it) != crop {
 		j.handled(false, tokens) // checked again in the next pass
 		return nil
 	}

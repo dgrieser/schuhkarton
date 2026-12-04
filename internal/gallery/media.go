@@ -205,7 +205,7 @@ func (l *Library) makePhotoThumbs(ctx context.Context, it *Item, want string, ba
 	// convert child (convert.go); scaling first and turning the small
 	// results is the same as the other way round, and cheaper
 	o := l.displayOrient(it)
-	req := ConvertRequest{Src: src, Raw: rawExt[ext], Orient: o}
+	req := ConvertRequest{Src: src, Raw: rawExt[ext], Orient: o, Crop: cropFor(it)}
 	if both {
 		req.Outputs = append(req.Outputs, ConvertOutput{Path: lp, Long: l.largeLong(), Quality: min(q+4, 95)})
 	}
@@ -227,36 +227,54 @@ func (l *Library) makePhotoThumbs(ctx context.Context, it *Item, want string, ba
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	// the helper and ffmpeg do not crop: made larger by what the crop cuts away
+	grow := 1.0
+	if c := cropFor(it); c != nil {
+		grow = min(4, 1/float64(min(c.W, c.H)))
+	}
+	big := func(n int) int { return int(float64(n)*grow + 0.5) }
 	if l.local != nil {
-		outs := []helper.ThumbSpec{{Path: sp, Short: l.smallShort(), MaxLong: l.smallLong(), Q: q}}
+		outs := []helper.ThumbSpec{{Path: sp, Short: big(l.smallShort()), MaxLong: big(l.smallLong()), Q: q}}
 		if both {
-			outs = append(outs, helper.ThumbSpec{Path: lp, Long: l.largeLong(), Q: min(q+4, 95)})
+			outs = append(outs, helper.ThumbSpec{Path: lp, Long: big(l.largeLong()), Q: min(q+4, 95)})
 		}
 		w, h, herr := l.local.Thumb(src, outs)
 		if herr == nil {
 			if it.Rot == 90 || it.Rot == 270 {
 				w, h = h, w
 			}
+			if c := cropFor(it); c != nil { // cut out by turnOutputs
+				w, h = int(float32(w)*c.W+0.5), int(float32(h)*c.H+0.5)
+			}
 			l.setAspect(it, w, h)
 			return l.turnOutputs(it, sp, lp)
 		}
 		l.logf("helper %s: %v", it.Rel, herr)
 	}
-	if err := l.ffmpegImage(ctx, src, sp, lp, both); err != nil {
+	if err := l.ffmpegImage(ctx, src, sp, lp, both, grow); err != nil {
 		return err
 	}
 	return l.turnOutputs(it, sp, lp)
 }
 
-// turnOutputs applies an admin rotation to thumbnails made by the helper or
-// ffmpeg (they only know the file's own orientation).
+// turnOutputs applies an admin rotation and crop to thumbnails made by the
+// helper or ffmpeg (they only know the file's own orientation).
 func (l *Library) turnOutputs(it *Item, paths ...string) error {
-	if it.Rot == 0 {
+	crop := cropFor(it)
+	if it.Rot == 0 && crop == nil {
 		return nil
 	}
 	for _, p := range paths {
-		if exists(p) {
+		if !exists(p) {
+			continue
+		}
+		if it.Rot != 0 {
 			if err := rotateJPEGFile(p, p, it.Rot); err != nil {
+				return err
+			}
+		}
+		if crop != nil {
+			if err := cropJPEGFile(p, *crop); err != nil {
 				return err
 			}
 		}
@@ -271,22 +289,28 @@ func (l *Library) setAspect(it *Item, w, h int) {
 	a := float64(w) / float64(h)
 	if d := a - it.Aspect; d > 0.01 || d < -0.01 {
 		it.Aspect = a
-		if it.W == 0 || (it.W > it.H) != (w > h) {
+		switch c := it.Crop; {
+		case c.On(): // W, H: the whole photo, w, h the part shown
+			if it.W == 0 {
+				it.W, it.H = int(float32(w)/c.W+0.5), int(float32(h)/c.H+0.5)
+			}
+		case it.W == 0 || (it.W > it.H) != (w > h):
 			it.W, it.H = w, h
 		}
 		l.markDirty()
 	}
 }
 
-func (l *Library) ffmpegImage(ctx context.Context, src, sp, lp string, both bool) error {
+func (l *Library) ffmpegImage(ctx context.Context, src, sp, lp string, both bool, grow float64) error {
 	if l.media.ffmpeg == "" {
 		return errors.New("no decoder")
 	}
+	big := func(n int) int { return int(float64(n)*max(grow, 1) + 0.5) }
 	targets := []struct {
 		path, vf string
-	}{{sp, scaleShort(l.smallShort())}}
+	}{{sp, scaleShort(big(l.smallShort()))}}
 	if both {
-		targets = append(targets, struct{ path, vf string }{lp, scaleLong(l.largeLong())})
+		targets = append(targets, struct{ path, vf string }{lp, scaleLong(big(l.largeLong()))})
 	}
 	for _, t := range targets {
 		cmd := exec.CommandContext(ctx, l.media.ffmpeg, "-v", "error", "-y", "-i", src, "-frames:v", "1", "-vf", t.vf, "-q:v", "3", t.path+".tmp.jpg")
@@ -536,9 +560,10 @@ func (l *Library) makeVideoPreview(ctx context.Context, it *Item) error {
 }
 
 // PrintAsIs reports whether the original can go to the printer unchanged:
-// a format every browser shows, turned by nothing but its EXIF orientation.
+// a format every browser shows, turned by nothing but its EXIF orientation,
+// not cropped.
 func (l *Library) PrintAsIs(it *Item) bool {
-	if it.Kind != Photo || it.Rot != 0 {
+	if it.Kind != Photo || it.Rot != 0 || it.Crop.On() {
 		return false
 	}
 	switch it.Ext() {
@@ -576,6 +601,11 @@ func (l *Library) PrintImage(ctx context.Context, it *Item) ([]byte, error) {
 // helper (Pillow) or ffmpeg; they apply the file's orientation, the admin
 // rotation comes on top.
 func (l *Library) decodeExternal(ctx context.Context, it *Item) (image.Image, error) {
+	return l.decodeExternalCrop(ctx, it, cropFor(it))
+}
+
+// decodeExternalCrop is decodeExternal with the given crop (nil: all of it).
+func (l *Library) decodeExternalCrop(ctx context.Context, it *Item, crop *Crop) (image.Image, error) {
 	if err := l.unreadable(it); err != nil {
 		return nil, err
 	}
@@ -605,7 +635,11 @@ func (l *Library) decodeExternal(ctx context.Context, it *Item) (image.Image, er
 	if err != nil {
 		return nil, err
 	}
-	return orient(img, composeOrient(1, it.Rot)), nil
+	img = orient(img, composeOrient(1, it.Rot))
+	if crop != nil {
+		img = cropImage(img, *crop)
+	}
+	return img, nil
 }
 
 // renderJPEG returns a JPEG of what the viewer shows, at most n pixels on

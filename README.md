@@ -58,7 +58,7 @@ or another one.
   picture while its faces are shown; approving the last face not approved
   approves the photo as a whole too). Faces framed by hand and faces
   with a name, hidden or "no face" count as approved already ("not this
-  person" does not: who it is stays open). Two jobs in the *Gesichter* menu of the people page (admins; also below the quick rounds of its lightning button) run in the background over
+  person" does not: who it is stays open). Two jobs below the quick rounds of the people page's lightning button (admins, under *Gesichter*) run in the background over
   what is not approved:
   *Neu zuordnen* matches the name of every face not approved anew,
   against the approved faces of each person only, without looking for faces:
@@ -102,6 +102,11 @@ or another one.
   *Unbekannt* are in both rounds (naming also has *Ausblenden*); keys J/A/N/S, a
   swipe on a phone, Z to go back. The date and place are on the
   picture; the magnifier (key V) shows the whole photo instead of the face.
+  Admins have a turn button next to the back button (key R): it rotates the
+  photo clockwise for good (like the viewer, also in *Änderungen*) and looks
+  for its faces again on the turned photo, so a face lying sideways is found
+  upright; the round goes on with that face, or skips it when it is no
+  longer found.
   A name just given is offered to choose at once, here and in the name
   sheet, also while the grouping that makes a person of it is still behind. Afterwards *Neu zuordnen* matches
   the other faces against the answers.
@@ -414,10 +419,11 @@ and undoes the last decision. What is left as it is (*So lassen*,
   *Behalten*. Their size is known from the index; no job needed.
 - **Dokumente:** documents among the photos (outside the documents
   folders): the picture check asks the model whether a photo is a document
-  (a letter, receipt, form, ticket …) and how sure it is; only sure answers
-  count. Without an answer of the check, the tags of its description count
-  when they name two kinds of paper, one of them more than "paper" or
-  "page", and much recognized text counts too. A photo with faces is a
+  (a letter, receipt, form, ticket …) and how sure it is; fairly sure
+  answers (0.7) count. Without an answer of the check, the tags of its
+  description count when they name a kind of paper more than "paper" or
+  "page" along with a second kind or some recognized text (80 characters),
+  and much recognized text (300 characters) counts alone. A photo with faces is a
   photo. *Dokument* moves it into the
   first documents folder, below the folder it was in
   (`2020/05 Mai/x.jpg` → `Dokumente/2020/05 Mai/x.jpg`); filing rules that
@@ -460,6 +466,17 @@ Admins see extra buttons in the viewer (also keys **E** edit, **R** rotate,
   picture text. For a selection: set the same values, or shift the date (a
   camera with a wrong clock). Changed fields are marked.
 - **Rotate** photos by 90°.
+- **Zuschneiden** (crop, the viewer's edit menu): only a part of a photo is
+  shown, chosen on the whole photo with free or fixed ratios (original,
+  1:1, 4:3, 3:2, 16:9, upright or across). The file stays whole: the
+  crop is kept in the cache (`edits.json`) and, with `library.write_files`,
+  written into the file's XMP as Camera Raw crop (`XMP-crs:CropLeft` …,
+  which Lightroom and others show). Thumbnails, the viewer, face search,
+  descriptions and printing see the part; *Original herunterladen* gives
+  the whole file. Faces the crop cuts away stay (hidden) and come back with
+  a larger crop, which also looks for faces in what it shows again; a
+  rotation turns the crop along; a cropped Live Photo shows as a still;
+  *Ganzes Foto* or undo in *Änderungen* takes it back.
 - **Move** to any folder of the library, or a new one. Live Photos move with
   their video; names that are taken get " (2)".
 - **Delete** moves files to the trash (`<folder>/.schuhkarton-papierkorb/`),

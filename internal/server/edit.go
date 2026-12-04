@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"strconv"
@@ -16,6 +17,8 @@ func (s *Server) adminRoutes(mux *http.ServeMux, admin func(http.HandlerFunc) ht
 	mux.HandleFunc("POST /api/admin/edit", admin(s.adminEdit))
 	mux.HandleFunc("POST /api/admin/unreadable/retry", admin(s.adminRetryUnreadable))
 	mux.HandleFunc("POST /api/admin/rotate", admin(s.adminRotate))
+	mux.HandleFunc("POST /api/admin/crop", admin(s.adminCrop))
+	mux.HandleFunc("GET /api/admin/crop/{id}", admin(s.adminCropImage))
 	mux.HandleFunc("GET /api/admin/folders", admin(s.adminFolders))
 	mux.HandleFunc("POST /api/admin/folders", admin(s.adminMkdir))
 	mux.HandleFunc("POST /api/admin/move", admin(s.adminMove))
@@ -211,6 +214,43 @@ func (s *Server) adminRotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.queue(w, r, gallery.OpRotate, gallery.RotateArgs{IDs: req.IDs, Deg: req.Deg})
+}
+
+// adminCrop shows only a part of a photo (crop null or zero: all of it).
+func (s *Server) adminCrop(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID   string        `json:"id"`
+		Crop *gallery.Crop `json:"crop"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var c gallery.Crop
+	if req.Crop != nil {
+		c = *req.Crop
+	}
+	res, err := s.lib.SetCrop(req.ID, c, userName(r), &gallery.Change{})
+	s.adminResult(w, r, res, err)
+}
+
+// adminCropImage is the photo without its crop, for choosing the crop.
+func (s *Server) adminCropImage(w http.ResponseWriter, r *http.Request) {
+	it := s.lib.Get(r.PathValue("id"))
+	if it == nil {
+		http.NotFound(w, r)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	b, err := s.lib.UncroppedJPEG(ctx, it, 1600)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Write(b)
 }
 
 func (s *Server) adminFolders(w http.ResponseWriter, r *http.Request) {

@@ -273,6 +273,7 @@ func (l *Library) describeOne(ctx context.Context, it *Item) error {
 		}
 	}
 	facts := l.aiFacts(it)
+	crop := l.cropNow(it) // cropped meanwhile: the answer is of the picture before
 	img, err := l.jobImage(ctx, it, l.opt.AI.ImageSize, false)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -294,6 +295,10 @@ func (l *Library) describeOne(ctx context.Context, it *Item) error {
 		}
 		l.logf("describe %s: %v", it.Rel, err)
 		l.aiFailed(it, &AIInfo{Err: err.Error(), At: time.Now().Unix(), Model: j.client.opt.Model})
+		return nil
+	}
+	if l.cropNow(it) != crop {
+		j.handled(false, info.Tokens) // described again in the next pass
 		return nil
 	}
 	info.Ctx = facts.sig()
