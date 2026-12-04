@@ -609,10 +609,12 @@ func (s *Server) labelFace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, res)
 }
 
-// quizFaces chooses the faces of a quick round (mode name or approve).
+// quizFaces chooses the faces of a quick round (mode name or approve; person:
+// only the faces of that person, approving).
 func (s *Server) quizFaces(w http.ResponseWriter, r *http.Request) {
-	n, _ := strconv.Atoi(r.URL.Query().Get("n"))
-	faces, err := s.lib.QuizFaces(r.URL.Query().Get("mode"), n)
+	q := r.URL.Query()
+	n, _ := strconv.Atoi(q.Get("n"))
+	faces, err := s.lib.QuizFaces(q.Get("mode"), n, q.Get("person"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

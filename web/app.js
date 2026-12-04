@@ -3416,17 +3416,6 @@
       const kinds = [['named', 'Mit Namen', 'people'], ['unnamed', 'Ohne Namen', 'face'], ...(user ? [['hidden', 'Ausgeblendet', 'eye-off']] : [])];
       const show = new Set(store.get('people-show', ['named', 'unnamed']).filter((k) => kinds.some(([x]) => x === k)));
       if (!show.size) show.add('named');
-      // the face jobs (admins), below the quick rounds in their menu: matching names anew and
-      // looking for faces again
-      const faceJobs = [
-        // names of the faces not approved, matched anew against the approved faces (no search)
-        ...(Account.can('admin') && info.recognition ? [{ icon: 'people', label: t('Neu zuordnen'), run: () => bgJob('/api/faces/rematch', 'Keine Gesichter ohne Bestätigung',
-          '{x} nicht bestätigt: Namen neu zuordnen?', 'Namen werden im Hintergrund neu zugeordnet ({x})', (n) => pl(n, '{n} Gesicht', '{n} Gesichter')) }] : []),
-        // the faces of all photos not approved as a whole are looked for again
-        ...(Account.can('admin') && info.detection ? [{ icon: 'refresh', label: t('Neu suchen'), run: () => bgJob('/api/faces/rethink', 'Alle Fotos sind bestätigt oder warten schon',
-          '{x} nicht bestätigt: Gesichter neu suchen?', '{x} werden im Hintergrund neu durchsucht', (n) => pl(n, '{n} Foto', '{n} Fotos')) }] : []),
-      ];
-      Quick.extra = { view: 'personen', head: t('Gesichter'), entries: faceJobs };
       view.innerHTML = `<div class="head"><div><h1>${t('Personen')}</h1><div class="sub">${t('{a} mit Namen · {b} ohne Namen', { a: pl(named.length, '{n} Person', '{n} Personen'), b: pl(unnamed.length, '{n} Gruppe', '{n} Gruppen') })}</div></div>
         <div class="tools">${Quick.button()}${cardTools('people', [['count', 'Meiste Fotos'], ['name', 'Name']])}<div class="kindset" role="group" aria-label="${t('Anzeigen')}">${kinds.map(([k, l, ic]) =>
           `<button data-pshow="${k}" class="${show.has(k) ? 'on' : ''}" aria-pressed="${show.has(k)}" title="${t('{x} zeigen oder ausblenden', { x: t(l) })}">${icon(ic)}<span>${t(l)}</span></button>`).join('')}</div></div></div>
@@ -3451,24 +3440,6 @@
         bindShowHidden(sec, rerender, true); // the group is back among the others
       };
       bindCardTools($('.head', view), sec, 'people', () => draw());
-      // background jobs over the faces not approved: asked how many first, then started
-      // (complete: also the photos whose faces are all approved one by one, offered as a second button)
-      const bgJob = async (path, none, ask, started, unit) => {
-        const fail = (e) => toast(t('Fehler: {e}', { e: String(e).replace(/^\d{3} /, '') }));
-        const c = await api(path).catch((e) => ({ error: e.message }));
-        if (c.error) { fail(c.error); return; }
-        const more = (c.complete || 0) - c.n;
-        if (!c.n && more <= 0) { toast(t(none)); return; }
-        const start = (complete) => async () => {
-          const res = await post(path, { complete }).catch((e) => ({ error: e.message }));
-          if (res.error) { fail(res.error); return; }
-          toast(t(started, { x: unit(res.n) }));
-          setTimeout(() => { if (route.view === 'personen') VIEWS.personen(view); }, 3000);
-        };
-        const acts = [...(c.n ? [[t('Starten'), start(false)]] : []),
-          ...(more > 0 ? [[t('Auch vollständig bestätigte (+{n})', { n: num(more) }), start(true)]] : [])];
-        toast(t(ask, { x: unit(c.n) }), acts);
-      };
       Quick.bind(view);
       for (const b of $$('[data-pshow]', view)) {
         b.onclick = () => {
@@ -3579,6 +3550,7 @@
       };
       $('#pact', view).onclick = (e) => menu(e.currentTarget, [
         { head: p.name || t('Unbenannt'), sub: pl(all.length, '{n} Foto', '{n} Fotos') },
+        ...(open && p.name && Account.can('user') && faceRec() ? [{ icon: 'check', label: t('Schnell bestätigen ({n})', { n: num(open) }), run: () => Quiz.open('approve', { id, name: p.name }) }] : []),
         ...(open ? [{ icon: 'people', label: t('Offene neu zuordnen ({n})', { n: num(open) }), run: rematch }] : []),
         { icon: 'eye-off', label: t('Ausblenden'), run: hide },
         { icon: 'face-x', label: t('Kein Gesicht'), run: noFace },
@@ -3737,8 +3709,6 @@
     ['ai', 'Beschreibungen'], ['ocr', 'Texterkennung'], ['speech', 'Spracherkennung'], ['metadata', 'Metadaten schreiben'],
     ['dupes', 'Duplikate'], ['backup', 'Sicherung'], ['cache', 'Cache auslagern'], ['import', 'Import']];
   const workLabel = (job) => t(WORK.find(([k]) => k === job)?.[1] || job);
-  // the chip a progress line belongs to, unless its label says it already
-  const workTag = (job, label) => job && !String(label).includes(workLabel(job)) ? `<span class="wk">${esc(workLabel(job))}</span>` : '';
 
   let statusT = 0;
   const stalled = {}; // progress label -> last count and since when
@@ -3792,21 +3762,37 @@
         return t('wartet bis {t}', { t: (when.toDateString() === new Date().toDateString() ? '' : when.toLocaleDateString(loc0, { weekday: 'short' }) + ' ') +
           when.toLocaleTimeString(loc0, { hour: '2-digit', minute: '2-digit' }) });
       };
+      // the bars by the chip of the time windows they belong to: a ring for all of the chip's work and
+      // the chip, its work below with the counts (one line when the chip says what the work is)
+      const groups = new Map();
       const bar = (label, a, b, fail = 0, { steady = false, note = '', job = '' } = {}) => {
         if (!(b > 0)) return;
         if (a + fail >= b) { missing = Math.max(missing, fail); return; }
         const st = stalled[label], now = Date.now();
         const jw = jobWait(job);
-        if (jw) note += `<span>${esc(jw).replace(/ /g, '&nbsp;')}</span>`; // "wartet bis Mo 00:00" in one piece
         if (!st || st.a !== a || st.b !== b || waiting || jw) stalled[label] = { a, b, t: now };
         else if (!steady && !scanning && now - st.t > 90000) { missing = Math.max(missing, b - a); return; }
         if (!jw) busy = true; // a kind of work waiting for its window: nothing to watch closely
         first ??= a / b;
         jobs++;
         fracSum += a / b;
-        rows.push(`<div class="row prog">${ring(a / b)}<span class="lbl">${label}</span><span class="cnt">${num(a)} / ${num(b)}</span></div>`);
-        const tag = workTag(job, label);
-        if (note || tag) rows.push(`<div class="row sub">${tag}${note}</div>`);
+        const key = job || `-${label}`;
+        let g = groups.get(key);
+        if (!g) {
+          g = { chip: job ? workLabel(job) : label, wait: jw, items: [] };
+          groups.set(key, g);
+          rows.push(g); // drawn once all bars are in
+        }
+        g.items.push({ label, a, b, note });
+      };
+      const sub = (html) => html ? `<span class="sub">${html}</span>` : '';
+      const groupRow = (g) => {
+        const frac = g.items.reduce((f, x) => f + x.a / x.b, 0) / g.items.length;
+        const wait = g.wait ? `<span>${esc(g.wait).replace(/ /g, '&nbsp;')}</span>` : ''; // "wartet bis Mo 00:00" in one piece
+        const cnt = (x) => `<span class="cnt">${num(x.a)} / ${num(x.b)}</span>`;
+        const one = g.items.length === 1 && g.items[0].label === g.chip ? g.items[0] : null;
+        return `<div class="row grp">${ring(frac)}<span class="wk">${esc(g.chip)}</span>${one ? cnt(one) + sub(wait + one.note) : sub(wait) +
+          g.items.map((x) => `<span class="lbl">${x.label}</span>${cnt(x)}${sub(x.note)}`).join('')}</div>`;
       };
       if (scanning) {
         busy = true;
@@ -3864,6 +3850,7 @@
         const list = s.unreadable.map((f) => f.name + (f.aside ? '' : ` (${t('wird später noch einmal versucht')})`)).join('\n');
         rows.push(`<div class="row"><span class="bad" title="${esc(t('Das Netzlaufwerk hängt beim Lesen dieser Dateien. Sie werden ausgelassen, bis sie sich ändern.') + '\n\n' + list)}">${t('Nicht lesbar')}: ${pl(s.unreadable.length, '{n} Datei', '{n} Dateien')}</span></div>`);
       }
+      for (let i = 0; i < rows.length; i++) if (typeof rows[i] !== 'string') rows[i] = groupRow(rows[i]);
       // folded while work runs (one line, a bar for all of it); idle, the summary shows as it is
       statusView = { rows, head, frac: jobs ? fracSum / jobs : null, bad: rows.filter((r) => r.includes('class="bad"')).length,
         // the link to the details: failures of any job, a job stopped, files the share hangs on
@@ -4041,17 +4028,19 @@
     queue: Promise.resolve(), // the answers on their way, one after another
     pending: 0, // how many: leaving the page asks first while there are any
 
-    async open(mode) {
+    // person: approving the faces of that person only ({ id, name })
+    async open(mode, person = null) {
       if (!Account.need('user')) return;
       this.close(true);
       this.sid++; // answers still on their way from a round before are dropped
       this.busy = false;
       this.mode = mode;
+      this.person = mode === 'approve' ? person : null;
       this.stats = { named: 0, approved: 0, rejected: 0, skipped: 0 };
       const el = (this.el = document.createElement('div'));
       el.className = 'quiz';
       layer(el, () => this.close());
-      el.innerHTML = `<div class="qz-top"><b>${mode === 'name' ? t('Schnell benennen') : t('Schnell bestätigen')}</b><span class="qz-prog"></span>${Busy.mark()}
+      el.innerHTML = `<div class="qz-top"><b>${mode === 'name' ? t('Schnell benennen') : t('Schnell bestätigen')}${this.person ? `: ${esc(this.person.name)}` : ''}</b><span class="qz-prog"></span>${Busy.mark()}
         <button type="button" class="btn ghost icon qz-x" data-q="close" title="${t('Schließen')} (Esc)">${icon('x')}</button></div>
         <div class="qz-body">${loading()}</div>`;
       document.body.appendChild(el);
@@ -4083,7 +4072,7 @@
       body.innerHTML = loading();
       await this.queue; // the answers given first: their faces are not asked again
       if (!this.el || sid !== this.sid) return;
-      const res = await api(`/api/faces/quiz?mode=${this.mode}&n=12`).catch((e) => ({ error: e.message }));
+      const res = await api(`/api/faces/quiz?mode=${this.mode}&n=12${this.person ? `&person=${encodeURIComponent(this.person.id)}` : ''}`).catch((e) => ({ error: e.message }));
       if (!this.el || sid !== this.sid) return;
       if (res.error) { body.innerHTML = `<div class="empty"><h2>${t('Fehler: {e}', { e: esc(String(res.error).replace(/^\d{3} /, '')) })}</h2></div>`; return; }
       this.list = res.faces || [];
@@ -4596,16 +4585,57 @@
   // button with the same sign on the pages offers them all; the page "Schnellrunden" too.
   // ---------------------------------------------------------------------------
   const faceRec = () => !!(S.peopleInfo?.recognition ?? S.status?.faceRecognition);
+  // what the face rounds have to do, as far as the photos tell: groups without a name (null when
+  // there are none: faces alone without a name may still be asked), photos with a face of a named
+  // person not approved yet
+  const faceTodo = {
+    name: () => S.people.filter((p) => !p.name).length || null,
+    approve: () => S.items.filter((it) => it.k !== 2 && it.po?.some((id) => S.peopleById.get(id)?.name)).length,
+  };
+  const faceDet = () => !!(S.peopleInfo?.detection ?? S.status?.faceDetection);
+  // background jobs over the faces not approved: asked how many first, then started
+  // (complete: also the photos whose faces are all approved one by one, offered as a second button)
+  const bgJob = async (path, none, ask, started, unit) => {
+    const fail = (e) => toast(t('Fehler: {e}', { e: String(e).replace(/^\d{3} /, '') }));
+    const c = await api(path).catch((e) => ({ error: e.message }));
+    if (c.error) { fail(c.error); return; }
+    const more = (c.complete || 0) - c.n;
+    if (!c.n && more <= 0) { toast(t(none)); return; }
+    const start = (complete) => async () => {
+      const res = await post(path, { complete }).catch((e) => ({ error: e.message }));
+      if (res.error) { fail(res.error); return; }
+      toast(t(started, { x: unit(res.n) }));
+      setTimeout(() => { if (route.view === 'personen') rerender(); }, 3000);
+    };
+    const acts = [...(c.n ? [[t('Starten'), start(false)]] : []),
+      ...(more > 0 ? [[t('Auch vollständig bestätigte (+{n})', { n: num(more) }), start(true)]] : [])];
+    toast(t(ask, { x: unit(c.n) }), acts);
+  };
+  // the face jobs (admins): matching names anew and looking for faces again; below the quick
+  // rounds in their menu (photos, people) and on the cleanup page
+  const faceJobs = () => Account.can('admin') ? [
+    // names of the faces not approved, matched anew against the approved faces (no search)
+    ...(faceRec() ? [{ key: 'rematch', icon: 'people', label: t('Neu zuordnen'),
+      run: () => bgJob('/api/faces/rematch', 'Keine Gesichter ohne Bestätigung',
+        '{x} nicht bestätigt: Namen neu zuordnen?', 'Namen werden im Hintergrund neu zugeordnet ({x})', (n) => pl(n, '{n} Gesicht', '{n} Gesichter')) }] : []),
+    // the faces of all photos not approved as a whole are looked for again
+    ...(faceDet() ? [{ key: 'rethink', icon: 'refresh', label: t('Neu suchen'),
+      run: () => bgJob('/api/faces/rethink', 'Alle Fotos sind bestätigt oder warten schon',
+        '{x} nicht bestätigt: Gesichter neu suchen?', '{x} werden im Hintergrund neu durchsucht', (n) => pl(n, '{n} Foto', '{n} Fotos')) }] : []),
+  ] : [];
   const Quick = {
     list: [],
     // q: { key, order, icon, label, hint, can(), run(), count?() -> Promise<number|null> }
     add(q) { this.list = [...this.list.filter((x) => x.key !== q.key), q].sort((a, b) => a.order - b.order); },
     avail() { return this.list.filter((q) => q.can()); },
-    // extra: what a page adds below the rounds ({ view, head, entries }), shown on that page only
-    extra: null,
+    // extra: what comes below the rounds ({ head, entries }): the face jobs on photos and people
+    extra() {
+      const entries = ['fotos', 'personen'].includes(route.view) ? faceJobs() : [];
+      return entries.length ? { head: t('Gesichter'), entries } : null;
+    },
     menu(anchor) {
       const qs = this.avail();
-      const x = this.extra?.view === route.view && this.extra.entries.length ? this.extra : null;
+      const x = this.extra();
       if (!qs.length && !x) { toast(t('Keine Schnellrunden verfügbar')); return; }
       menu(anchor, [{ head: t('Schnellrunden'), sub: t('Eins nach dem anderen, ein Dutzend auf einmal') },
         ...qs.map((q) => ({ icon: q.icon, label: t(q.label), run: q.run })),
@@ -4614,7 +4644,7 @@
     },
     // the button for a page's tools ('' when there is nothing for this account)
     button() {
-      const x = this.extra?.view === route.view && this.extra.entries.length;
+      const x = this.extra();
       return this.avail().length || x ? `<button class="btn sort-btn quick-btn" data-quick aria-haspopup="menu" title="${t('Schnellrunden')}">${icon('bolt')}${icon('down')}</button>` : '';
     },
     bind(root) { $('[data-quick]', root)?.addEventListener('click', (e) => Quick.menu(e.currentTarget)); },
@@ -4633,9 +4663,9 @@
     },
   };
   Quick.add({ key: 'name', order: 10, icon: 'tag', label: 'Schnell benennen', hint: 'Gesichter ohne Namen benennen: wer ist das?',
-    can: () => Account.can('user') && faceRec(), run: () => Quiz.open('name') });
+    can: () => Account.can('user') && faceRec(), run: () => Quiz.open('name'), count: async () => { if (!S.people.length) await loadPeople().catch(() => {}); return faceTodo.name(); } });
   Quick.add({ key: 'approve', order: 20, icon: 'check', label: 'Schnell bestätigen', hint: 'Erkannte Gesichter bestätigen oder richtigstellen',
-    can: () => Account.can('user') && faceRec(), run: () => Quiz.open('approve') });
+    can: () => Account.can('user') && faceRec(), run: () => Quiz.open('approve'), count: async () => { if (!S.people.length) await loadPeople().catch(() => {}); return faceTodo.approve(); } });
 
   VIEWS.schnell = (view) => {
     const qs = Quick.avail();
@@ -4656,7 +4686,7 @@
   window.SK = {
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, tileLayer, galleryView,
-    Quiz, Quick, NAV_PARENT, route: () => route, render, rerender, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
+    Quiz, Quick, faceJobs, faceTodo, NAV_PARENT, route: () => route, render, rerender, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
     fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
   };
 

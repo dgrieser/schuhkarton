@@ -63,17 +63,26 @@ const (
 )
 
 // QuizFaces chooses up to n faces for a quick round: mode "name" or "approve".
-func (l *Library) QuizFaces(mode string, n int) ([]QuizFace, error) {
+// A person (approve only) limits the round to the faces of that person.
+func (l *Library) QuizFaces(mode string, n int, person string) ([]QuizFace, error) {
 	if n <= 0 || n > quizMax {
 		n = 12
 	}
 	if !l.FaceStatus().Recognition && l.people.count() == 0 {
 		return nil, ErrNoRecognition
 	}
-	switch mode {
-	case "name":
+	switch {
+	case person != "" && mode == "approve":
+		p := l.Person(person)
+		if p == nil || p.Name == "" {
+			return nil, errors.New("unknown person")
+		}
+		return l.quizApproveOf(p.Name, n), nil
+	case person != "":
+		return nil, errors.New("a person only for approving")
+	case mode == "name":
 		return l.quizName(n), nil
-	case "approve":
+	case mode == "approve":
 		return l.quizApprove(n), nil
 	}
 	return nil, errors.New("unknown mode")
@@ -253,6 +262,14 @@ func (l *Library) quizApprove(n int) []QuizFace {
 	return out
 }
 
+// quizApproveOf chooses the faces of one person to approve: ranked right
+// away over all of that person's faces (no sample, not kept: the ranking of
+// all people stays as it is).
+func (l *Library) quizApproveOf(name string, n int) []QuizFace {
+	cands, idOf, names := l.quizRankNow(runtime.NumCPU(), name)
+	return l.pickQuiz(&quizRanking{at: time.Now(), cands: cands, idOf: idOf, names: names}, n)
+}
+
 // rankQuizSoon ranks the faces again in the background (one at a time).
 func (l *Library) rankQuizSoon() {
 	if l.quizRanking.Swap(true) {
@@ -269,7 +286,7 @@ func (l *Library) rankQuizSoon() {
 // rankQuiz ranks the faces not approved by how much an answer is worth
 // and keeps the ranking for the next rounds.
 func (l *Library) rankQuiz(workers int) *quizRanking {
-	cands, idOf, names := l.quizRankNow(workers)
+	cands, idOf, names := l.quizRankNow(workers, "")
 	r := &quizRanking{at: time.Now(), cands: cands, idOf: idOf, names: names}
 	l.quizMu.Lock()
 	l.quizRank = r
@@ -277,7 +294,9 @@ func (l *Library) rankQuiz(workers int) *quizRanking {
 	return r
 }
 
-func (l *Library) quizRankNow(workers int) ([]quizCand, map[string]string, int) {
+// quizRankNow ranks the faces not approved; only: those of this name alone
+// (the approved faces of all people still count, for the one most alike).
+func (l *Library) quizRankNow(workers int, only string) ([]quizCand, map[string]string, int) {
 	s := l.people
 	s.mu.RLock()
 	labels := make(map[string]string, len(s.labels))
@@ -307,7 +326,7 @@ func (l *Library) quizRankNow(workers int) ([]quizCand, map[string]string, int) 
 			}
 			if !kept {
 				name := personOf[key]
-				if name == "" || it.FacesOK || it.Kind != Photo || (f.Emb == nil && f.Emb2 == nil) {
+				if name == "" || (only != "" && name != only) || it.FacesOK || it.Kind != Photo || (f.Emb == nil && f.Emb2 == nil) {
 					continue
 				}
 				cands = append(cands, quizCand{it: it, idx: i, name: name, label: label, emb: f.Emb, raw2: f.Emb2, clear: clarity(it, f)})
