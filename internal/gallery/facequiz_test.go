@@ -43,7 +43,7 @@ func TestQuizRounds(t *testing.T) {
 	l.mu.Unlock()
 	l.recluster()
 
-	q, err := l.QuizFaces("name", 5)
+	q, err := l.QuizFaces("name", 5, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,11 +72,11 @@ func TestQuizRounds(t *testing.T) {
 	if named != 4 {
 		t.Errorf("%d faces named Xaver, want 4", named)
 	}
-	if q, _ := l.QuizFaces("name", 5); len(q) != 2 || q[0].Photos != 3 || q[1].Item != lone.ID {
+	if q, _ := l.QuizFaces("name", 5, ""); len(q) != 2 || q[0].Photos != 3 || q[1].Item != lone.ID {
 		t.Errorf("name round after naming: %+v", q)
 	}
 
-	a, err := l.QuizFaces("approve", 10)
+	a, err := l.QuizFaces("approve", 10, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestQuizRounds(t *testing.T) {
 	}
 	// the other group is none of the named: all its faces, not approved, matched to nobody,
 	// and no more asked about in a naming round
-	if q, _ := l.QuizFaces("name", 5); len(q) == 1 {
+	if q, _ := l.QuizFaces("name", 5, ""); len(q) == 1 {
 		y := q[0]
 		prev, err := l.RejectNamed(y.Item, y.Idx, true)
 		if err != nil || len(prev) != 3 {
@@ -135,13 +135,13 @@ func TestQuizRounds(t *testing.T) {
 				t.Errorf("%s approved", k)
 			}
 		}
-		if q, _ := l.QuizFaces("name", 5); len(q) != 0 {
+		if q, _ := l.QuizFaces("name", 5, ""); len(q) != 0 {
 			t.Errorf("asked again: %+v", q)
 		}
 		if err := l.RestoreFaceLabels(prev); err != nil {
 			t.Fatal(err)
 		}
-		if q, _ := l.QuizFaces("name", 5); len(q) != 1 {
+		if q, _ := l.QuizFaces("name", 5, ""); len(q) != 1 {
 			t.Errorf("after undo: %+v", q)
 		}
 	}
@@ -155,7 +155,7 @@ func TestQuizRounds(t *testing.T) {
 			t.Errorf("hint of %s kept: %q", k, h)
 		}
 	}
-	if _, err := l.QuizFaces("other", 3); err == nil {
+	if _, err := l.QuizFaces("other", 3, ""); err == nil {
 		t.Error("unknown mode accepted")
 	}
 }
@@ -188,7 +188,7 @@ func TestQuizApproveAlt(t *testing.T) {
 	}
 	l.mu.Unlock()
 	l.recluster()
-	q, _ := l.QuizFaces("name", 5)
+	q, _ := l.QuizFaces("name", 5, "")
 	if len(q) != 2 {
 		t.Fatalf("name round: %+v", q)
 	}
@@ -201,7 +201,7 @@ func TestQuizApproveAlt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a, err := l.QuizFaces("approve", 10)
+	a, err := l.QuizFaces("approve", 10, "")
 	if err != nil || len(a) == 0 {
 		t.Fatalf("approve round: %v %v", a, err)
 	}
@@ -211,12 +211,33 @@ func TestQuizApproveAlt(t *testing.T) {
 			t.Errorf("%s: alt %q, want %q", f.Name, f.Alt, want)
 		}
 	}
+	// one person's round: only that person's faces
+	for _, who := range []string{a[0].Name, a[len(a)-1].Name} {
+		id := a[0].Person
+		for _, g := range a {
+			if g.Name == who {
+				id = g.Person
+			}
+		}
+		one := must(l.QuizFaces("approve", 10, id))
+		if len(one) == 0 {
+			t.Errorf("%s: empty round", who)
+		}
+		for _, g := range one {
+			if g.Name != who {
+				t.Errorf("%s's round has a face of %s", who, g.Name)
+			}
+		}
+	}
+	if _, err := l.QuizFaces("name", 5, a[0].Person); err == nil {
+		t.Error("a person's naming round: no error")
+	}
 	// said not to be the other one: not offered
 	f := a[0]
 	l.people.mu.Lock()
 	l.people.labels[FaceRef{f.Item, f.Idx}.key()] = "!" + f.Alt
 	l.people.mu.Unlock()
-	for _, g := range must(l.QuizFaces("approve", 10)) {
+	for _, g := range must(l.QuizFaces("approve", 10, "")) {
 		if g.Item == f.Item && g.Alt != "" {
 			t.Errorf("alt %q offered although rejected", g.Alt)
 		}
