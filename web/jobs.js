@@ -31,9 +31,8 @@
   const seen = {}; // job -> its counters when its failures were loaded (an open list: loaded anew when they change)
   // the kind of work in the background windows of a job (status windowWait)
   const WINDOW = { ai: 'ai', ocr: 'ocr', speech: 'speech', check: 'ai', xmp: 'metadata' };
-  // a job waiting for its time window: until when ('' when it may run)
-  const waitOf = (s, p) => {
-    const job = WINDOW[p];
+  // a kind of work waiting for its time window: until when ('' when it may run)
+  const waitOf = (s, job) => {
     if (s.windowWait && job in s.windowWait) {
       const at = s.windowWait[job];
       return at ? t('wartet bis {t}', { t: when(at) }) : t('wartet, kein Zeitfenster dafür');
@@ -41,21 +40,88 @@
     return s.windowNext ? t('wartet bis {t}', { t: when(s.windowNext) }) : '';
   };
 
+  // the chip of the time windows a card belongs to
+  const tag = (job) => `<span class="wk">${esc(SK.workLabel(job))}</span>`;
+  // the state line of a card: done, waiting for its window, or what it does
+  const stateOf = (s, job, done, todo, running) => {
+    if (done >= todo) return `<span class="ok">${icon('check')}<span>${esc(t(todo ? 'Fertig' : 'Nichts zu tun'))}</span></span>`;
+    const w = waitOf(s, job);
+    return w ? `<span class="note"><span>${esc(w)}</span></span>` : `<span class="note">${running || esc(t('Läuft'))}</span>`;
+  };
+  // a card: ring, name, counts; the chip and the state below
+  const card = ({ key = '', label, done, todo, job, state, more = '', wide = false }) => `<section class="bg-job${wide ? ' wide' : ''}"${key ? ` data-job="${key}"` : ''}>
+      <div class="bg-top">${SK.ring(todo ? Math.min(1, done / todo) : 1)}<b>${esc(label)}</b><span class="bg-n">${num(done)} / ${num(todo)}</span></div>
+      <div class="bg-state">${job ? tag(job) : ''}${state}</div>${more}</section>`;
+
+  // the work Schuhkarton does itself: thumbnails, videos, faces, duplicates
+  const mediaCards = (s) => {
+    const lv = S.items.filter((it) => it.lv).length, out = [];
+    const unread = (n) => n ? `<span class="faint">${esc(pl(n, '{n} nicht lesbar', '{n} nicht lesbar'))}</span>` : '';
+    const add = (label, done, todo, fail, job, extra = '') => {
+      const st = stateOf(s, job, done + fail, todo);
+      out.push(card({ label, done, todo, job, state: st + (fail || extra ? `<span class="note">${unread(fail)}${extra}</span>` : '') }));
+    };
+    add(t('Vorschaubilder'), s.thumbs + s.posters, s.photos + s.videos + lv, s.thumbFail || 0, 'thumbs');
+    if (S.config.videoPreviews) add(t('Video-Vorschauen'), s.previews, s.videos + lv, s.previewFail || 0, 'video');
+    if (s.prepareTotal) add(t('H.264-Kopien'), s.preparedVideos || 0, s.prepareTotal, s.prepareFailed || 0, 'video');
+    if (s.faceDetection) add(t('Gesichter'), s.faces, s.faceTodo || s.faces, 0, 'faces');
+    if (s.dupeMode === 'on') add(t('Duplikate prüfen'), s.dupeDone, s.dupeTodo, 0, 'dupes');
+    return out.join('');
+  };
+
   const jobCard = (s, [p, label]) => {
     const done = s[`${p}Done`] || 0, todo = s[`${p}Todo`] || 0, fail = Math.max(s[`${p}Fail`] || 0, fails[p]?.total || 0);
     const err = s[`${p}Error`], paused = s[`${p}PausedUntil`];
     let state;
     if (err && !paused) state = `<span class="bad">${icon('warn')}<span>${esc(t('Angehalten'))}: ${esc(t(err))}</span></span>`;
-    else if (done >= todo) state = `<span class="ok">${icon('check')}<span>${esc(t(todo ? 'Fertig' : 'Nichts zu tun'))}</span></span>`;
-    else if (!paused && waitOf(s, p)) state = `<span class="note"><span>${esc(waitOf(s, p))}</span></span>`;
-    else state = `<span class="note">${SK.jobNote({ ...s, [`${p}Fail`]: 0 }, p) || esc(t('Läuft'))}</span>`; // the failures: below
-    const list = open.has(p) ? failList(p) : '';
-    return `<section class="bg-job" data-job="${p}">
-      <div class="bg-top">${SK.ring(todo ? done / todo : 1)}<b>${esc(t(label))}</b><span class="bg-n">${num(done)} / ${num(todo)}</span></div>
-      <div class="bg-state">${state}</div>
-      ${fail ? `<div class="bg-fail"><button type="button" class="link" data-fold="${p}" aria-expanded="${open.has(p)}">${icon('down', 'chev')}<span>${esc(pl(fail, '{n} fehlgeschlagen', '{n} fehlgeschlagen'))}</span></button>
-        <button type="button" class="btn" data-retry-all="${p}">${icon('refresh')}<span>${esc(t('Alle erneut versuchen'))}</span></button></div>` : ''}
-      ${list}</section>`;
+    else if (paused) state = `<span class="note">${SK.jobNote({ ...s, [`${p}Fail`]: 0 }, p)}</span>`;
+    else state = stateOf(s, WINDOW[p], done, todo, SK.jobNote({ ...s, [`${p}Fail`]: 0 }, p)); // the failures: below
+    const more = fail ? `<div class="bg-fail"><button type="button" class="link" data-fold="${p}" aria-expanded="${open.has(p)}">${icon('down', 'chev')}<span>${esc(pl(fail, '{n} fehlgeschlagen', '{n} fehlgeschlagen'))}</span></button>
+        <button type="button" class="btn sm" data-retry-all="${p}">${icon('refresh')}<span>${esc(t('Alle erneut versuchen'))}</span></button></div>${open.has(p) ? failList(p) : ''}` : '';
+    return card({ key: p, label: t(label), done, todo, job: WINDOW[p], state, more, wide: open.has(p) });
+  };
+
+  // weekdays as ranges: Mo–Fr, Sa, So
+  const SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'], ORDER = [1, 2, 3, 4, 5, 6, 0];
+  const daysText = (m) => {
+    if ((m & 127) === 127) return t('täglich');
+    const out = [];
+    for (let i = 0; i < 7;) {
+      if (!(m & (1 << ORDER[i]))) { i++; continue; }
+      let j = i;
+      while (j + 1 < 7 && m & (1 << ORDER[j + 1])) j++;
+      out.push(j - i >= 2 ? `${t(SHORT[ORDER[i]])}–${t(SHORT[ORDER[j]])}` : ORDER.slice(i, j + 1).map((d) => t(SHORT[d])).join(', '));
+      i = j + 1;
+    }
+    return out.join(', ');
+  };
+  // the time windows with the chips of the work each allows
+  const windowsCard = (s) => {
+    const ws = s.windows || [];
+    const rows = ws.map((w) => {
+      const when = w.once
+        ? `${t('einmalig')} ${new Date(w.start * 1000).toLocaleString(loc(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}–${new Date(w.end * 1000).toLocaleTimeString(loc(), { hour: '2-digit', minute: '2-digit' })}`
+        : `${daysText(w.days || 127)} ${w.from}–${w.to}`;
+      const jobs = w.jobs?.length ? SK.WORK.filter(([k]) => w.jobs.includes(k)) : null;
+      return `<div class="bg-win${w.open ? ' open' : ''}"><div class="bg-when">${w.open ? `<i class="dot" title="${esc(t('Jetzt offen'))}"></i>` : ''}<span>${esc(when)}</span></div>
+        <div class="bg-wk">${jobs ? jobs.map(([k]) => tag(k)).join('') : `<span class="wk all">${esc(t('alle Arbeit'))}</span>`}</div></div>`;
+    }).join('');
+    return `<section class="bg-job wide"><div class="bg-top">${icon('clock')}<b>${esc(t('Zeitfenster'))}</b><a class="link bg-n" href="/setup">${esc(t('Ändern'))}</a></div>
+      ${rows || `<div class="bg-state"><span class="note">${esc(t('Kein Zeitfenster: läuft jederzeit'))}</span></div>`}</section>`;
+  };
+  // what else runs: filing by the rules, changes asked for, import, backup, folders away
+  const otherCard = (s) => {
+    const rows = [];
+    if (s.rulesRunning) rows.push(`${esc(t('Einsortieren'))}: ${num(s.rulesDone)} / ${num(s.rulesTodo)}${s.rulesFail ? ` · <span class="bad">${esc(pl(s.rulesFail, '{n} fehlgeschlagen', '{n} fehlgeschlagen'))}</span>` : ''}`);
+    if (s.ops) rows.push(esc(pl(s.ops, '{n} Änderung wird ausgeführt', '{n} Änderungen werden ausgeführt')));
+    if (s.import?.waiting) rows.push(`${tag('import')}${esc(pl(s.import.waiting, '{n} Datei wird noch geschrieben', '{n} Dateien werden noch geschrieben'))}`);
+    if (s.import?.error) rows.push(`${tag('import')}<span class="bad">${esc(t(s.import.error))}</span>`);
+    const bk = S.backupStatus;
+    if (bk?.running) rows.push(`${tag('backup')}${esc(t(bk.phase || ''))} · ${esc(t('{n} kopiert', { n: num(bk.copied) }))}`);
+    if (s.offline?.length) rows.push(`<span class="bad">${esc(t('Nicht erreichbar'))}: ${esc(s.offline.join(', '))}</span>`);
+    if (!rows.length) return '';
+    return `<section class="bg-job wide"><div class="bg-top">${icon('info')}<b>${esc(t('Außerdem'))}</b></div>
+      <div class="bg-other">${rows.map((r) => `<div>${r}</div>`).join('')}</div></section>`;
   };
   const failList = (p) => {
     const f = fails[p];
@@ -75,13 +141,15 @@
   const unreadCard = (s) => {
     const u = s.unreadable || [];
     if (!u.length) return '';
-    return `<section class="bg-job"><div class="bg-top">${icon('warn')}<b>${esc(t('Nicht lesbar'))}</b><span class="bg-n">${esc(pl(u.length, '{n} Datei', '{n} Dateien'))}</span></div>
+    return `<section class="bg-job wide"><div class="bg-top">${icon('warn', 'bad')}<b>${esc(t('Nicht lesbar'))}</b><span class="bg-n">${esc(pl(u.length, '{n} Datei', '{n} Dateien'))}</span></div>
       <div class="bg-state"><span class="note">${esc(t('Das Netzlaufwerk hängt beim Lesen dieser Dateien. Sie werden ausgelassen, bis sie sich ändern. Jeder Versuch kann das Netzlaufwerk für einige Minuten anhalten.'))}</span></div>
-      <div class="bg-list">${u.map((f) => `<div class="bg-row"><div class="bg-txt"><b>${esc(f.name)}</b><span class="bad">${esc(t(f.err || ''))}</span><small>${esc([f.at && t('zuletzt {t}', { t: when(f.at) }), f.aside ? t('ausgelassen') : t('wird später noch einmal versucht')].filter(Boolean).join(' · '))}</small></div>
-        <button type="button" class="btn icon" data-unread="${esc(f.path || '')}" title="${esc(t('Erneut versuchen'))}">${icon('refresh')}</button></div>`).join('')}</div></section>`;
+      <div class="bg-fail"><button type="button" class="link" data-fold="unread" aria-expanded="${open.has('unread')}">${icon('down', 'chev')}<span>${esc(pl(u.length, '{n} Datei', '{n} Dateien'))}</span></button>
+        <button type="button" class="btn sm" data-unread="" data-all>${icon('refresh')}<span>${esc(t(unreadArmed > Date.now() ? 'Wirklich? Noch einmal klicken' : 'Alle erneut versuchen'))}</span></button></div>
+      ${open.has('unread') ? `<div class="bg-list">${u.map((f) => `<div class="bg-row"><div class="bg-txt"><b>${esc(f.name)}</b><span class="bad">${esc(t(f.err || ''))}</span><small>${esc([f.at && t('zuletzt {t}', { t: when(f.at) }), f.aside ? t('ausgelassen') : t('wird später noch einmal versucht')].filter(Boolean).join(' · '))}</small></div>
+        <button type="button" class="btn icon" data-unread="${esc(f.path || '')}" title="${esc(t('Erneut versuchen'))}">${icon('refresh')}</button></div>`).join('')}</div>` : ''}</section>`;
   };
 
-  let timer = 0, gen = 0;
+  let timer = 0, gen = 0, unreadArmed = 0;
   SK.VIEWS.hintergrund = async (view) => {
     clearTimeout(timer);
     // still this page (the router reuses the view for the next page)
@@ -93,9 +161,10 @@
       const s = S.status;
       if (!s) { view.innerHTML = SK.loading(); return; }
       const jobs = JOBS.filter(([, , on]) => on(s));
-      const win = s.window ? t('Zeitfenster für Hintergrundarbeit: {w}', { w: s.window }) : t('Kein Zeitfenster: läuft jederzeit');
-      view.innerHTML = `<div class="head"><div><h1>${esc(t('Hintergrundarbeit'))}</h1><div class="sub">${esc(win)}${s.windowNext ? ` · ${esc(t('weiter um {t}', { t: when(s.windowNext) }))}` : ''}</div></div></div>
-        <div class="bg-jobs">${jobs.map((j) => jobCard(s, j)).join('') || `<div class="empty"><p>${esc(t('Keine Hintergrundarbeit eingeschaltet'))}</p></div>`}${unreadCard(s)}</div>`;
+      const sub = s.windowNext ? t('Hintergrundarbeit ab {t}', { t: when(s.windowNext) })
+        : s.windows?.length ? t('Im Zeitfenster') : t('Kein Zeitfenster: läuft jederzeit');
+      view.innerHTML = `<div class="head"><div><h1>${esc(t('Hintergrundarbeit'))}</h1><div class="sub">${esc(sub)}</div></div></div>
+        <div class="bg-jobs">${windowsCard(s)}${mediaCards(s)}${jobs.map((j) => jobCard(s, j)).join('')}${otherCard(s)}${unreadCard(s)}</div>`;
     };
     const counters = (p) => { const s = S.status || {}; return `${s[`${p}Fail`]}/${s[`${p}Done`]}/${s[`${p}Todo`]}`; };
     const fetchFails = async (p) => {
@@ -125,7 +194,7 @@
       const job = b.closest('[data-job]')?.dataset.job;
       if (b.dataset.fold) {
         const p = b.dataset.fold;
-        if (open.has(p)) open.delete(p); else { open.add(p); draw(); await fetchFails(p); }
+        if (open.has(p)) open.delete(p); else { open.add(p); draw(); if (p !== 'unread') await fetchFails(p); }
         draw(); // nothing when another page is shown meanwhile
       } else if (b.dataset.retryAll || b.hasAttribute('data-retry')) {
         const p = b.dataset.retryAll || job;
@@ -143,6 +212,13 @@
         const i = list.findIndex((it) => it.id === id);
         if (i >= 0) SK.Viewer.open(list, i);
       } else if (b.dataset.unread !== undefined) {
+        if (b.hasAttribute('data-all') && Date.now() >= unreadArmed) {
+          unreadArmed = Date.now() + 5000;
+          draw();
+          setTimeout(draw, 5100);
+          return;
+        }
+        unreadArmed = 0;
         b.disabled = true;
         try {
           await post('/api/admin/unreadable/retry', { paths: b.dataset.unread ? [b.dataset.unread] : [] });

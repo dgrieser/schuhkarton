@@ -66,7 +66,7 @@ type Options struct {
 	Previews         bool // also pre-generate the large lightbox previews
 	VideoPreviews    bool // animated video previews
 	VideoPreviewSize int  // their short edge
-	PrepareH264      bool // build compatible copies of HEVC videos during the media window
+	PrepareH264      bool // build compatible copies of HEVC videos during the video window
 	Transcode        bool // H.264 for browsers that cannot play the original
 	SlowDecodes      int  // HEIC/AVIF decoded at once where that is slow (see heiftool.go)
 	// MaxCache caps the cache folder in bytes (-1: no cap); above it large
@@ -231,18 +231,21 @@ type Status struct {
 	// WindowWait: the kinds of work (schedule.Job…) whose window is closed
 	// now while others may run, with the unix time it opens (0: no window
 	// ahead allows it)
-	WindowWait     map[string]int64 `json:"windowWait,omitempty"`
-	Ops            int              `json:"ops,omitempty"` // work accounts asked for, not done yet
-	Photos         int              `json:"photos"`
-	Videos         int              `json:"videos"`
-	Meta           int64            `json:"meta"`
-	MetaTodo       int64            `json:"metaTodo"`
-	Thumbs         int64            `json:"thumbs"`
-	Posters        int64            `json:"posters"`
-	Previews       int64            `json:"previews"`
-	PreparedVideos int64            `json:"preparedVideos,omitempty"`
-	PrepareTotal   int64            `json:"prepareTotal,omitempty"`
-	PrepareFailed  int64            `json:"prepareFailed,omitempty"`
+	WindowWait map[string]int64 `json:"windowWait,omitempty"`
+	// Windows: the rules and one-time windows, each with the kinds of work
+	// it allows
+	Windows        []schedule.Part `json:"windows,omitempty"`
+	Ops            int             `json:"ops,omitempty"` // work accounts asked for, not done yet
+	Photos         int             `json:"photos"`
+	Videos         int             `json:"videos"`
+	Meta           int64           `json:"meta"`
+	MetaTodo       int64           `json:"metaTodo"`
+	Thumbs         int64           `json:"thumbs"`
+	Posters        int64           `json:"posters"`
+	Previews       int64           `json:"previews"`
+	PreparedVideos int64           `json:"preparedVideos,omitempty"`
+	PrepareTotal   int64           `json:"prepareTotal,omitempty"`
+	PrepareFailed  int64           `json:"prepareFailed,omitempty"`
 
 	// ThumbFail and PreviewFail count files whose thumbnail or video preview
 	// could not be made (broken files); the UI counts them as done.
@@ -730,6 +733,7 @@ func (l *Library) Status() Status {
 	if w := l.opt.Window; !w.Any() {
 		now := time.Now()
 		s.Window = w.TextAt(now)
+		s.Windows = w.PartsAt(now)
 		if !w.Open(now) {
 			s.WindowNext = w.Next(now).Unix()
 		} else {

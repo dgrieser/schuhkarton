@@ -39,34 +39,15 @@ func (l *Library) Start(ctx context.Context) {
 			}
 		}
 	}()
-	l.bg.Add(1)
-	go func() {
-		background.LowerThread()
-		defer l.bg.Done()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-l.media.wake:
-				if background.Wait(ctx) != nil {
-					return
-				}
-				win := l.window(schedule.JobMedia)
-				if !win.Open(time.Now()) {
-					l.mediaTodo(ctx) // the counts for the UI meanwhile
-				}
-				wctx, cancel, ok := win.Wait(ctx)
-				if !ok {
-					return
-				}
-				l.generate(wctx)
-				if schedule.Closed(ctx, wctx) {
-					l.media.kick() // goes on in the next window
-				}
-				cancel()
-			}
-		}
-	}()
+	// thumbnails, videos and faces: each in its own background window
+	for _, job := range mediaJobs {
+		l.bg.Add(1)
+		go func() {
+			background.LowerThread()
+			defer l.bg.Done()
+			l.mediaLoop(ctx, job)
+		}()
+	}
 	l.media.kick()
 	if l.aiJob.client != nil {
 		start(l.aiLoop)
@@ -130,19 +111,75 @@ func (l *Library) waitFirstScan(ctx context.Context) bool {
 	}
 }
 
+// kick wakes the media work of every kind.
 func (m *mediaGen) kick() {
+	for _, job := range mediaJobs {
+		m.kickJob(job)
+	}
+}
+
+// kickJob wakes the media work of one kind.
+func (m *mediaGen) kickJob(job string) {
 	select {
-	case m.wake <- struct{}{}:
+	case m.wakeOf(job) <- struct{}{}:
 	default:
 	}
 }
 
-// generate creates whatever is missing, newest items first.
-func (l *Library) generate(ctx context.Context) {
+// wakeOf is the wake channel of one kind of media work.
+func (m *mediaGen) wakeOf(job string) chan struct{} { return m.wake[job] }
+
+// mediaJobs are the kinds of media work, each with a background window of
+// its own (thumbnails, videos, faces).
+var mediaJobs = []string{schedule.JobThumbs, schedule.JobVideo, schedule.JobFaces}
+
+// mediaLoop makes the media of one kind (schedule.JobThumbs …) whenever it
+// is kicked, inside its background window. A pass the window cut short goes
+// on in the next one.
+func (l *Library) mediaLoop(ctx context.Context, job string) {
+	wake := l.media.wakeOf(job)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		}
+		if background.Wait(ctx) != nil {
+			return
+		}
+		win := l.window(job)
+		if !win.Open(time.Now()) {
+			l.mediaTodo(ctx, job) // the counts for the UI meanwhile
+		}
+		wctx, cancel, ok := win.Wait(ctx) // polls the wall clock: also after a suspend
+		if !ok {
+			return
+		}
+		l.generate(wctx, job)
+		if schedule.Closed(ctx, wctx) {
+			l.media.kickJob(job) // goes on in the next window
+		}
+		cancel()
+	}
+}
+
+// generate creates whatever is missing of the given kinds of media work
+// (none: all of them), newest items first.
+func (l *Library) generate(ctx context.Context, jobs ...string) {
 	if background.Wait(ctx) != nil {
 		return
 	}
-	thumbs, previews, faces, compatible := l.mediaTodo(ctx)
+	want := func(job string) bool { return len(jobs) == 0 || slices.Contains(jobs, job) }
+	thumbs, previews, faces, compatible := l.mediaTodo(ctx, jobs...)
+	if !want(schedule.JobThumbs) {
+		thumbs = nil
+	}
+	if !want(schedule.JobVideo) {
+		previews, compatible = nil, nil
+	}
+	if !want(schedule.JobFaces) {
+		faces = nil
+	}
 	if len(thumbs)+len(previews)+len(faces)+len(compatible) == 0 {
 		l.kickDupes()
 		l.kickCheck()
@@ -274,7 +311,9 @@ func (l *Library) generate(ctx context.Context) {
 }
 
 // mediaTodo returns what is missing and stores the counts for the UI.
-func (l *Library) mediaTodo(ctx context.Context) (thumbs, previews, faces, compatible []*Item) {
+// It stores the counts of the given kinds of media work only (none: all of
+// them): each kind's loop counts its own progress meanwhile.
+func (l *Library) mediaTodo(ctx context.Context, jobs ...string) (thumbs, previews, faces, compatible []*Item) {
 	items := l.Items()
 	var nThumb, nPoster, nPrev, nFace, nThumbFail, nPrevFail int64
 	var prepared, prepareFailed int64
@@ -318,8 +357,10 @@ func (l *Library) mediaTodo(ctx context.Context) (thumbs, previews, faces, compa
 			}
 		}
 		if faceOK && (it.Kind == Photo || (it.Kind == Video && it.LivePhoto == "" && l.media.ffmpeg != "")) {
+			l.mu.RLock() // the face loop writes these meanwhile
 			want := faceGenWant(fs, it)
 			done := it.FacesDone && !it.FaceRedo && (!recog || !needsEmbedding(it.Faces)) && it.FaceGen&want == want
+			l.mu.RUnlock()
 			if done || off {
 				nFace++
 			} else {
@@ -327,16 +368,23 @@ func (l *Library) mediaTodo(ctx context.Context) (thumbs, previews, faces, compa
 			}
 		}
 	}
-	l.cnt.thumbs.Store(nThumb)
-	l.cnt.thumbFail.Store(nThumbFail)
-	l.cnt.previewFail.Store(nPrevFail)
-	l.cnt.posters.Store(nPoster)
-	l.cnt.previews.Store(nPrev)
-	l.cnt.preparedVideos.Store(prepared)
-	l.cnt.prepareFailed.Store(prepareFailed)
-	l.cnt.prepareTotal.Store(prepared + prepareFailed + int64(len(compatible)))
-	l.cnt.faces.Store(nFace)
-	l.cnt.faceTodo.Store(nFace + int64(len(faces))) // total, shown as faces/faceTodo
+	want := func(job string) bool { return len(jobs) == 0 || slices.Contains(jobs, job) }
+	if want(schedule.JobThumbs) {
+		l.cnt.thumbs.Store(nThumb)
+		l.cnt.thumbFail.Store(nThumbFail)
+		l.cnt.posters.Store(nPoster)
+	}
+	if want(schedule.JobVideo) {
+		l.cnt.previewFail.Store(nPrevFail)
+		l.cnt.previews.Store(nPrev)
+		l.cnt.preparedVideos.Store(prepared)
+		l.cnt.prepareFailed.Store(prepareFailed)
+		l.cnt.prepareTotal.Store(prepared + prepareFailed + int64(len(compatible)))
+	}
+	if want(schedule.JobFaces) {
+		l.cnt.faces.Store(nFace)
+		l.cnt.faceTodo.Store(nFace + int64(len(faces))) // total, shown as faces/faceTodo
+	}
 	return thumbs, previews, faces, compatible
 }
 

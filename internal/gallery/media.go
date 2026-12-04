@@ -50,7 +50,7 @@ type mediaGen struct {
 	l          *Library
 	flight     sync.Map // key -> *call
 	encodes    liveEncodes
-	wake       chan struct{}
+	wake       map[string]chan struct{} // per kind of media work (mediaJobs)
 	bulkFFmpeg chan struct{}
 	ffmpeg     string
 }
@@ -61,7 +61,11 @@ type call struct {
 }
 
 func newMediaGen(l *Library) *mediaGen {
-	return &mediaGen{l: l, bulkFFmpeg: make(chan struct{}, min(4, max(1, runtime.GOMAXPROCS(0)/4))), wake: make(chan struct{}, 1), ffmpeg: FindFFmpeg(l.opt.FFmpeg)}
+	wake := map[string]chan struct{}{}
+	for _, job := range mediaJobs {
+		wake[job] = make(chan struct{}, 1)
+	}
+	return &mediaGen{l: l, bulkFFmpeg: make(chan struct{}, min(4, max(1, runtime.GOMAXPROCS(0)/4))), wake: wake, ffmpeg: FindFFmpeg(l.opt.FFmpeg)}
 }
 
 // FindFFmpeg returns a usable ffmpeg or "".
