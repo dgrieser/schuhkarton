@@ -31,6 +31,7 @@ type ConvertRequest struct {
 	ExifTool string          `json:"exiftool,omitempty"` // RAW: the embedded JPEG through exiftool
 	Raw      bool            `json:"raw,omitempty"`
 	Orient   int             `json:"orient,omitempty"`   // EXIF orientation applied to the outputs
+	Crop     *Crop           `json:"crop,omitempty"`     // the part shown, relative to the oriented photo
 	Slow     bool            `json:"slow,omitempty"`     // the slow HEIC/AVIF path is allowed
 	HEIFTool string          `json:"heifTool,omitempty"` // the heif tool (the parent unpacks the bundled one)
 	Nice     int             `json:"nice,omitempty"`     // lower CPU priority (background work)
@@ -53,7 +54,7 @@ type ConvertOutput struct {
 	FromPrev bool   `json:"fromPrev,omitempty"`
 }
 
-// ConvertResult is the size of the decoded photo (before turning).
+// ConvertResult is the size of the decoded photo (cropped, before turning).
 type ConvertResult struct {
 	W        int    `json:"w"`
 	H        int    `json:"h"`
@@ -93,6 +94,10 @@ func convertNow(req ConvertRequest) ConvertResult {
 	}
 	if err != nil {
 		return ConvertResult{Err: err.Error()}
+	}
+	if req.Crop != nil && req.Crop.On() {
+		// cut out before scaling, in the stored pixels: the outputs get their full size
+		img = cropImage(img, cropOf(storedBox(req.Crop.box(), req.Orient)))
 	}
 	b := img.Bounds()
 	res := ConvertResult{W: b.Dx(), H: b.Dy()}
@@ -236,6 +241,11 @@ func (l *Library) originalJPEG(ctx context.Context, it *Item, n, quality int, ba
 // originalJPEGWith is originalJPEG; without slow it returns errNeedSlow for
 // a photo only the slow path reads.
 func (l *Library) originalJPEGWith(ctx context.Context, it *Item, n, quality int, background, slow bool) ([]byte, error) {
+	return l.convertJPEG(ctx, it, n, quality, background, slow, cropFor(it))
+}
+
+// convertJPEG is originalJPEGWith with the given crop (nil: all of it).
+func (l *Library) convertJPEG(ctx context.Context, it *Item, n, quality int, background, slow bool, crop *Crop) ([]byte, error) {
 	if err := l.unreadable(it); err != nil { // the share hangs on it
 		return nil, err
 	}
@@ -246,7 +256,7 @@ func (l *Library) originalJPEGWith(ctx context.Context, it *Item, n, quality int
 	tmp.Close()
 	defer os.Remove(tmp.Name())
 	out := ConvertOutput{Path: tmp.Name(), Long: n, Quality: quality}
-	req := ConvertRequest{Src: l.Path(it), Raw: rawExt[it.Ext()], Orient: l.displayOrient(it), Outputs: []ConvertOutput{out}, NoSlow: !slow}
+	req := ConvertRequest{Src: l.Path(it), Raw: rawExt[it.Ext()], Orient: l.displayOrient(it), Crop: crop, Outputs: []ConvertOutput{out}, NoSlow: !slow}
 	_, err = l.convert(ctx, req, background)
 	if err != nil {
 		return nil, err

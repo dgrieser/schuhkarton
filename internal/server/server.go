@@ -89,6 +89,7 @@ func New(ctx context.Context, o Options) http.Handler {
 	mux.HandleFunc("POST /api/people/{id}/rematch", s.requireUser(s.rematchPerson))
 	mux.HandleFunc("POST /api/face/{id}/suggest", s.requireUser(s.suggestForBox))
 	mux.HandleFunc("GET /api/face/{id}/{idx}/suggest", s.requireUser(s.suggestForFace))
+	mux.HandleFunc("POST /api/face/{id}/{idx}/rotate", s.requireAdmin(s.rotateFace))
 	mux.HandleFunc("POST /api/fav", s.requireUser(s.fav))
 	mux.HandleFunc("POST /api/rescan", s.requireAdmin(s.rescan))
 	mux.HandleFunc("POST /api/zip", s.zip)
@@ -288,7 +289,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		if it.Kind == gallery.Video {
 			c.HEVC = it.HEVC()
 		}
-		if it.LiveVideo != "" {
+		if it.LiveVideo != "" && !it.Crop.On() { // cropped: a still (the video would show all of it)
 			if lv := s.lib.Get(it.LiveVideo); lv != nil {
 				c.Lv, c.Lk, c.HEVC = lv.ID, lv.Key()[:8], lv.HEVC()
 			}
@@ -337,8 +338,8 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 	approved, itemOK := s.lib.FaceApproval(it)
 	whole, redo := s.lib.FaceFlags(it)
 	for i, f := range s.lib.ItemFaces(it) {
-		if s.lib.IsNoFace(it.ID, i) {
-			continue // marked as no face
+		if s.lib.IsNoFace(it.ID, i) || f.Cut() {
+			continue // marked as no face, or cut away by a crop
 		}
 		fc := face{X: f.X, Y: f.Y, W: f.W, H: f.H, Idx: i, Manual: f.Manual, T: f.T, Mine: f.OK}
 		fc.OK = i < len(approved) && approved[i]
@@ -370,6 +371,9 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 	}
 	if ed := s.lib.EditedFields(it); len(ed) > 0 {
 		res["edited"] = ed
+	}
+	if it.Crop.On() {
+		res["crop"] = it.Crop
 	}
 	res["notes"] = notesOut(s.lib.NotesOf(it))
 	if a := s.lib.AIOf(it); a != nil {
@@ -762,6 +766,33 @@ func (s *Server) suggestForFace(w http.ResponseWriter, r *http.Request) {
 	}
 	sg, err := s.lib.SuggestForFace(r.PathValue("id"), idx)
 	writeSuggestions(w, r, sg, err)
+}
+
+// rotateFace turns the photo of a face (a quick round) and looks for its
+// faces again: the face as it is now, or found false.
+func (s *Server) rotateFace(w http.ResponseWriter, r *http.Request) {
+	idx, err := strconv.Atoi(r.PathValue("idx"))
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	var req struct {
+		Deg int `json:"deg"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	f, found, err := s.lib.RotateFace(r.Context(), r.PathValue("id"), idx, req.Deg, userName(r))
+	if err != nil {
+		writeJSON(w, r, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	out := map[string]any{"ok": true, "found": found, "version": s.lib.Version()}
+	if found {
+		out["face"] = f
+	}
+	writeJSON(w, r, out)
 }
 
 func writeSuggestions(w http.ResponseWriter, r *http.Request, sg []gallery.Suggestion, err error) {

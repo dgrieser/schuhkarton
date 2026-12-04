@@ -1684,6 +1684,9 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 .qz-more button span { overflow: hidden; text-overflow: ellipsis; }
 .qz-more .qz-back { flex: 0 0 48px; padding: 0; }
 .qz-more .qz-back:disabled { opacity: .35; cursor: default; }
+.qz-more .qz-rot { flex: 0 0 48px; padding: 0; }
+.qz-crop.turning::after { content: ""; position: absolute; inset: 0; background: rgba(0, 0, 0, .45) center / 40px no-repeat; animation: qz-pulse 1s ease-in-out infinite alternate; }
+@keyframes qz-pulse { from { opacity: .4; } to { opacity: 1; } }
 .qz-more .i, .qz-endacts .i { width: 16px; height: 16px; flex: none; }
 .qz-end { margin: auto; display: grid; justify-items: center; gap: 12px; text-align: center; width: min(100%, 400px); }
 .qz-end p { text-wrap: balance; }
@@ -1695,6 +1698,9 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 .qz-end > .i { width: 44px; height: 44px; color: var(--accent); }
 .qz-end h2 { margin: 0; }
 .qz-end p { margin: 0; color: rgba(255, 255, 255, .75); }
+/* approving with the turn button (admins): six buttons, "no face" and "unknown" as symbols */
+.qz-more:has(.qz-no):has(.qz-rot) :is([data-q="noface"], [data-q="nonenamed"]) { flex: 0 0 48px; padding: 0; }
+.qz-more:has(.qz-no):has(.qz-rot) :is([data-q="noface"], [data-q="nonenamed"]) span { display: none; }
 /* a phone: "no face" and "hide" as symbols, skipping takes the room */
 @media (max-width: 480px) {
   .qz-more :is([data-q="noface"], [data-q="hide"], [data-q="nonenamed"]) { flex: 0 0 52px; padding: 0; }
@@ -1703,6 +1709,9 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
   .qz-more:has(.qz-no):has(.qz-back) { gap: 6px; }
   .qz-more:has(.qz-no):has(.qz-back) :is(.qz-back, [data-q="noface"], [data-q="nonenamed"], [data-q="skip"]) { flex: 0 0 44px; padding: 0; }
   .qz-more:has(.qz-no):has(.qz-back) [data-q="skip"] span { display: none; }
+  /* with the turn button (admins): every symbol a little narrower */
+  .qz-more:has(.qz-rot) { gap: 6px; }
+  .qz-more:has(.qz-rot) :is(.qz-back, .qz-rot, [data-q="noface"], [data-q="hide"], [data-q="nonenamed"]) { flex: 0 0 44px; padding: 0; }
 }
 
 /* quick rounds: the page with all of them */
@@ -1822,3 +1831,35 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 @media (max-width: 720px) {
   .bg-state, .bg-fail, .bg-list { padding-left: 0; }
 }
+
+/* crop editor (admin.js cropDialog): the whole photo, the part shown in a frame */
+.crop-ov { position: fixed; inset: 0; z-index: 150; background: #0b0b0d; color: #fff; display: flex; flex-direction: column; animation: adm-fade .15s ease;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.crop-bar, .crop-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 14px; flex-wrap: wrap; }
+.crop-bar { justify-content: center; }
+.crop-foot { flex-wrap: nowrap; }
+.crop-foot .grow { flex: 1; }
+@media (max-width: 480px) { .crop-foot { gap: 6px; padding: 10px; } .crop-foot .btn { padding: 0 11px; } }
+.crop-ratios { flex-wrap: wrap; }
+.crop-stage { flex: 1 1 auto; min-height: 0; display: grid; place-items: center; padding: 18px; position: relative; overflow: hidden; }
+.crop-pic { position: relative; display: none; touch-action: none; user-select: none; -webkit-user-select: none; line-height: 0; }
+.crop-ov.ready .crop-pic { display: block; }
+.crop-ov.ready .crop-wait { display: none; }
+.crop-wait { color: rgba(255, 255, 255, .7); }
+.crop-pic img { display: block; max-width: calc(100vw - 36px); max-height: calc(100dvh - 160px); pointer-events: none; }
+.crop-box { position: absolute; box-sizing: border-box; border: 2px solid #fff; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .55); cursor: move; outline: 0;
+  background-image: linear-gradient(rgba(255, 255, 255, .35), rgba(255, 255, 255, .35)), linear-gradient(rgba(255, 255, 255, .35), rgba(255, 255, 255, .35)),
+    linear-gradient(90deg, rgba(255, 255, 255, .35), rgba(255, 255, 255, .35)), linear-gradient(90deg, rgba(255, 255, 255, .35), rgba(255, 255, 255, .35));
+  background-size: 100% 1px, 100% 1px, 1px 100%, 1px 100%; background-position: 0 33.33%, 0 66.67%, 33.33% 0, 66.67% 0; background-repeat: no-repeat; }
+.crop-box:focus-visible { border-color: var(--accent); }
+.crop-box i { position: absolute; width: 22px; height: 22px; margin: -11px; }
+.crop-box i::after { content: ""; position: absolute; inset: 6px; background: #fff; border-radius: 3px; box-shadow: 0 0 3px rgba(0, 0, 0, .6); }
+.crop-box i[data-h=nw] { left: 0; top: 0; cursor: nwse-resize; }
+.crop-box i[data-h=n] { left: 50%; top: 0; cursor: ns-resize; }
+.crop-box i[data-h=ne] { left: 100%; top: 0; cursor: nesw-resize; }
+.crop-box i[data-h=e] { left: 100%; top: 50%; cursor: ew-resize; }
+.crop-box i[data-h=se] { left: 100%; top: 100%; cursor: nwse-resize; }
+.crop-box i[data-h=s] { left: 50%; top: 100%; cursor: ns-resize; }
+.crop-box i[data-h=sw] { left: 0; top: 100%; cursor: nesw-resize; }
+.crop-box i[data-h=w] { left: 0; top: 50%; cursor: ew-resize; }
+@media (pointer: coarse) { .crop-box i { width: 34px; height: 34px; margin: -17px; } .crop-box i::after { inset: 11px; } }

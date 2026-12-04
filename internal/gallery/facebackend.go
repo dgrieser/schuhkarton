@@ -58,7 +58,28 @@ func (f *localFaces) probe() FaceInfo {
 }
 
 func (f *localFaces) detect(ctx context.Context, l *Library, it *Item, prefix string, extra bool) ([]Face, error) {
-	hf, err := f.pool.FacesWith(l.Path(it), prefix, helper.FaceOpts{Extra: extra})
+	src := l.Path(it)
+	if it.Kind == Photo && (it.Rot != 0 || it.Crop.On()) {
+		// the helper knows the file's orientation only: the photo as shown
+		b, _, err := l.faceImage(ctx, it)
+		if err != nil {
+			return nil, err
+		}
+		tmp, err := os.CreateTemp(l.opt.CacheDir, "face-*.jpg")
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(tmp.Name())
+		_, werr := tmp.Write(b)
+		if cerr := tmp.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			return nil, werr
+		}
+		src = tmp.Name()
+	}
+	hf, err := f.pool.FacesWith(src, prefix, helper.FaceOpts{Extra: extra})
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +336,7 @@ func (l *Library) faceUpload(ctx context.Context, it *Item) ([]byte, string, err
 			}
 		}
 	}
-	if it.Kind == Photo && it.Rot == 0 && uploadAsIs[it.Ext()] && it.Size > 0 && it.Size <= maxUpload {
+	if it.Kind == Photo && it.Rot == 0 && !it.Crop.On() && uploadAsIs[it.Ext()] && it.Size > 0 && it.Size <= maxUpload {
 		if err := l.unreadable(it); err != nil {
 			return nil, "", err
 		}

@@ -116,6 +116,7 @@ func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (E
 				written = true
 				res.Written++
 				st, serr := os.Stat(l.Path(it))
+				l.turnCropEdit(it, deg) // the crop turns along
 				l.mu.Lock()
 				it.Orient = no
 				if serr == nil {
@@ -127,6 +128,7 @@ func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (E
 						it.Aspect = 1 / it.Aspect
 					}
 				}
+				it.Crop = it.Crop.turned(deg)
 				l.mu.Unlock()
 			}
 		}
@@ -139,10 +141,14 @@ func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (E
 				l.edits[key] = o
 			}
 			o.Rot = (o.Rot + deg) % 360
+			if o.Crop != nil {
+				c := o.Crop.turned(deg)
+				o.Crop = &c
+			}
 			o.At, o.By = nowUnix(), by
 			l.editMu.Unlock()
 			l.mu.Lock()
-			l.applyOverride(it) // sets Rot, swaps W/H
+			l.applyOverride(it) // sets Rot, swaps W/H, turns the crop
 			l.mu.Unlock()
 		}
 		l.mu.Lock()
@@ -191,6 +197,17 @@ func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (E
 }
 
 func nowUnix() int64 { return time.Now().Unix() }
+
+// turnCropEdit turns the crop kept for an item by deg clockwise (its
+// rotation went into the file).
+func (l *Library) turnCropEdit(it *Item, deg int) {
+	l.editMu.Lock()
+	defer l.editMu.Unlock()
+	if o := l.edits[l.favKey(it)]; o != nil && o.Crop != nil {
+		c := o.Crop.turned(deg)
+		o.Crop = &c
+	}
+}
 
 // rotateVideo turns a video by deg clockwise through the rotation of its
 // QuickTime track header, which browsers and ffmpeg honour. Thumbnails,

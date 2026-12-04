@@ -83,7 +83,7 @@ func (l *Library) aiFacts(it *Item) aiFacts {
 	var f aiFacts
 	seen := map[string]bool{}
 	for i, fc := range it.Faces {
-		if fc.Missing || fc.Twin {
+		if fc.Missing || fc.Twin || (it.Kind == Photo && fc.Cut()) { // cut away by a crop: not in the picture
 			continue
 		}
 		_, name := l.FacePerson(it.ID, i)

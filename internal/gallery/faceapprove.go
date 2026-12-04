@@ -63,12 +63,16 @@ func (l *Library) FaceFlags(it *Item) (whole, redo bool) {
 // approval is FaceApproval; the caller holds l.mu.
 func approval(it *Item, labeled map[int]bool) (faces []bool, item bool) {
 	faces = make([]bool, len(it.Faces))
-	all := len(it.Faces) > 0
+	all, shown := true, 0
 	for i, f := range it.Faces {
 		faces[i] = faceKept(f, labeled[i])
+		if it.Kind == Photo && f.Cut() {
+			continue // a crop cut it away: the photo is approved without it
+		}
+		shown++
 		all = all && faces[i]
 	}
-	return faces, it.FacesOK || all
+	return faces, it.FacesOK || (shown > 0 && all)
 }
 
 // Approval is what of an item is approved by hand: the item as a whole

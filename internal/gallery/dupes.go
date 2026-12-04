@@ -1371,7 +1371,11 @@ func (l *Library) dims(it *Item) (int, int) {
 			}
 			if err == nil && cfg.Width > 0 {
 				w, h := cfg.Width, cfg.Height
-				if it.Aspect > 0 && (it.Aspect < 1) != (w < h) {
+				a := it.Aspect
+				if it.Crop.On() && it.H > 0 { // the aspect is the part's
+					a = float64(it.W) / float64(it.H)
+				}
+				if a > 0 && (a < 1) != (w < h) {
 					w, h = h, w // shown turned (EXIF orientation)
 				}
 				l.dupe.dims.Store(it.key, [2]int{w, h})

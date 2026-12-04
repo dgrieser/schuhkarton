@@ -15,6 +15,7 @@
   document.querySelector('body > svg')?.insertAdjacentHTML('beforeend', `
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
     <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v5h-5"/></symbol>
+    <symbol id="i-crop" viewBox="0 0 24 24"><path d="M7 3v14h14"/><path d="M3 7h14v14"/></symbol>
     <symbol id="i-rotl" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v5h5"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/></symbol>
     <symbol id="i-move" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><path d="M9.5 13.5h6M13 11l2.5 2.5L13 16"/></symbol>
@@ -346,6 +347,152 @@
     showSpin(); // others still turning
   }
 
+  // crop: only a part of a photo is shown (thumbnails, viewer, faces, AI); the file stays whole,
+  // the download is the original. The part is chosen on the whole photo, turned as shown.
+  const CROP_RATIOS = [[0, 'Frei'], [-1, 'Original'], [1, '1:1'], [4 / 3, '4:3'], [3 / 2, '3:2'], [16 / 9, '16:9']];
+  const CROP_MIN = 0.04;
+  async function cropDialog(id) {
+    if (!admin() || !id) return;
+    const d = await api(`/api/item/${encodeURIComponent(id)}`).catch(() => null);
+    if (!d || d.kind !== 1) { toast(t('Element nicht gefunden')); return; }
+    const el = document.createElement('div');
+    el.className = 'crop-ov';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    el.setAttribute('aria-label', t('Zuschneiden'));
+    el.innerHTML = `<div class="crop-bar">
+        <div class="seg crop-ratios" role="group" aria-label="${esc(t('Seitenverhältnis'))}">${CROP_RATIOS.map(([, l], i) =>
+          `<button type="button" data-r="${i}"${i ? '' : ' class="on"'}>${esc(t(l))}</button>`).join('')}</div>
+        <button type="button" class="btn ghost icon" data-flip hidden title="${esc(t('Hoch- oder Querformat'))}">${icon('rotate')}</button>
+      </div>
+      <div class="crop-stage"><div class="crop-pic"><img alt="" draggable="false"><div class="crop-box" tabindex="0" aria-label="${esc(t('Ausschnitt'))}">
+        ${['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => `<i data-h="${h}"></i>`).join('')}</div></div>
+        <div class="crop-wait">${esc(t('Lädt …'))}</div></div>
+      <div class="crop-foot"><button type="button" class="btn" data-all>${esc(t('Ganzes Foto'))}</button><span class="grow"></span>
+        <button type="button" class="btn" data-x>${esc(t('Abbrechen'))}</button>
+        <button type="button" class="btn primary" data-ok disabled>${esc(t('Übernehmen'))}</button></div>`;
+    document.body.appendChild(el);
+    const prev = document.activeElement;
+    const close = () => { el.remove(); prev?.focus?.(); };
+    SK.layer(el, close);
+    const pic = $('.crop-pic', el), img = $('img', el), box = $('.crop-box', el), ok = $('[data-ok]', el), flipB = $('[data-flip]', el);
+    // c: the part, relative to the whole photo; k: width/height of the part in these relative units (0: free)
+    let c = d.crop ? { ...d.crop } : { x: 0, y: 0, w: 1, h: 1 };
+    let ratio = 0, flip = false, k = 0;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const draw = () => {
+      box.style.left = `${c.x * 100}%`; box.style.top = `${c.y * 100}%`;
+      box.style.width = `${c.w * 100}%`; box.style.height = `${c.h * 100}%`;
+    };
+    // the photo's ratio as shown, for the ratios in pixels
+    const imgRatio = () => (img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : d.aspect || 1);
+    const setRatio = (i) => {
+      ratio = CROP_RATIOS[i][0];
+      for (const b of $$('[data-r]', el)) b.classList.toggle('on', +b.dataset.r === i);
+      flipB.hidden = ratio === 0 || ratio === 1;
+      if (!ratio) { k = 0; return; }
+      const px = ratio < 0 ? imgRatio() : ratio;
+      k = (flip ? 1 / px : px) / imgRatio();
+      // the biggest part of that ratio around the middle of the current one
+      let w = 1, h = 1 / k;
+      if (h > 1) { h = 1; w = k; }
+      const cx = c.x + c.w / 2, cy = c.y + c.h / 2;
+      c = { x: clamp(cx - w / 2, 0, 1 - w), y: clamp(cy - h / 2, 0, 1 - h), w, h };
+      draw();
+    };
+    // resizing at handle hd from the edges n (l, t, r, b) keeping the ratio
+    const fit = (n, hd) => {
+      let w = n.r - n.l, h = n.b - n.t;
+      const hor = /[ew]/.test(hd), ver = /[ns]/.test(hd);
+      if (k) {
+        if (hor && !ver) h = w / k;
+        else if (ver && !hor) w = h * k;
+        else if (w / h > k) h = w / k; else w = h * k;
+      }
+      // anchored at the side not moved (the middle for the other axis)
+      const ax = hd.includes('w') ? 'r' : hd.includes('e') ? 'l' : 'c';
+      const ay = hd.includes('n') ? 'b' : hd.includes('s') ? 't' : 'c';
+      const cx = (n.l + n.r) / 2, cy = (n.t + n.b) / 2;
+      const room = (a, lo, hi, mid) => (a === 'r' || a === 'b' ? hi : a === 'l' || a === 't' ? 1 - lo : 2 * Math.min(mid, 1 - mid));
+      const f = Math.min(1, room(ax, n.l, n.r, cx) / w, room(ay, n.t, n.b, cy) / h);
+      w *= f; h *= f;
+      const x = ax === 'r' ? n.r - w : ax === 'l' ? n.l : cx - w / 2;
+      const y = ay === 'b' ? n.b - h : ay === 't' ? n.t : cy - h / 2;
+      return { x: clamp(x, 0, 1 - w), y: clamp(y, 0, 1 - h), w, h };
+    };
+    let drag = null;
+    box.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
+      e.preventDefault();
+      box.setPointerCapture(e.pointerId);
+      drag = { hd: e.target.dataset.h || '', sx: e.clientX, sy: e.clientY, s: { ...c }, r: pic.getBoundingClientRect() };
+      box.classList.add('dragging');
+    });
+    box.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = (e.clientX - drag.sx) / drag.r.width, dy = (e.clientY - drag.sy) / drag.r.height;
+      const s = drag.s, hd = drag.hd;
+      if (!hd) { c = { ...s, x: clamp(s.x + dx, 0, 1 - s.w), y: clamp(s.y + dy, 0, 1 - s.h) }; draw(); return; }
+      const n = { l: s.x, t: s.y, r: s.x + s.w, b: s.y + s.h };
+      const mw = CROP_MIN, mh = CROP_MIN;
+      if (hd.includes('w')) n.l = clamp(s.x + dx, 0, n.r - mw);
+      if (hd.includes('e')) n.r = clamp(n.r + dx, n.l + mw, 1);
+      if (hd.includes('n')) n.t = clamp(s.y + dy, 0, n.b - mh);
+      if (hd.includes('s')) n.b = clamp(n.b + dy, n.t + mh, 1);
+      const r = fit(n, hd);
+      if (r.w >= CROP_MIN / 2 && r.h >= CROP_MIN / 2) { c = r; draw(); }
+    });
+    const end = () => { drag = null; box.classList.remove('dragging'); };
+    box.addEventListener('pointerup', end);
+    box.addEventListener('pointercancel', end);
+    const apply = async () => {
+      if (ok.disabled) return;
+      ok.disabled = true;
+      const all = c.x < 0.002 && c.y < 0.002 && c.w > 0.996 && c.h > 0.996;
+      const r = await call('/api/admin/crop', { id, crop: all ? null : c });
+      if (!r) { ok.disabled = false; return; }
+      close();
+      if (r.changed) {
+        toast(all ? t('Ganzes Foto wird wieder gezeigt') : t('Zugeschnitten'));
+        await refreshAfter();
+      }
+    };
+    el.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // the viewer listens on window
+      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key === 'Enter' && !e.target.closest('button')) { e.preventDefault(); apply(); return; }
+      const mv = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (mv && e.target === box) {
+        e.preventDefault();
+        const st = e.shiftKey ? 0.05 : 0.01;
+        c = { ...c, x: clamp(c.x + mv[0] * st, 0, 1 - c.w), y: clamp(c.y + mv[1] * st, 0, 1 - c.h) };
+        draw();
+      }
+    });
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.r !== undefined) { setRatio(+b.dataset.r); return; }
+      if (b.hasAttribute('data-flip')) {
+        flip = !flip;
+        setRatio(CROP_RATIOS.findIndex(([r]) => r === ratio));
+        return;
+      }
+      if (b.hasAttribute('data-all')) { setRatio(0); c = { x: 0, y: 0, w: 1, h: 1 }; draw(); return; }
+      if (b.hasAttribute('data-x')) { close(); return; }
+      if (b.hasAttribute('data-ok')) apply();
+    });
+    img.onload = () => {
+      el.classList.add('ready');
+      ok.disabled = false;
+      draw();
+      box.focus();
+    };
+    img.onerror = () => { $('.crop-wait', el).textContent = t('Foto ließ sich nicht laden'); };
+    img.src = `/api/admin/crop/${encodeURIComponent(id)}?v=${encodeURIComponent(d.v || '')}`;
+    draw();
+  }
+
   // AI descriptions: forget them so the background job writes new ones
   const aiOn = () => S.config.ai === 'on';
   async function redescribe(ids) {
@@ -534,6 +681,7 @@
     ...(V.it?.k === 1 ? [
       { icon: 'rotl', label: t('90° nach links'), run: () => rotate(cur(), 270) },
       { icon: 'rotate', label: t('90° nach rechts'), run: () => rotate(cur(), 90) },
+      { icon: 'crop', label: t('Zuschneiden'), run: () => cropDialog(V.it?.id) },
     ] : []),
     { icon: 'move', label: t('Verschieben'), run: () => moveDialog(cur()) },
     ...(aiOn() ? [{ icon: 'spark', label: t('Neu beschreiben (KI)'), run: () => redescribe(cur()) }] : []),
@@ -722,11 +870,11 @@
   // changes: everything that changed in the last days, by whom, and undo
   // ---------------------------------------------------------------------------
   const KINDS = [
-    ['', 'Alle Änderungen'], ['edit', 'Bearbeitet'], ['rotate', 'Gedreht'], ['delete,restore,purge,binclear', 'Papierkorb'],
+    ['', 'Alle Änderungen'], ['edit', 'Bearbeitet'], ['rotate,crop', 'Gedreht, zugeschnitten'], ['delete,restore,purge,binclear', 'Papierkorb'],
     ['move', 'Verschoben'], ['faces,hide,show', 'Personen'], ['note', 'Notizen'],
     ['fav', 'Favoriten'], ['ai,ocr,speech', 'KI und Texterkennung'],
   ];
-  const KIND_ICON = { edit: 'edit', rotate: 'rotate', delete: 'trash', restore: 'restore', purge: 'trash', move: 'move', faces: 'face',
+  const KIND_ICON = { edit: 'edit', rotate: 'rotate', crop: 'crop', delete: 'trash', restore: 'restore', purge: 'trash', move: 'move', faces: 'face',
     hide: 'eye-off', show: 'eye', note: 'text', mark: 'mark', unmarkall: 'unmark', binclear: 'x', fav: 'heart', ai: 'spark', ocr: 'file', speech: 'spark' };
   // a real time as the wall clock, which the date helpers show (they read UTC)
   const realLocal = (ts) => ts - new Date(ts * 1000).getTimezoneOffset() * 60;
@@ -747,6 +895,7 @@
         });
         return t('geändert: {what}', { what: parts.join(', ') }) + count;
       }
+      case 'crop': return (i.crop ? t('zugeschnitten') : t('ganzes Foto wieder gezeigt')) + count;
       case 'rotate': return (i.deg === 90 ? t('nach rechts gedreht') : i.deg === 270 ? t('nach links gedreht') : t('um {d}° gedreht', { d: i.deg })) + count;
       case 'delete': return (i.dupes ? t('Duplikate in den Papierkorb gelegt') : t('in den Papierkorb gelegt')) + count;
       case 'restore': return t('aus dem Papierkorb geholt') + count;

@@ -324,7 +324,7 @@ func TestPromptNamesAndInstructions(t *testing.T) {
 // tag given in both languages, not for paper alone, not with faces, not
 // when the model said so without being sure.
 func TestDocWhy(t *testing.T) {
-	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg", "i.jpg")
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg", "i.jpg", "j.jpg", "k.jpg")
 	it := func(n string) *Item { return byRel(l, n) }
 	c, g, i := it("c.jpg"), it("g.jpg"), it("i.jpg")
 	l.mu.Lock()
@@ -352,7 +352,13 @@ func TestDocWhy(t *testing.T) {
 	l.setCheck(it("h.jpg"), &checkInfo{Doc: true, DocAsked: true, Kind: "letter", At: 1}) // asked, sure 0
 	l.setAI(it("f.jpg"), &AIInfo{En: "x", TagsEn: []string{"receipt", "paper"}, At: 1})   // the model said no
 	l.setCheck(it("g.jpg"), &checkInfo{Doc: true, Kind: "form", At: 1})                   // a missing face is none
-	want := map[string]string{"a.jpg": "", "b.jpg": "receipt", "c.jpg": "", "d.jpg": "letter", "e.jpg": "", "f.jpg": "", "g.jpg": "form", "h.jpg": "", "i.jpg": "receipt"}
+	// a clear kind alone: along with some text it counts, alone not
+	l.setAI(it("j.jpg"), &AIInfo{En: "x", TagsEn: []string{"invoice", "table"}, At: 1})
+	l.setOCR(it("j.jpg"), &OCRInfo{Text: strings.Repeat("Summe 12,50 EUR ", 6), At: 1})
+	l.setAI(it("k.jpg"), &AIInfo{En: "x", TagsEn: []string{"invoice", "table"}, At: 1})
+	// fairly sure is sure enough
+	l.setCheck(it("e.jpg"), &checkInfo{Doc: true, DocSure: .7, DocAsked: true, Kind: "letter", At: 1})
+	want := map[string]string{"a.jpg": "", "b.jpg": "receipt", "c.jpg": "", "d.jpg": "letter", "e.jpg": "letter", "f.jpg": "", "g.jpg": "form", "h.jpg": "", "i.jpg": "receipt", "j.jpg": "invoice", "k.jpg": ""}
 	for n, w := range want {
 		if got := l.docWhy(it(n), l.checkOf(it(n))); got != w {
 			t.Errorf("%s: %q, want %q", n, got, w)

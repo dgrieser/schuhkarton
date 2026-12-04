@@ -137,7 +137,7 @@ func (l *Library) quizName(n int) []QuizFace {
 		var bestIt *Item
 		for k, r := range g.refs {
 			it := l.byID[r.Item]
-			if it == nil || it.Kind != Photo || r.Idx >= len(it.Faces) || seen[it.ID] || labels[r.key()] != "" {
+			if it == nil || it.Kind != Photo || r.Idx >= len(it.Faces) || seen[it.ID] || labels[r.key()] != "" || it.Faces[r.Idx].Cut() {
 				continue
 			}
 			f := it.Faces[r.Idx]
@@ -174,7 +174,7 @@ func (l *Library) quizName(n int) []QuizFace {
 			}
 			for i, f := range it.Faces {
 				k := FaceRef{Item: it.ID, Idx: i}.key()
-				if f.OK || grouped[k] || labels[k] != "" {
+				if f.OK || grouped[k] || labels[k] != "" || f.Cut() {
 					continue
 				}
 				if c := clarity(it, f); c >= quizLoneClear {
@@ -302,6 +302,9 @@ func (l *Library) quizRankNow(workers int) ([]quizCand, map[string]string, int) 
 			key := FaceRef{it.ID, i}.key()
 			label := labels[key]
 			kept := faceKept(f, approvedLabel(label))
+			if f.Cut() {
+				continue // a crop cut it away: not shown
+			}
 			if !kept {
 				name := personOf[key]
 				if name == "" || it.FacesOK || it.Kind != Photo || (f.Emb == nil && f.Emb2 == nil) {
@@ -476,6 +479,9 @@ func (l *Library) pickQuiz(r *quizRanking, n int) []QuizFace {
 func (l *Library) quizStill(c *quizCand) bool {
 	if l.byID[c.it.ID] != c.it || c.it.FacesOK {
 		return false // rescanned, removed, or approved as a whole
+	}
+	if c.idx >= len(c.it.Faces) || c.it.Faces[c.idx].Cut() {
+		return false // cut away by a crop meanwhile
 	}
 	s := l.people
 	key := FaceRef{c.it.ID, c.idx}.key()

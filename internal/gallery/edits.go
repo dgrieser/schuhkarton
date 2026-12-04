@@ -27,7 +27,8 @@ type Override struct {
 	Category *string  `json:"category,omitempty"`
 	Desc     *string  `json:"desc,omitempty"`
 	GPS      *GPSEdit `json:"gps,omitempty"`
-	Rot      int      `json:"rot,omitempty"` // clockwise rotation not written into the file
+	Rot      int      `json:"rot,omitempty"`  // clockwise rotation not written into the file
+	Crop     *Crop    `json:"crop,omitempty"` // the part shown, after the rotation (crop.go)
 	At       int64    `json:"at"`
 	By       string   `json:"by,omitempty"`
 }
@@ -134,7 +135,7 @@ func (l *Library) applyOverride(it *Item) {
 	if l.edits != nil {
 		o = l.override(it)
 	}
-	rot := 0
+	rot, crop := 0, Crop{}
 	if o != nil {
 		if o.Taken != nil {
 			it.Taken, it.TakenSrc = *o.Taken, "edit"
@@ -156,15 +157,27 @@ func (l *Library) applyOverride(it *Item) {
 			}
 		}
 		rot = o.Rot
+		if o.Crop != nil && it.Kind == Photo {
+			crop = *o.Crop
+		}
 	}
-	// Rot is the rotation already reflected in W, H and Aspect
-	if d := ((rot-it.Rot)%360 + 360) % 360; d == 90 || d == 270 {
+	// Rot is the rotation already reflected in W, H and Aspect, Crop the
+	// crop reflected in Aspect (turned along: Aspect turns with the part)
+	d := ((rot-it.Rot)%360 + 360) % 360
+	if d == 90 || d == 270 {
 		it.W, it.H = it.H, it.W
 		if it.Aspect > 0 {
 			it.Aspect = 1 / it.Aspect
 		}
 	}
 	it.Rot = rot
+	it.Crop = it.Crop.turned(d)
+	if it.Crop != crop {
+		if it.Aspect > 0 {
+			it.Aspect = it.Aspect / it.Crop.ratio() * crop.ratio()
+		}
+		it.Crop = crop
+	}
 }
 
 // EditedFields lists what an admin changed on an item.
@@ -185,6 +198,7 @@ func (l *Library) EditedFields(it *Item) []string {
 	add(o.Desc != nil, "desc")
 	add(o.GPS != nil, "gps")
 	add(o.Rot != 0, "rot")
+	add(o.Crop != nil && o.Crop.On(), "crop")
 	return out
 }
 

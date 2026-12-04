@@ -3416,8 +3416,19 @@
       const kinds = [['named', 'Mit Namen', 'people'], ['unnamed', 'Ohne Namen', 'face'], ...(user ? [['hidden', 'Ausgeblendet', 'eye-off']] : [])];
       const show = new Set(store.get('people-show', ['named', 'unnamed']).filter((k) => kinds.some(([x]) => x === k)));
       if (!show.size) show.add('named');
+      // the face jobs (admins), below the quick rounds in their menu: matching names anew and
+      // looking for faces again
+      const faceJobs = [
+        // names of the faces not approved, matched anew against the approved faces (no search)
+        ...(Account.can('admin') && info.recognition ? [{ icon: 'people', label: t('Neu zuordnen'), run: () => bgJob('/api/faces/rematch', 'Keine Gesichter ohne Bestätigung',
+          '{x} nicht bestätigt: Namen neu zuordnen?', 'Namen werden im Hintergrund neu zugeordnet ({x})', (n) => pl(n, '{n} Gesicht', '{n} Gesichter')) }] : []),
+        // the faces of all photos not approved as a whole are looked for again
+        ...(Account.can('admin') && info.detection ? [{ icon: 'refresh', label: t('Neu suchen'), run: () => bgJob('/api/faces/rethink', 'Alle Fotos sind bestätigt oder warten schon',
+          '{x} nicht bestätigt: Gesichter neu suchen?', '{x} werden im Hintergrund neu durchsucht', (n) => pl(n, '{n} Foto', '{n} Fotos')) }] : []),
+      ];
+      Quick.extra = { view: 'personen', head: t('Gesichter'), entries: faceJobs };
       view.innerHTML = `<div class="head"><div><h1>${t('Personen')}</h1><div class="sub">${t('{a} mit Namen · {b} ohne Namen', { a: pl(named.length, '{n} Person', '{n} Personen'), b: pl(unnamed.length, '{n} Gruppe', '{n} Gruppen') })}</div></div>
-        <div class="tools">${Quick.button()}${cardTools('people', [['count', 'Meiste Fotos'], ['name', 'Name']])}${Account.can('admin') && info.detection ? `<button class="btn sort-btn" data-facejobs aria-haspopup="menu" title="${t('Gesichter: neu zuordnen, neu suchen')}">${icon('face')}${icon('down')}</button>` : ''}<div class="kindset" role="group" aria-label="${t('Anzeigen')}">${kinds.map(([k, l, ic]) =>
+        <div class="tools">${Quick.button()}${cardTools('people', [['count', 'Meiste Fotos'], ['name', 'Name']])}<div class="kindset" role="group" aria-label="${t('Anzeigen')}">${kinds.map(([k, l, ic]) =>
           `<button data-pshow="${k}" class="${show.has(k) ? 'on' : ''}" aria-pressed="${show.has(k)}" title="${t('{x} zeigen oder ausblenden', { x: t(l) })}">${icon(ic)}<span>${t(l)}</span></button>`).join('')}</div></div></div>
         ${banner}<div data-psec></div>
         ${!S.people.length && info.recognition ? `<div class="empty">${icon('people')}<h2>${t('Noch keine Personen')}</h2><p>${t('Die Gesichtssuche läuft im Hintergrund.')}</p></div>` : ''}`;
@@ -3458,19 +3469,7 @@
           ...(more > 0 ? [[t('Auch vollständig bestätigte (+{n})', { n: num(more) }), start(true)]] : [])];
         toast(t(ask, { x: unit(c.n) }), acts);
       };
-      // the face jobs in one menu (admins): matching names anew and looking for faces again;
-      // on this page also in the menu of the quick rounds
-      const faceJobs = [
-        // names of the faces not approved, matched anew against the approved faces (no search)
-        ...(Account.can('admin') && info.recognition ? [{ icon: 'people', label: t('Neu zuordnen'), run: () => bgJob('/api/faces/rematch', 'Keine Gesichter ohne Bestätigung',
-          '{x} nicht bestätigt: Namen neu zuordnen?', 'Namen werden im Hintergrund neu zugeordnet ({x})', (n) => pl(n, '{n} Gesicht', '{n} Gesichter')) }] : []),
-        // the faces of all photos not approved as a whole are looked for again
-        ...(Account.can('admin') && info.detection ? [{ icon: 'refresh', label: t('Neu suchen'), run: () => bgJob('/api/faces/rethink', 'Alle Fotos sind bestätigt oder warten schon',
-          '{x} nicht bestätigt: Gesichter neu suchen?', '{x} werden im Hintergrund neu durchsucht', (n) => pl(n, '{n} Foto', '{n} Fotos')) }] : []),
-      ];
-      Quick.extra = { view: 'personen', head: t('Gesichter'), entries: faceJobs };
       Quick.bind(view);
-      $('[data-facejobs]', view)?.addEventListener('click', (e) => menu(e.currentTarget, faceJobs));
       for (const b of $$('[data-pshow]', view)) {
         b.onclick = () => {
           const k = b.dataset.pshow;
@@ -4080,8 +4079,9 @@
       this.sid++;
       removeEventListener('keydown', this.keyFn, true);
       removeEventListener('resize', this.resizeFn);
-      if (!quiet && this.done.length) this.queue.then(() => scheduleReload()); // once the answers are saved
+      if (!quiet && (this.done.length || this.turned)) this.queue.then(() => scheduleReload()); // once the answers are saved
       this.done = [];
+      this.turned = false;
     },
 
     // a new round: the faces the server finds most worth it now
@@ -4165,7 +4165,27 @@
       $('.qz-acts', this.el).innerHTML = `<div class="qz-yesno${alt ? ' alt' : ''}">
           ${alt ? `<button type="button" class="qz-alt" data-q="alt" title="${esc(t('Nein, das ist {name}', { name: alt }))} (A)">${pic(alt) || icon('user')}<span>${esc(alt)}</span></button>` : ''}
           <button type="button" class="qz-yes" data-q="yes" title="${esc(t('Ja, das ist {name}', { name: f.name }))} (J, Enter, →)">${pic(f.name) || icon('check')}<span>${esc(f.name)}</span></button></div>
-        <div class="qz-more"><button type="button" class="qz-back" data-q="back" title="${t('Zurück')} (Z)"${this.done.length ? '' : ' disabled'}>${icon('left')}</button><button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button><button type="button" data-q="nonenamed" title="${t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button><button type="button" class="qz-no" data-q="no" title="${t('Jemand anders')} (N, ←)">${icon('user')}<span>${t('Jemand anders …')}</span></button><button type="button" data-q="skip" title="S">${icon('right')}<span>${t('Überspringen')}</span></button></div>`;
+        <div class="qz-more"><button type="button" class="qz-back" data-q="back" title="${t('Zurück')} (Z)"${this.done.length ? '' : ' disabled'}>${icon('left')}</button>${this.rotBtn()}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button><button type="button" data-q="nonenamed" title="${t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button><button type="button" class="qz-no" data-q="no" title="${t('Jemand anders')} (N, ←)">${icon('user')}<span>${t('Jemand anders …')}</span></button><button type="button" data-q="skip" title="S">${icon('right')}<span>${t('Überspringen')}</span></button></div>`;
+    },
+
+    // admins: the photo turned clockwise, its faces looked for again (a face lying sideways)
+    rotBtn() {
+      return Account.can('admin') ? `<button type="button" class="qz-rot" data-q="rotate" title="${t('Im Uhrzeigersinn drehen')} (R)">${icon('rotate')}</button>` : '';
+    },
+    async rotate(f) {
+      if (this.busy || !f || !Account.can('admin')) return;
+      const crop = $('.qz-crop', this.el);
+      crop?.classList.add('turning');
+      const r = await this.send(() => post(`/api/face/${f.item}/${f.idx}/rotate`, { deg: 90 }));
+      crop?.classList.remove('turning');
+      if (!r || this.list[this.i] !== f) return;
+      if (!r.ok) { toast(t('Fehler: {e}', { e: String(r.error || '') })); return; }
+      this.turned = true; // the gallery shows the turned photo once the round is closed
+      if (!r.found) { toast(t('Gedreht: dort jetzt kein Gesicht mehr gefunden')); this.stats.skipped++; this.next(); return; }
+      this.suggs?.delete(`${f.item}/${f.idx}`); // the face looks different now
+      Object.assign(f, r.face); // found again, maybe under another number
+      this.suggs?.delete(`${f.item}/${f.idx}`);
+      this.show();
     },
 
     // no, it is the other person offered: "no" to the name shown and that name, one step
@@ -4200,7 +4220,7 @@
         // a row of equal buttons (the back arrow only as a symbol)
         acts.innerHTML = `${cover.size ? '<div class="qz-chips"></div>' : ''}
           <form class="qz-form"><input class="qz-name" list="qzNames" placeholder="${t('Name eingeben …')}" autocomplete="off" enterkeyhint="done"><datalist id="qzNames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><button class="btn primary" title="Enter">${icon('check')}</button></form>
-          <div class="qz-more"><button type="button" class="qz-back" data-q="back" title="${t('Zurück')} (Z)"${this.done.length ? '' : ' disabled'}>${icon('left')}</button><button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button>${this.mode === 'name'
+          <div class="qz-more"><button type="button" class="qz-back" data-q="back" title="${t('Zurück')} (Z)"${this.done.length ? '' : ' disabled'}>${icon('left')}</button>${this.rotBtn()}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button>${this.mode === 'name'
             ? `<button type="button" data-q="hide" title="${t('Ausblenden')}">${icon('eye-off')}<span>${t('Ausblenden')}</span></button>` : ''}${named.length
             ? `<button type="button" data-q="nonenamed" title="${this.mode === 'name' ? t('Unbekannt: keine der Personen mit Namen (die ganze Gruppe)') : t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button>` : ''}<button type="button" data-q="skip">${icon('right')}<span>${this.mode === 'name' ? t('Überspringen') : t('Weiter')}</span></button></div>`;
         const form = $('.qz-form', acts), inp = $('.qz-name', acts), row = $('.qz-chips', acts);
@@ -4287,6 +4307,7 @@
       else if (q === 'alt') this.altAnswer(f);
       else if (q === 'skip') { this.stats.skipped++; this.next(); }
       else if (q === 'back') this.back();
+      else if (q === 'rotate') this.rotate(f);
       else if (q === 'noface') this.label(f, '-', false, 'named');
       else if (q === 'hide') this.label(f, '~', false, 'named');
       else if (q === 'nonenamed') this.noneNamed(f);
@@ -4311,6 +4332,7 @@
         else if (k === 's' || k === 'arrowdown') { e.preventDefault(); this.stats.skipped++; this.next(); }
       }
       if (k === 'backspace' || k === 'z') { e.preventDefault(); this.back(); }
+      if (k === 'r' && f && Account.can('admin')) { e.preventDefault(); this.rotate(f); }
     },
 
     // the picture by hand: two fingers zoom, one moves it once zoomed, the wheel zooms; a swipe
@@ -4599,7 +4621,8 @@
     },
     // the button for a page's tools ('' when there is nothing for this account)
     button() {
-      return this.avail().length ? `<button class="btn sort-btn quick-btn" data-quick aria-haspopup="menu" title="${t('Schnellrunden')}">${icon('bolt')}${icon('down')}</button>` : '';
+      const x = this.extra?.view === route.view && this.extra.entries.length;
+      return this.avail().length || x ? `<button class="btn sort-btn quick-btn" data-quick aria-haspopup="menu" title="${t('Schnellrunden')}">${icon('bolt')}${icon('down')}</button>` : '';
     },
     bind(root) { $('[data-quick]', root)?.addEventListener('click', (e) => Quick.menu(e.currentTarget)); },
     // a page drawn before the account, the faces or the status were known gets its button now
@@ -4638,7 +4661,7 @@
   };
 
   window.SK = {
-    t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce,
+    t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, tileLayer, galleryView,
     Quiz, Quick, NAV_PARENT, route: () => route, render, rerender, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
     fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus,
