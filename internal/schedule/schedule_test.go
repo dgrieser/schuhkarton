@@ -184,7 +184,7 @@ func TestWindowFor(t *testing.T) {
 	once := Span{From: time.Date(2026, 11, 5, 15, 0, 0, 0, loc), To: time.Date(2026, 11, 5, 15, 5, 0, 0, loc), Jobs: []string{JobDupes}}
 	w := Window{Rules: []Rule{night, backupOnly}, Extra: []Span{once}}
 	noon := time.Date(2026, 11, 5, 12, 30, 0, 0, loc)
-	if !w.For(JobBackup).Open(noon) || w.For(JobMedia).Open(noon) {
+	if !w.For(JobBackup).Open(noon) || w.For(JobThumbs).Open(noon) {
 		t.Error("noon: only the backup may run")
 	}
 	at15 := time.Date(2026, 11, 5, 15, 1, 0, 0, loc)
@@ -199,10 +199,10 @@ func TestWindowFor(t *testing.T) {
 	}
 	// a kind no window allows never runs, unlike a window without rules
 	only := Window{Rules: []Rule{backupOnly}}
-	if m := only.For(JobMedia); m.Any() || m.Open(noon) || !m.Next(noon).IsZero() {
+	if m := only.For(JobThumbs); m.Any() || m.Open(noon) || !m.Next(noon).IsZero() {
 		t.Error("media without a window of its own runs")
 	}
-	if !(Window{}).For(JobMedia).Any() {
+	if !(Window{}).For(JobThumbs).Any() {
 		t.Error("no windows at all: any time")
 	}
 	if got := w.TextAt(noon); !strings.Contains(got, "12:00–13:00 (nur Sicherung)") || !strings.Contains(got, "(nur Duplikate)") {
@@ -216,6 +216,10 @@ func TestParseJobs(t *testing.T) {
 	}
 	if _, err := ParseJobs([]string{"thumbnails"}); err == nil {
 		t.Error("an unknown kind is an error")
+	}
+	// the old "media" is the three kinds it was split into
+	if j, err := ParseJobs([]string{"media", "backup", "faces"}); err != nil || strings.Join(j, ",") != "thumbs,video,faces,backup" {
+		t.Errorf("media: %v %v", j, err)
 	}
 	all := make([]string, len(Jobs))
 	for i, j := range Jobs {

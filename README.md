@@ -912,7 +912,7 @@ media:
   slow_decodes: 1             # 32-bit ARM: HEIC/AVIF decoded at once by the slow WebAssembly decoder
   video_previews: true
   video_preview_size: 240
-  prepare_h264: false         # with transcode enabled, prepare HEVC playback copies during the media window
+  prepare_h264: false         # with transcode enabled, prepare HEVC playback copies during the video window
   transcode: true             # H.264 for browsers without HEVC
   ffmpeg: ""                  # paths, if not on the PATH (the settings page only takes whole paths
   exiftool: ""                # to programs called ffmpeg… and exiftool…; here anything goes)
@@ -981,7 +981,7 @@ Thumbnail sizes apply to new thumbnails; to rebuild all of them, delete
 
 While the gallery serves a visitor, scans, backup reads, cache copies, and media workers yield between files or blocks. Linux also runs bulk workers at nice 10 and idle I/O priority, including work requested by hand. In-flight filesystem calls can still take time to finish.
 
-Browsers play supported videos directly. When a browser needs H.264, viewers of the same video share one conversion. Raspberry Pi uses a 960-pixel long edge for these playback copies. Completed copies support seeking. For HEVC originals too costly to decode in real time, enable `media.prepare_h264` alongside `media.transcode` to build copies ahead of time during the media window. This uses cache space for each prepared video, including Live Photo clips. During conversion, allow local space for both the live stream and the finished MP4. Only the finished MP4 stays in the cache and it can move to the configured overflow folder.
+Browsers play supported videos directly. When a browser needs H.264, viewers of the same video share one conversion. Raspberry Pi uses a 960-pixel long edge for these playback copies. Completed copies support seeking. For HEVC originals too costly to decode in real time, enable `media.prepare_h264` alongside `media.transcode` to build copies ahead of time during the video window. This uses cache space for each prepared video, including Live Photo clips. During conversion, allow local space for both the live stream and the finished MP4. Only the finished MP4 stays in the cache and it can move to the configured overflow folder.
 
 **Background work at night:** `background.windows` (on the settings page
 under *Storage*) keep the work Schuhkarton does on its own inside weekly time
@@ -989,10 +989,11 @@ windows, e.g. Monday to Friday 23:00 to 08:00 and at the weekend 00:00 to
 07:00; `background.once` adds one-time windows (today 09:00 to 13:00) that
 drop out of the settings when they are over. Days are written like
 `mon-fri`, `sat,sun` or `mo,mi,fr`. The windows cover thumbnails and previews,
-faces, descriptions, text and speech recognition, writing metadata into
+video previews and playback copies, faces, descriptions, text and speech recognition, writing metadata into
 files, duplicates, the import folder, regular rescans and backups. Each
-window may allow only some of it with `jobs` (`scan`, `media`, `ai`, `ocr`,
-`speech`, `metadata`, `dupes`, `backup`, `cache`, `import`; none: all), e.g.
+window may allow only some of it with `jobs` (`scan`, `thumbs`, `video`, `faces`, `ai`,
+`ocr`, `speech`, `metadata`, `dupes`, `backup`, `cache`, `import`; none: all;
+the older `media` stands for `thumbs`, `video` and `faces`), e.g.
 a short window today for the duplicates only; work no window allows waits. Work that
 is still running when the window closes stops and goes on in the next one;
 a scan or an import that has begun finishes. The status shows when the work

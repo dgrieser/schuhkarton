@@ -145,7 +145,7 @@ const manualCropsMark = ".manual-crops-v3"
 func cutHere(it *Item, f Face) bool { return f.Manual || it.Kind == Video }
 
 // redoManualCrops makes the crops of all faces cut out here (cutHere) again,
-// once, inside the background window of media work. It returns whether that
+// once, inside the background window of the faces. It returns whether that
 // is done, else when to try again.
 func (l *Library) redoManualCrops(ctx context.Context) (bool, time.Duration) {
 	mark := filepath.Join(l.opt.CacheDir, "faces", manualCropsMark)
@@ -173,7 +173,7 @@ func (l *Library) redoManualCrops(ctx context.Context) (bool, time.Duration) {
 	}
 	l.mu.RUnlock()
 	if len(jobs) > 0 {
-		win := l.window(schedule.JobMedia)
+		win := l.window(schedule.JobFaces)
 		now := time.Now()
 		if !win.Open(now) {
 			if next := win.Next(now); !next.IsZero() {
@@ -292,7 +292,7 @@ func (f Face) wantsEmb(aura bool) bool {
 // manualEmbPass looks for the embeddings of the hand-marked faces that
 // need one. A face just marked is looked at right away (somebody waits for
 // it); retries and faces from before keep to the background window of
-// media work. It returns when to look again (0: when a face is marked).
+// the faces. It returns when to look again (0: when a face is marked).
 func (l *Library) manualEmbPass(ctx context.Context) time.Duration {
 	if l.faces == nil {
 		return 0
@@ -317,7 +317,7 @@ func (l *Library) manualEmbPass(ctx context.Context) time.Duration {
 		}
 	}
 	now := time.Now()
-	win := l.window(schedule.JobMedia)
+	win := l.window(schedule.JobFaces)
 	// until the window opens (no window within days: look again after the retry time)
 	untilOpen := func(t time.Time) time.Duration {
 		if next := win.Next(t); !next.IsZero() {

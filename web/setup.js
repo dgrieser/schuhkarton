@@ -108,11 +108,12 @@
     return out.join(',');
   };
   // the kinds of background work a window can allow (schedule.Jobs)
-  const JOBS = [['scan', 'Einlesen'], ['media', 'Vorschaubilder und Gesichter'], ['ai', 'Beschreibungen'], ['ocr', 'Texterkennung'],
+  const JOBS = [['scan', 'Einlesen'], ['thumbs', 'Vorschaubilder'], ['video', 'Videos optimieren'], ['faces', 'Gesichter'], ['ai', 'Beschreibungen'], ['ocr', 'Texterkennung'],
     ['speech', 'Spracherkennung'], ['metadata', 'Metadaten schreiben'], ['dupes', 'Duplikate'], ['backup', 'Sicherung'],
     ['cache', 'Cache auslagern'], ['import', 'Import']];
   // as the server reads them: any case, spaces around, each once
-  const normJobs = (jobs) => [...new Set((jobs || []).map((j) => String(j).trim().toLowerCase()))].filter((k) => JOBS.some(([x]) => x === k));
+  // "media" (until 1.2.5) is the thumbnails, the videos and the faces together
+  const normJobs = (jobs) => [...new Set((jobs || []).flatMap((j) => { const k = String(j).trim().toLowerCase(); return k === 'media' ? ['thumbs', 'video', 'faces'] : [k]; }))].filter((k) => JOBS.some(([x]) => x === k));
   const jobsText = (jobs) => {
     const j = normJobs(jobs);
     return j.length && j.length < JOBS.length ? ` (${t('nur')} ${JOBS.filter(([k]) => j.includes(k)).map(([, l]) => t(l)).join(', ')})` : '';
@@ -495,7 +496,7 @@
           <p class="note ${sizesChanged() ? 'warn' : ''}" id="sizewarn">${icon('info')}<span>${t('Gilt nur für Vorschauen, die ab jetzt entstehen. Vorhandene bleiben, wie sie sind; im Raster stehen dann alte und neue nebeneinander. Größere Werte brauchen mehr Platz im Cache und mehr Rechenzeit.')}</span></p>
         </details>
         <h3>${t('Hintergrundarbeit')}</h3>
-        <p class="muted">${t('Vorschaubilder, Gesichter, Beschreibungen, Text- und Spracherkennung, Schreiben in Dateien, Duplikate, Import, regelmäßiges Einlesen und Sicherung laufen nur in diesen Zeitfenstern, z.B. Mo–Fr 23:00–08:00 und Sa–So 00:00–07:00. Ein Fenster über Mitternacht gehört zum Tag, an dem es beginnt. Keine Fenster: jederzeit. Was jemand anschaut oder von Hand startet, läuft sofort.')}</p>
+        <p class="muted">${t('Vorschaubilder, Videos, Gesichter, Beschreibungen, Text- und Spracherkennung, Schreiben in Dateien, Duplikate, Import, regelmäßiges Einlesen und Sicherung laufen nur in diesen Zeitfenstern, z.B. Mo–Fr 23:00–08:00 und Sa–So 00:00–07:00. Ein Fenster über Mitternacht gehört zum Tag, an dem es beginnt. Keine Fenster: jederzeit. Was jemand anschaut oder von Hand startet, läuft sofort.')}</p>
         <p class="muted">${t('Pro Fenster lässt sich wählen, welche Arbeit darin laufen darf, z.B. tagsüber nur Duplikate oder nur die Sicherung. Arbeit, die kein Fenster erlaubt, wartet.')}</p>
         <div id="bgwin"></div>
         <div class="btns"><button class="btn" id="bgadd" ${dis('background.windows')}>${icon('plus')}<span>${t('Zeitfenster')}</span></button></div>

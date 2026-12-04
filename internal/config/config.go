@@ -173,8 +173,9 @@ type BackgroundWindow struct {
 	Days string `yaml:"days,omitempty" json:"days"`
 	From string `yaml:"from" json:"from"`
 	To   string `yaml:"to" json:"to"`
-	// Jobs are the kinds of work allowed in it (scan, media, ai, ocr,
-	// speech, metadata, dupes, backup, cache, import); empty: all.
+	// Jobs are the kinds of work allowed in it (scan, thumbs, video, faces,
+	// ai, ocr, speech, metadata, dupes, backup, cache, import; the older
+	// media is thumbs, video and faces); empty: all.
 	Jobs []string `yaml:"jobs,omitempty" json:"jobs"`
 }
 
@@ -315,7 +316,7 @@ type Media struct {
 	JPEGQuality      int  `yaml:"jpeg_quality" json:"jpeg_quality"`
 	VideoPreviews    bool `yaml:"video_previews" json:"video_previews"`
 	VideoPreviewSize int  `yaml:"video_preview_size" json:"video_preview_size"` // short edge
-	PrepareH264      bool `yaml:"prepare_h264" json:"prepare_h264"`             // prepare HEVC playback copies in the media window
+	PrepareH264      bool `yaml:"prepare_h264" json:"prepare_h264"`             // prepare HEVC playback copies in the video window
 	Transcode        bool `yaml:"transcode" json:"transcode"`                   // H.264 for browsers without HEVC
 	// SlowDecodes is how many HEIC/AVIF photos are decoded at the same time
 	// where the built-in decoder is slow (32-bit ARM, minutes and some

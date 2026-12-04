@@ -41,7 +41,9 @@ type Span struct {
 // The kinds of background work a window can allow.
 const (
 	JobScan     = "scan"     // reading the folders again
-	JobMedia    = "media"    // thumbnails, previews, faces
+	JobThumbs   = "thumbs"   // thumbnails and previews of photos, video posters
+	JobVideo    = "video"    // video previews and H.264 playback copies
+	JobFaces    = "faces"    // face scans, embeddings and crops
 	JobAI       = "ai"       // descriptions
 	JobOCR      = "ocr"      // text recognition
 	JobSpeech   = "speech"   // speech recognition
@@ -58,7 +60,9 @@ type Job struct{ Key, Label string }
 // Jobs lists the kinds of background work in the order shown.
 var Jobs = []Job{
 	{JobScan, "Einlesen"},
-	{JobMedia, "Vorschaubilder und Gesichter"},
+	{JobThumbs, "Vorschaubilder"},
+	{JobVideo, "Videos optimieren"},
+	{JobFaces, "Gesichter"},
 	{JobAI, "Beschreibungen"},
 	{JobOCR, "Texterkennung"},
 	{JobSpeech, "Spracherkennung"},
@@ -69,12 +73,24 @@ var Jobs = []Job{
 	{JobImport, "Import"},
 }
 
+// jobAliases are names of kinds of work that were split up: "media" (until
+// 1.2.5) is the thumbnails, the videos and the faces together.
+var jobAliases = map[string][]string{"media": {JobThumbs, JobVideo, JobFaces}}
+
 // ParseJobs checks names of kinds of work; empty means all.
 func ParseJobs(names []string) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
+	var expanded []string
 	for _, n := range names {
 		n = strings.ToLower(strings.TrimSpace(n))
+		if a, ok := jobAliases[n]; ok {
+			expanded = append(expanded, a...)
+		} else {
+			expanded = append(expanded, n)
+		}
+	}
+	for _, n := range expanded {
 		if n == "" || seen[n] {
 			continue
 		}
@@ -418,16 +434,42 @@ func (w Window) String() string { return w.TextAt(time.Time{}) }
 // at now (zero now: all of them). A running program keeps its window until
 // a restart, while the settings file loses the past ones at once.
 func (w Window) TextAt(now time.Time) string {
-	if w.Any() {
-		return ""
-	}
 	var parts []string
+	for _, p := range w.PartsAt(now) {
+		parts = append(parts, p.Text+jobsText(p.Jobs))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// Part is one rule or one-time window, for the status.
+type Part struct {
+	Text string   `json:"text"`           // "Mo–Fr 23:00–08:00", "einmalig 05.11. 15:00–15:10"
+	Jobs []string `json:"jobs,omitempty"` // the kinds of work it allows; empty: all
+	Open bool     `json:"open,omitempty"` // open at now
+	// a rule: its weekdays (bit time.Sunday …) and times "HH:MM"; a
+	// one-time window: Once with the unix times
+	Days  int    `json:"days,omitempty"`
+	From  string `json:"from,omitempty"`
+	To    string `json:"to,omitempty"`
+	Once  bool   `json:"once,omitempty"`
+	Start int64  `json:"start,omitempty"`
+	End   int64  `json:"end,omitempty"`
+}
+
+// PartsAt lists the rules and the one-time windows not over at now (zero
+// now: all of them); none for any time.
+func (w Window) PartsAt(now time.Time) []Part {
+	if w.Any() {
+		return nil
+	}
+	var parts []Part
 	for _, r := range w.Rules {
 		s := hm(r.From) + "–" + hm(r.To)
 		if r.Days != AllDays {
 			s = r.Days.String() + " " + s
 		}
-		parts = append(parts, s+jobsText(r.Jobs))
+		parts = append(parts, Part{Text: s, Jobs: r.Jobs, Open: !now.IsZero() && (Window{Rules: []Rule{r}}).Open(now),
+			Days: int(r.Days), From: hm(r.From), To: hm(r.To)})
 	}
 	extra := append([]Span(nil), w.Extra...)
 	sort.Slice(extra, func(a, b int) bool { return extra[a].From.Before(extra[b].From) })
@@ -435,9 +477,10 @@ func (w Window) TextAt(now time.Time) string {
 		if !now.IsZero() && !s.To.After(now) {
 			continue
 		}
-		parts = append(parts, "einmalig "+s.From.Format("02.01. 15:04")+"–"+s.To.Format("15:04")+jobsText(s.Jobs))
+		parts = append(parts, Part{Text: "einmalig " + s.From.Format("02.01. 15:04") + "–" + s.To.Format("15:04"), Jobs: s.Jobs, Open: !now.IsZero() && s.has(now),
+			Once: true, Start: s.From.Unix(), End: s.To.Unix()})
 	}
-	return strings.Join(parts, ", ")
+	return parts
 }
 
 // poll is how often waiting work looks at the clock. Timers alone would

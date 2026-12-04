@@ -3728,18 +3728,21 @@
       const left = (s[`${p}Todo`] - s[`${p}Done`]) / rate;
       parts.push(`<span>${rate >= 60 ? t('{n} pro Minute', { n: num(Math.round(rate / 60)) }) : t('{n} pro Stunde', { n: num(Math.round(rate)) })} · ${t('noch etwa {d}', { d: roughly(left) })}</span>`);
     }
-    if (fail) parts.push(`<span class="faint" title="${esc(t('Diese Dateien ließen sich nicht lesen; sie werden später noch einmal versucht.'))}">${pl(fail, '{n} fehlgeschlagen', '{n} fehlgeschlagen')}</span>`);
+    if (fail) parts.push(`<span class="faint" title="${esc(t('Diese Dateien ließen sich nicht lesen; sie werden später noch einmal versucht.'))}">${pl(fail, '{n} fehlgeschlagen', '{n} fehlgeschlagen').replace(' ', '&nbsp;')}</span>`);
     return parts.join('');
   }
+
+  // the kinds of background work, as the chips of the time windows in the setup call them
+  const WORK = [['scan', 'Einlesen'], ['thumbs', 'Vorschaubilder'], ['video', 'Videos optimieren'], ['faces', 'Gesichter'],
+    ['ai', 'Beschreibungen'], ['ocr', 'Texterkennung'], ['speech', 'Spracherkennung'], ['metadata', 'Metadaten schreiben'],
+    ['dupes', 'Duplikate'], ['backup', 'Sicherung'], ['cache', 'Cache auslagern'], ['import', 'Import']];
+  const workLabel = (job) => t(WORK.find(([k]) => k === job)?.[1] || job);
+  // the chip a progress line belongs to, unless its label says it already
+  const workTag = (job, label) => job && !String(label).includes(workLabel(job)) ? `<span class="wk">${esc(workLabel(job))}</span>` : '';
 
   let statusT = 0;
   const stalled = {}; // progress label -> last count and since when
   const scheduleReload = debounce(async () => { await loadItems(true); if (!Viewer.open_) rerender(); }, 300);
-  // trying unreadable files again: a second click within a few seconds, since every try may freeze the share
-  // (the deadline lives here: the status panel is drawn anew every few seconds)
-  let unreadArmed = 0;
-  const unreadLabel = () => t(Date.now() < unreadArmed ? 'Wirklich? Noch einmal klicken' : 'Erneut versuchen');
-  const unreadRelabel = () => { for (const b of $$('[data-unread-retry]')) b.textContent = unreadLabel(); };
   // the background work panel: folded to one line by default, open or not is kept per device
   let statusView = null; // what pollStatus found last: { rows, head, frac, bad }
   let statusOpen = store.get('statusOpen', false); // kept here too: storage may be unavailable
@@ -3762,18 +3765,6 @@
     store.set('statusOpen', statusOpen);
     drawStatus();
   });
-  $('#status').addEventListener('click', async (e) => {
-    if (!e.target.closest('[data-unread-retry]')) return;
-    if (Date.now() >= unreadArmed) {
-      unreadArmed = Date.now() + 5000;
-      unreadRelabel();
-      setTimeout(unreadRelabel, 5100);
-      return;
-    }
-    unreadArmed = 0;
-    try { await post('/api/admin/unreadable/retry', {}); toast(t('Wird noch einmal versucht')); } catch (err) { toast(err.message); }
-    pollStatus();
-  });
 
   async function pollStatus() {
     clearTimeout(statusT);
@@ -3782,6 +3773,7 @@
       const res = await api('/api/status', { quiet: true });
       const { status: s, scanning } = res;
       S.status = s;
+      S.backupStatus = res.backup || null;
       Quick.refresh();
       const rows = [];
       // files that cannot be read (broken videos …) count as done: from the server (…Fail), or when nothing moved for 90 s
@@ -3805,15 +3797,16 @@
         if (a + fail >= b) { missing = Math.max(missing, fail); return; }
         const st = stalled[label], now = Date.now();
         const jw = jobWait(job);
-        if (jw) note = note ? `${note} · ${jw}` : jw;
+        if (jw) note += `<span>${esc(jw).replace(/ /g, '&nbsp;')}</span>`; // "wartet bis Mo 00:00" in one piece
         if (!st || st.a !== a || st.b !== b || waiting || jw) stalled[label] = { a, b, t: now };
         else if (!steady && !scanning && now - st.t > 90000) { missing = Math.max(missing, b - a); return; }
         if (!jw) busy = true; // a kind of work waiting for its window: nothing to watch closely
         first ??= a / b;
         jobs++;
         fracSum += a / b;
-        rows.push(`<div class="row prog">${ring(a / b)}<span>${label} ${num(a)} / ${num(b)}</span></div>`);
-        if (note) rows.push(`<div class="row sub">${note}</div>`);
+        rows.push(`<div class="row prog">${ring(a / b)}<span class="lbl">${label}</span><span class="cnt">${num(a)} / ${num(b)}</span></div>`);
+        const tag = workTag(job, label);
+        if (note || tag) rows.push(`<div class="row sub">${tag}${note}</div>`);
       };
       if (scanning) {
         busy = true;
@@ -3821,10 +3814,10 @@
         else rows.push(`<div class="row"><span>${esc(t(s.phase || ''))} · ${num(s.scanned)}</span></div>`);
       }
       const liveVideos = Math.max(0, S.items.filter((it) => it.lv).length);
-      bar(t('Vorschaubilder'), s.thumbs + s.posters, s.photos + s.videos + liveVideos, s.thumbFail || 0, { job: 'media' });
-      bar(t('H.264-Kopien'), s.preparedVideos || 0, s.prepareTotal, s.prepareFailed || 0, { steady: true, job: 'media' });
-      if (S.config.videoPreviews) bar(t('Video-Vorschauen'), s.previews, s.videos + liveVideos, s.previewFail || 0, { job: 'media' });
-      if (s.faceDetection && s.faceTodo) bar(t('Gesichter'), s.faces, s.faceTodo, 0, { job: 'media' });
+      bar(t('Vorschaubilder'), s.thumbs + s.posters, s.photos + s.videos + liveVideos, s.thumbFail || 0, { job: 'thumbs' });
+      bar(t('H.264-Kopien'), s.preparedVideos || 0, s.prepareTotal, s.prepareFailed || 0, { steady: true, job: 'video' });
+      if (S.config.videoPreviews) bar(t('Video-Vorschauen'), s.previews, s.videos + liveVideos, s.previewFail || 0, { job: 'video' });
+      if (s.faceDetection && s.faceTodo) bar(t('Gesichter'), s.faces, s.faceTodo, 0, { job: 'faces' });
       // remote jobs: descriptions and text recognition; failures go into the summary once all is tried
       const remote = (p, label, stopped) => {
         if (s[`${p}Error`] && !s[`${p}PausedUntil`]) {
@@ -3869,7 +3862,7 @@
       if (s.unreadable?.length && Account.can('admin')) {
         // files the share hangs on: left out until they change or are tried again here (below the summary, which stays)
         const list = s.unreadable.map((f) => f.name + (f.aside ? '' : ` (${t('wird später noch einmal versucht')})`)).join('\n');
-        rows.push(`<div class="row"><span class="bad" title="${esc(t('Das Netzlaufwerk hängt beim Lesen dieser Dateien. Sie werden ausgelassen, bis sie sich ändern.') + '\n\n' + list)}">${t('Nicht lesbar')}: ${pl(s.unreadable.length, '{n} Datei', '{n} Dateien')}</span><button class="link" data-unread-retry title="${esc(t('Jeder Versuch kann das Netzlaufwerk für einige Minuten anhalten.'))}">${unreadLabel()}</button></div>`);
+        rows.push(`<div class="row"><span class="bad" title="${esc(t('Das Netzlaufwerk hängt beim Lesen dieser Dateien. Sie werden ausgelassen, bis sie sich ändern.') + '\n\n' + list)}">${t('Nicht lesbar')}: ${pl(s.unreadable.length, '{n} Datei', '{n} Dateien')}</span></div>`);
       }
       // folded while work runs (one line, a bar for all of it); idle, the summary shows as it is
       statusView = { rows, head, frac: jobs ? fracSum / jobs : null, bad: rows.filter((r) => r.includes('class="bad"')).length,
@@ -4664,7 +4657,7 @@
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, tileLayer, galleryView,
     Quiz, Quick, NAV_PARENT, route: () => route, render, rerender, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
-    fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus,
+    fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
   };
 
   // ---------------------------------------------------------------------------
