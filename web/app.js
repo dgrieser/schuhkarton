@@ -1362,6 +1362,7 @@
         <div class="muted">${d.takenSrc === 'folder' || d.takenSrc === 'mtime' ? t('Datum ungefähr (aus Ordner bzw. Datei)') : t('{time} Uhr', { time: fmtTime(d.taken) })}</div>
         ${d.place || d.gps ? `<h3>${t('Ort')}${d.gps ? ` <button class="link ai-redo mark-face" data-maptoggle aria-expanded="${this.mapOpen ? 'true' : 'false'}">${icon('pin')}<span>${this.mapOpen ? t('Karte schließen') : t('Karte öffnen')}</span></button>` : ''}</h3>
           <div class="place">${d.place ? `<a class="link" href="#/ort/${encodeURIComponent(d.place)}">${esc(d.place)}</a>` : t('Ohne Ortsname')}
+          ${d.geoPlace && d.geoPlace.toLowerCase() !== (d.place || '').toLowerCase() ? `<div class="muted">${t('Ort laut GPS')}: <a class="link" href="#/suche/${encodeURIComponent(`ort:"${d.geoPlace}"`)}">${esc(d.geoPlace)}</a></div>` : ''}
           ${d.gps ? `<div class="muted">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}${d.alt ? ` · ${Math.round(d.alt)} m` : ''}</div>` : ''}</div>
           ${d.gps ? `<div class="minimap" id="vMap"${this.mapOpen ? '' : ' hidden'}></div>` : ''}` : ''}
         ${faces || Account.can('user') ? `<h3>${t('Personen')}${Account.can('user') ? ` <button class="link ai-redo mark-face" data-markface title="${t('Ein Gesicht selbst einrahmen, z.B. wenn es nicht erkannt wurde')}">${icon('face-plus')}<span>${t('Gesicht markieren')}</span></button>` : ''}${approveBtn}</h3>${faces ? `<div class="faces">${faces}</div>` : ''}` : ''}
@@ -3725,7 +3726,7 @@
   // the kinds of background work, as the chips of the time windows in the setup call them
   const WORK = [['scan', 'Einlesen'], ['thumbs', 'Vorschaubilder'], ['video', 'Videos optimieren'], ['faces', 'Gesichter'],
     ['ai', 'Beschreibungen'], ['ocr', 'Texterkennung'], ['speech', 'Spracherkennung'], ['metadata', 'Metadaten schreiben'],
-    ['dupes', 'Duplikate'], ['backup', 'Sicherung'], ['cache', 'Cache auslagern'], ['import', 'Import']];
+    ['dupes', 'Duplikate'], ['backup', 'Sicherung'], ['cache', 'Cache auslagern'], ['import', 'Import'], ['geo', 'Ortsnamen']];
   const workLabel = (job) => t(WORK.find(([k]) => k === job)?.[1] || job);
 
   let statusT = 0;
@@ -3836,6 +3837,7 @@
       if (s.aiMode === 'on') noAI = remote('ai', t('Beschreibungen'), t('Beschreibungen angehalten'));
       if (s.ocrMode && s.ocrMode !== 'off') noOCR = remote('ocr', t('Texterkennung'), t('Texterkennung angehalten'));
       if (s.speechOn) remote('speech', t('Spracherkennung'), t('Spracherkennung angehalten'));
+      if (s.geoOn && Account.can('admin')) remote('geo', t('Ortsnamen'), t('Ortsnamen angehalten'));
       if (s.checkOn && Account.can('admin')) remote('check', t('Bilder prüfen'), t('Bildprüfung angehalten'));
       if (s.xmpOn && Account.can('admin')) remote('xmp', t('In Dateien schreiben'), t('Schreiben in Dateien angehalten'));
       if (s.dupeMode === 'on' && Account.can('admin')) bar(t('Duplikate prüfen'), s.dupeDone, s.dupeTodo, 0, { job: 'dupes' });

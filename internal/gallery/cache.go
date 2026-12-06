@@ -102,7 +102,13 @@ func ImportCache(src, dst string, progress func(done, total int)) error {
 			return nil
 		})
 	}
-	for _, f := range []string{"index.gob.gz", "people.json", "favorites.json", "edits.json", "trash.json", "ai.json", "ocr.json", "speech.json", "marks.json", "notes.json", "cleanup.json", "dupes.json", "dupesigs.gob", "import.json", "roots.json"} {
+	names := []string{"index.gob.gz", "people.json", "favorites.json", "edits.json", "trash.json", "ai.json", "ocr.json", "speech.json", "marks.json", "notes.json", "cleanup.json", "dupes.json", "dupesigs.gob", "import.json", "roots.json", "cities1000.zip"}
+	if geo, _ := filepath.Glob(filepath.Join(src, "geo-*.json")); len(geo) > 0 { // place names asked online
+		for _, g := range geo {
+			names = append(names, filepath.Base(g))
+		}
+	}
+	for _, f := range names {
 		if exists(filepath.Join(src, f)) && !exists(filepath.Join(dst, f)) {
 			files = append(files, filepath.Join(src, f))
 		}

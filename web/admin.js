@@ -181,6 +181,7 @@
     const bulkHint = single ? '' : `placeholder="${esc(t('unverändert'))}"`;
     const clearBox = (name) => (single ? '' : `<label class="adm-clear"><input type="checkbox" name="${name}Clear"> ${esc(t('leeren'))}</label>`);
     const title = single ? t('Bearbeiten') : t('{n} Elemente bearbeiten', { n: num(ids.length) });
+    const geoOn = !!S.config.geo && S.config.geo !== 'off';
     const dlg = dialog(title, `<form class="adm-form" autocomplete="off">
       <div class="adm-f"><span class="lbl">${esc(t('Datum und Uhrzeit'))}${badge('taken')}</span>
         ${single ? `<input type="datetime-local" name="taken" value="${wall(d.taken)}" step="60">`
@@ -201,7 +202,10 @@
         <div class="adm-row2"><input name="category" list="admCats" value="${esc(d?.category || '')}" ${bulkHint}>${clearBox('category')}</div>
         <datalist id="admCats">${catList}</datalist></div>
       <div class="adm-f"><span class="lbl">${esc(t('Position'))}${badge('gps')}</span>
+        ${geoOn ? `<div class="adm-geo"><input name="geoq" type="search" enterkeyhint="search" placeholder="${esc(S.config.geo === 'online' ? t('Ort oder Adresse suchen, mit Enter') : t('Ort suchen'))}">
+          <div class="adm-geo-list"></div></div>` : ''}
         <div class="adm-map" id="admMap"></div>
+        <button type="button" class="link adm-geoplace" hidden></button>
         <div class="adm-row2"><input name="coords" placeholder="${esc(single ? t('Breite, Länge – oder auf die Karte tippen') : t('unverändert – auf die Karte tippen'))}" inputmode="decimal">
           <button type="button" class="btn" data-gpsclear>${esc(t('Entfernen'))}</button></div></div>
       ${single ? `<div class="adm-f"><span class="lbl">${esc(t('Text im Bild'))}${badge('desc')}</span><textarea name="desc" rows="4">${esc(d.desc || '')}</textarea></div>` : ''}
@@ -229,7 +233,7 @@
     const coords = f.coords;
     let map = null, mark = null;
     const fmt = (v) => (Math.round(v * 1e5) / 1e5).toString();
-    const setPos = (lat, lon, pan = false) => {
+    let setPos = (lat, lon, pan = false) => {
       gps = { lat, lon };
       coords.value = `${fmt(lat)}, ${fmt(lon)}`;
       coords.classList.remove('bad');
@@ -278,6 +282,65 @@
       $('#admMap', f).remove();
     }
     if (single && d.gps) coords.value = `${fmt(d.lat)}, ${fmt(d.lon)}`;
+
+    // place names: positions for a place or an address, the place name of a position
+    const geoPlace = $('.adm-geoplace', f);
+    const offerName = (name) => {
+      const cur = f.place.value.trim();
+      geoPlace.hidden = !name || cur.toLowerCase() === name.toLowerCase() || !!f.placeClear?.checked;
+      if (geoPlace.hidden) return;
+      geoPlace.textContent = t('Ort {p} übernehmen', { p: name });
+      geoPlace.onclick = () => { f.place.value = name; geoPlace.hidden = true; offerPos(); };
+    };
+    let nameReq = 0;
+    const nameOf = async (lat, lon) => {
+      if (!geoOn) return;
+      const n = ++nameReq;
+      const r = await api(`/api/admin/geo/name?lat=${lat}&lon=${lon}`).catch(() => null);
+      if (n === nameReq && gps && gps.lat === lat && gps.lon === lon) offerName(r?.name || '');
+    };
+    const setPos0 = setPos;
+    setPos = (lat, lon, pan) => { setPos0(lat, lon, pan); geoPlace.hidden = true; nameOf(lat, lon); };
+    if (single && d.gps && d.geoPlace) offerName(d.geoPlace);
+    const gq = f.geoq;
+    if (gq) {
+      const list = $('.adm-geo-list', f);
+      let found = [], timer = 0, req = 0;
+      const pick = (p) => {
+        setPos(p.lat, p.lon, false);
+        if (map) map.setView([p.lat, p.lon], Math.max(map.getZoom(), p.detail ? 16 : 13));
+        list.innerHTML = '';
+        gq.value = p.name;
+        if (!f.place.value.trim() && !f.placeClear?.checked) f.place.value = p.name; else offerName(p.name);
+        offerPos();
+      };
+      const search = async () => {
+        const q = gq.value.trim();
+        const n = ++req;
+        if (q.length < 2) { list.innerHTML = ''; found = []; return; }
+        const r = await api(`/api/admin/geo/search?q=${encodeURIComponent(q)}`).catch((e) => ({ places: [], error: e.message }));
+        if (n !== req) return;
+        found = r.places || [];
+        list.innerHTML = found.length ? found.map((p, i) => `<button type="button" data-gi="${i}">${esc(p.name)}<small>${esc(p.detail || [p.country, p.pop ? t('{n} Einwohner', { n: num(p.pop) }) : ''].filter(Boolean).join(' · '))}</small></button>`).join('')
+          : `<span class="muted small">${esc(r.error ? t(r.error) : t('Nichts gefunden'))}</span>`;
+      };
+      // what was found for another text is not picked any more; the online service is asked only
+      // on Enter (the public Nominatim allows no search while typing)
+      gq.addEventListener('input', () => {
+        clearTimeout(timer);
+        req++;
+        found = [];
+        list.innerHTML = '';
+        if (S.config.geo === 'online') return;
+        timer = setTimeout(search, 200);
+      });
+      gq.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        if (found[0]) pick(found[0]); else { clearTimeout(timer); search(); }
+      });
+      list.addEventListener('click', (e) => { const b = e.target.closest('[data-gi]'); if (b && found[+b.dataset.gi]) pick(found[+b.dataset.gi]); });
+    }
 
     const save = async () => {
       const body = { ids };

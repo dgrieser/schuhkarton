@@ -65,6 +65,17 @@ func (l *Library) Start(ctx context.Context) {
 	if l.xmpJob.on {
 		start(l.xmpLoop)
 	}
+	if l.geoJob.on {
+		start(l.geoLoop)
+	}
+	if l.opt.Geo.offline() { // the place list, once (a few seconds)
+		l.bg.Add(1)
+		go func() {
+			background.LowerThread()
+			defer l.bg.Done()
+			l.geoOffline()
+		}()
+	}
 	if !l.opt.Dupes.Off {
 		start(l.dupeLoop)
 	}

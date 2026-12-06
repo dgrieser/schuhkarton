@@ -356,6 +356,7 @@ func (l *Library) Scan(ctx context.Context) error {
 	l.kickCheck()
 	l.ocrJob.kick()
 	l.speechJob.kick()
+	l.geoJob.kick()
 	l.kickXMP()
 	if len(refresh) > 0 {
 		l.logf("scan: %d files decoded by their content now, described again", len(refresh))

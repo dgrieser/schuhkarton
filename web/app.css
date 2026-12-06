@@ -1761,6 +1761,23 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 .cl-pic img { width: 100%; height: 100%; object-fit: cover; }
 .cl-pic img.turned { transform: rotate(var(--turn)); }
 .cl-line { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 2px; }
+/* places from positions (cleanup.js) */
+.geo-sec { font-size: 16px; margin: 18px 0 10px; }
+.geo-g { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 12px; margin-bottom: 12px; }
+.geo-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+.geo-names { display: inline-flex; align-items: center; gap: 6px; }
+.geo-names .i { width: 16px; height: 16px; color: var(--muted); }
+.geo-btns { margin-left: auto; display: flex; gap: 8px; }
+.geo-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+.geo-g .cl-grid { padding-bottom: 0; }
+.geo-g .cl-th { padding: 4px; }
+.geo-off .cl-pic { opacity: .3; }
+.geo-more .cl-pic { font-weight: 600; color: var(--muted); }
+.adm-geo { position: relative; }
+.adm-geo-list { display: grid; gap: 2px; margin-top: 4px; }
+.adm-geo-list button { text-align: left; border: 0; background: none; color: var(--text); padding: 6px 8px; border-radius: 8px; cursor: pointer; font: inherit; }
+.adm-geo-list button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.adm-geo-list small { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* cleanup: one file at a time */
 .cl-full .qz-top .cl-back { margin: 0 -6px 0 -10px; }

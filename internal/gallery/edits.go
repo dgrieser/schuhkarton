@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -61,6 +62,10 @@ type Edit struct {
 	// Alone changes only these items, not their Live Photo videos too (undo
 	// puts each file back on its own).
 	Alone bool `json:"alone,omitempty"`
+	// NoPlaceOnly changes only files without a place name when the edit
+	// runs (place names from positions for imports: not over one given
+	// meanwhile).
+	NoPlaceOnly bool `json:"noPlaceOnly,omitempty"`
 }
 
 // EditResult reports what an admin operation did.
@@ -250,6 +255,20 @@ func (l *Library) EditItems(ids []string, e Edit) (EditResult, error) {
 	}
 	if len(items) == 0 {
 		return res, errors.New("keine Elemente")
+	}
+	if e.NoPlaceOnly {
+		if len(e.Before) == 0 {
+			items = slices.DeleteFunc(items, func(it *Item) bool { return hasPlace(it.Place) })
+		} else { // done again after a restart: the files it took then (their place is its own now)
+			took := map[string]bool{}
+			for _, b := range e.Before {
+				took[b.ID] = true
+			}
+			items = slices.DeleteFunc(items, func(it *Item) bool { return !took[it.ID] })
+		}
+		if len(items) == 0 {
+			return res, nil
+		}
 	}
 	var before []EditBefore
 	var names []string

@@ -105,6 +105,7 @@ func New(ctx context.Context, o Options) http.Handler {
 	s.trashRoutes(mux)
 	s.adminRoutes(mux, s.requireAdmin)
 	s.cleanupRoutes(mux, s.requireAdmin)
+	s.geoRoutes(mux, s.requireAdmin)
 	s.rulesRoutes(mux, s.requireAdmin)
 	if o.Setup != nil {
 		mux.Handle("/setup", o.Setup)
@@ -194,7 +195,7 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, r, map[string]any{
 		"title": c.UI.Title, "theme": c.UI.Theme, "mapTiles": c.UI.MapTiles, "mapAttribution": c.UI.MapAttribution,
-		"faces": c.Faces.Mode, "videoPreviews": c.Media.VideoPreviews, "transcode": c.Media.Transcode, "ai": c.AI.Mode, "ocr": c.AI.OCR, "speech": c.AI.Speech,
+		"faces": c.Faces.Mode, "videoPreviews": c.Media.VideoPreviews, "transcode": c.Media.Transcode, "ai": c.AI.Mode, "ocr": c.AI.OCR, "speech": c.AI.Speech, "geo": c.Geo.Mode,
 		"version": version.String(), "folders": len(c.Library.Folders),
 		"writeFiles": c.Library.WriteFiles, "writeMetadata": c.Library.WriteMetadata, "trashDays": c.Library.TrashDays,
 	})
@@ -229,7 +230,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		st.Import, st.Unreadable = nil, nil // folder paths and file errors are for admins
 		// that something failed shows to everybody, what exactly (addresses
 		// of services, paths) only to admins
-		for _, e := range []*string{&st.FaceErr, &st.AIError, &st.OCRError, &st.SpeechError, &st.XMPError, &st.CheckError, &st.RulesError} {
+		for _, e := range []*string{&st.FaceErr, &st.AIError, &st.OCRError, &st.SpeechError, &st.XMPError, &st.CheckError, &st.RulesError, &st.GeoError} {
 			if *e != "" {
 				*e = "Fehler"
 			}
@@ -376,6 +377,9 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 		res["crop"] = it.Crop
 	}
 	res["notes"] = notesOut(s.lib.NotesOf(it))
+	if g := s.lib.GeoPlace(it); g != "" {
+		res["geoPlace"] = g
+	}
 	if a := s.lib.AIOf(it); a != nil {
 		res["ai"] = map[string]any{"de": a.De, "en": a.En, "tagsDe": a.TagsDe, "tagsEn": a.TagsEn, "people": a.People, "model": a.Model}
 	}

@@ -90,6 +90,7 @@ type Options struct {
 	AI     AIOptions     // descriptions by a vision language model; empty Model: off
 	OCR    OCROptions    // text recognition; empty Model or Scope: off
 	Speech SpeechOptions // speech recognition in videos; empty Model: off
+	Geo    GeoOptions    // place names from positions (geo.go)
 	Dupes  DupeOptions   // the search for duplicates
 	// Cleanup: what counts as a small photo (cleanup.go)
 	Cleanup CleanupOptions
@@ -291,6 +292,14 @@ type Status struct {
 	SpeechError  string  `json:"speechError,omitempty"`
 	SpeechPaused int64   `json:"speechPausedUntil,omitempty"`
 	SpeechRate   float64 `json:"speechRate,omitempty"`
+	// Place names asked of an online service, progress like AI*.
+	GeoOn     bool    `json:"geoOn"`
+	GeoDone   int64   `json:"geoDone"`
+	GeoTodo   int64   `json:"geoTodo"`
+	GeoFail   int64   `json:"geoFail"`
+	GeoError  string  `json:"geoError,omitempty"`
+	GeoPaused int64   `json:"geoPausedUntil,omitempty"`
+	GeoRate   float64 `json:"geoRate,omitempty"`
 	// Writing what Schuhkarton knows into the files' metadata.
 	XMPOn    bool    `json:"xmpOn"`
 	XMPDone  int64   `json:"xmpDone"`
@@ -363,6 +372,8 @@ type Library struct {
 	speech    speechStore
 	speechJob remoteJob
 	xmpJob    remoteJob
+	geo       geoStore
+	geoJob    remoteJob   // asks the online service for place names
 	exifCfg   string      // exiftool config with the XMP-schuhkarton tags ("" without)
 	xmpMu     sync.Mutex  // xmpIdle, xmpFails
 	xmpIdle   []*exifTool // exiftool processes for writing, between files
@@ -511,6 +522,7 @@ func Open(opt Options) (*Library, error) {
 		l.kindWake = make(chan struct{}, 1)
 	}
 	l.loadCleanup()
+	l.initGeo()
 	l.loadOCR()
 	if o := opt.OCR; o.Model != "" && o.URL != "" && (o.Scope == "documents" || o.Scope == "all") {
 		l.ocrJob.client = newAIClient(AIOptions{URL: o.URL, Key: o.Key, Model: o.Model, Workers: o.Workers})
@@ -585,6 +597,11 @@ func (l *Library) Close() {
 		l.logf("background jobs still running, closing anyway")
 	}
 	l.saveIndex()
+	if l.geo.cache != nil {
+		if err := l.geo.cache.Save(); err != nil {
+			l.logf("place names: %v", err)
+		}
+	}
 	if err := l.people.lazy.flushStop(); err != nil {
 		l.logf("people.json: %v", err)
 	}
@@ -779,6 +796,13 @@ func (l *Library) Status() Status {
 		s.AIError, _ = l.aiJob.err.Load().(string)
 		s.AIPaused = l.aiJob.paused.Load()
 		s.AIRate = l.aiJob.rate.perHour(time.Now())
+	}
+	if j := &l.geoJob; j.on {
+		s.GeoOn = true
+		s.GeoDone, s.GeoTodo, s.GeoFail = j.done.Load(), j.todo.Load(), j.fail.Load()
+		s.GeoError, _ = j.err.Load().(string)
+		s.GeoPaused = j.paused.Load()
+		s.GeoRate = j.rate.perHour(time.Now())
 	}
 	s.OCRMode = "off"
 	if j := &l.ocrJob; j.client != nil {

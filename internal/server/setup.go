@@ -84,6 +84,10 @@ type SetupOptions struct {
 	Apply func(ctx context.Context, p Plan, progress func(Progress)) (link string, err error)
 	// Save writes the configuration file, one writer at a time (nil: Config.Save).
 	Save func(*config.Config) error
+	// GeoUserAgent names Schuhkarton to the place list download; GeoReload
+	// (settings page) loads the list into the running gallery afterwards.
+	GeoUserAgent string
+	GeoReload    func()
 }
 
 // Setup serves /setup and /api/setup/*.
@@ -91,6 +95,7 @@ type Setup struct {
 	o     SetupOptions
 	files fs.FS
 	prog  *ProgressBox
+	geoDL geoDownload
 }
 
 // NewSetup creates the wizard or settings handler.
@@ -116,6 +121,8 @@ func (s *Setup) Handler() http.Handler {
 	mux.HandleFunc("POST /api/setup/ai", s.guard(s.aiTest))
 	mux.HandleFunc("POST /api/setup/save", s.guard(s.save))
 	mux.HandleFunc("GET /api/setup/progress", s.guard(s.progress))
+	mux.HandleFunc("GET /api/setup/geo", s.guard(s.geoState))
+	mux.HandleFunc("POST /api/setup/geo/download", s.guard(s.geoFetch))
 	if s.o.Install {
 		mux.Handle("GET /assets/", http.StripPrefix("/assets/", assetHandler(s.files)))
 		mux.Handle("GET /favicon.ico", faviconHandler(s.files, func() config.UI { return s.o.Config().UI }))
@@ -579,6 +586,10 @@ func merge(cur, in *config.Config) *config.Config {
 			n.Dupes.SimilarMinutes = in.Dupes.SimilarMinutes
 		}
 	})
+	// a page without the section (older) keeps what is there
+	set("geo.mode", func() { n.Geo.Mode = cmp.Or(strings.TrimSpace(in.Geo.Mode), n.Geo.Mode) })
+	set("geo.url", func() { n.Geo.URL = cmp.Or(strings.TrimRight(strings.TrimSpace(in.Geo.URL), "/"), n.Geo.URL) })
+	set("geo.level", func() { n.Geo.Level = cmp.Or(strings.TrimSpace(in.Geo.Level), n.Geo.Level) })
 	set("ai.mode", func() { n.AI.Mode = in.AI.Mode })
 	set("ai.url", func() { n.AI.URL = strings.TrimRight(strings.TrimSpace(in.AI.URL), "/") })
 	set("ai.model", func() { n.AI.Model = strings.TrimSpace(in.AI.Model) })
