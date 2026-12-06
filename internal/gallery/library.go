@@ -164,6 +164,9 @@ type Item struct {
 	Size     int64
 	MTime    int64
 	Format   string // extension by the content when the name says another format (format.go)
+	// Added: when the file came into the library (unix seconds), by the
+	// import folder or found new by a scan; 0: before this was recorded
+	Added int64
 
 	Taken     int64 // wall-clock time of capture, stored as if it were UTC
 	TakenSrc  string
@@ -869,6 +872,10 @@ func (l *Library) loadIndex() {
 	}
 	if moved > 0 {
 		l.logf("index: metadata of %d videos goes into sidecars now", moved)
+		l.markDirty()
+	}
+	if n := l.addedFromImports(items); n > 0 {
+		l.logf("index: import date of %d files taken from the import folder's records", n)
 		l.markDirty()
 	}
 	l.setItems(items)

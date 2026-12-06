@@ -297,6 +297,7 @@ type term struct {
 	field string
 	words []string // alternatives
 	neg   bool
+	raw   string // the value as typed, lower case (importiert:2026-12-06)
 }
 
 func tokenize(q string) []string {
@@ -334,6 +335,9 @@ var fieldAlias = map[string]string{
 	"ki": "ai", "ai": "ai", "beschreibung": "ai", "description": "ai",
 	// notes by people with an account
 	"notiz": "note", "notizen": "note", "note": "note", "notes": "note",
+	// when files came into the library (Item.Added)
+	"importiert": "added", "import": "added", "hinzugefügt": "added", "hinzugefugt": "added",
+	"imported": "added", "added": "added",
 }
 
 // enWords maps English search words to the German words the index holds
@@ -367,6 +371,7 @@ func parseQuery(q string) []term {
 		if w == "" {
 			continue
 		}
+		t.raw = strings.ToLower(strings.TrimSpace(tok))
 		if t.field == "month" {
 			if n := atoi(w); n >= 1 && n <= 12 {
 				w = fold(monthsDE[n])
@@ -412,8 +417,18 @@ func (l *Library) Search(q, user, lang string) []Hit {
 			people[id] += " " + fn
 		}
 	}
+	items := l.Items()
+	// importiert: the spans asked for (latest: the day of the newest import)
+	spans := map[string]addedSpan{}
+	for _, t := range terms {
+		if t.field == "added" {
+			if _, ok := spans[t.raw]; !ok {
+				spans[t.raw] = addedSpanOf(t.raw, time.Now(), latestAdded(items))
+			}
+		}
+	}
 	var hits []Hit
-	for _, it := range l.Items() {
+	for _, it := range items {
 		if it.LivePhoto != "" {
 			continue
 		}
@@ -430,6 +445,12 @@ func (l *Library) Search(q, user, lang string) []Hit {
 		match := func(t term) (float64, string) {
 			if t.field == "kind" && extra != "" && contains(extra, t.words) {
 				return 5, ""
+			}
+			if t.field == "added" {
+				if spans[t.raw].has(it.Added) {
+					return 5, ""
+				}
+				return 0, ""
 			}
 			return matchTerm(d, people[it.ID], it, t)
 		}
@@ -801,7 +822,8 @@ var dateWordsEN = []struct{ typ, label, query string }{
 }
 
 // prefixEN translates the German field prefixes of generated queries.
-var prefixEN = map[string]string{"ort:": "place:", "kamera:": "camera:", "jahr:": "year:", "monat:": "month:", "kategorie:": "category:"}
+var prefixEN = map[string]string{"ort:": "place:", "kamera:": "camera:", "jahr:": "year:", "monat:": "month:", "kategorie:": "category:",
+	"importiert:": "imported:"}
 
 func localize(prefix, lang string) string {
 	if lang == "en" {
@@ -851,6 +873,93 @@ type Facets struct {
 	Places     []facet `json:"places"`
 	Cameras    []facet `json:"cameras"`
 	Categories []facet `json:"categories"`
+	Imports    []facet `json:"imports"` // days files came into the library, newest first
+}
+
+// maxImportDays is how many import days the filter panel offers.
+const maxImportDays = 12
+
+// addedSpan is a time span of Item.Added: from (inclusive) to to
+// (exclusive, 0: open); ok false matches nothing.
+type addedSpan struct {
+	from, to int64
+	ok       bool
+}
+
+func (s addedSpan) has(added int64) bool {
+	return s.ok && added != 0 && added >= s.from && (s.to == 0 || added < s.to)
+}
+
+// addedSpanOf reads the value of importiert: a date (2026, 2026-12,
+// 2026-12-06, 6.12.2026), heute/today, gestern/yesterday, woche/week (the
+// last 7 days), monat/month (the last 30 days) or letzter/latest (the day
+// of the newest import), in local time.
+func addedSpanOf(v string, now time.Time, latest int64) addedSpan {
+	day := func(t time.Time) time.Time { return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location()) }
+	span := func(from, to time.Time) addedSpan { return addedSpan{from.Unix(), to.Unix(), true} }
+	switch v {
+	case "heute", "today":
+		return span(day(now), day(now).AddDate(0, 0, 1))
+	case "gestern", "yesterday":
+		return span(day(now).AddDate(0, 0, -1), day(now))
+	case "woche", "week", "7tage", "7days":
+		return addedSpan{now.AddDate(0, 0, -7).Unix(), 0, true}
+	case "monat", "month", "30tage", "30days":
+		return addedSpan{now.AddDate(0, 0, -30).Unix(), 0, true}
+	case "letzter", "letzte", "neueste", "last", "latest":
+		if latest == 0 {
+			return addedSpan{}
+		}
+		d := day(time.Unix(latest, 0).In(now.Location()))
+		return span(d, d.AddDate(0, 0, 1))
+	}
+	for _, f := range []struct {
+		layout string
+		y, m   int // the length of the span
+		d      int
+	}{{"2006-01-02", 0, 0, 1}, {"2.1.2006", 0, 0, 1}, {"2006-01", 0, 1, 0}, {"1.2006", 0, 1, 0}, {"2006", 1, 0, 0}} {
+		if t, err := time.ParseInLocation(f.layout, v, now.Location()); err == nil {
+			return span(t, t.AddDate(f.y, f.m, f.d))
+		}
+	}
+	return addedSpan{}
+}
+
+// latestAdded is the newest import time of the items search shows (not
+// the video halves of Live Photos; 0: none known).
+func latestAdded(items []*Item) int64 {
+	var m int64
+	for _, it := range items {
+		if it.LivePhoto == "" && it.Added > m {
+			m = it.Added
+		}
+	}
+	return m
+}
+
+// importDays counts the items per local day they came into the library,
+// newest first, at most n days.
+func importDays(items []*Item, lang string, n int) []facet {
+	count := map[string]int{}
+	for _, it := range items {
+		if it.Added == 0 || it.LivePhoto != "" {
+			continue
+		}
+		count[time.Unix(it.Added, 0).Format("2006-01-02")]++
+	}
+	days := make([]string, 0, len(count))
+	for d := range count {
+		days = append(days, d)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(days)))
+	if len(days) > n {
+		days = days[:n]
+	}
+	out := make([]facet, 0, len(days))
+	for _, d := range days {
+		out = append(out, facet{Type: "importiert", Label: d, Query: localizeQuery("importiert:"+d, lang), Count: count[d]})
+	}
+	return out
 }
 
 // Facets returns the values the filter panel offers, most items first
@@ -872,6 +981,7 @@ func (l *Library) Facets(lang string) Facets {
 		}
 	}
 	sort.Slice(f.Years, func(a, b int) bool { return f.Years[a].Label > f.Years[b].Label })
+	f.Imports = importDays(l.Items(), lang, maxImportDays)
 	if len(f.Cameras) > 20 {
 		f.Cameras = f.Cameras[:20]
 	}

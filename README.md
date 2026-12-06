@@ -20,7 +20,9 @@ or another one.
 - **Syntax for power users:** `ort:`, `person:`, `jahr:2019`, `monat:juni`,
   `jahreszeit:sommer`, `wochentag:samstag`, `tag:wochenende|werktag`,
   `tageszeit:abends`, `typ:video|live|selfie|screenshot|panorama|text|gesprochen|gps|favorit`,
-  `kamera:`, `kategorie:`, `album:`, `text:`, `datum:2018-06`; `-` excludes
+  `kamera:`, `kategorie:`, `album:`, `text:`, `datum:2018-06`,
+  `importiert:heute|gestern|woche|monat|letzter|2026-12-06` (when files came
+  into the library); `-` excludes
   (`-typ:screenshot`), quotes group words (`ort:"Porta Westfalica"`).
 - **Viewer:** zoom (wheel, pinch, double tap), swipe, slideshow, filmstrip, and
   details with a mini map, camera data, people and the full picture text. Also
@@ -570,6 +572,15 @@ when one half comes later, up to a year, as long as the first one is still in
 the library), emptied
 subfolders are removed, and files that are no photos or videos stay in the
 import folder. The import folder must not lie inside a library folder.
+
+Schuhkarton keeps the day each file came into the library, through the
+import folder or found new by a scan (a file moved outside Schuhkarton keeps
+its day). The filter panel lists the latest import days under *Importiert*,
+and the search takes `importiert:` (`imported:`): a day (`2026-12-06`,
+`6.12.2026`), a month (`2026-12`) or a year, `heute`/`today`,
+`gestern`/`yesterday`, `woche`/`week` (the last 7 days), `monat`/`month`
+(the last 30 days) and `letzter`/`latest` (the day of the newest import).
+Files that were there before this was recorded have no import day.
 
 ## Image descriptions (optional)
 

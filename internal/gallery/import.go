@@ -75,6 +75,34 @@ func (l *Library) loadImportStems() {
 	}
 }
 
+// addedFromImports gives files imported before the import date was kept in
+// the index (Item.Added) the time of their import from import.json; it
+// returns how many it set.
+func (l *Library) addedFromImports(items []*Item) int {
+	b, err := os.ReadFile(filepath.Join(l.opt.CacheDir, "import.json"))
+	if err != nil {
+		return 0
+	}
+	var stems map[string]stemChoice
+	if json.Unmarshal(b, &stems) != nil {
+		return 0
+	}
+	at := map[string]int64{}
+	for _, c := range stems {
+		if c.ID != "" && !c.At.IsZero() {
+			at[c.ID] = c.At.Unix()
+		}
+	}
+	n := 0
+	for _, it := range items {
+		if t, ok := at[it.ID]; ok && it.Added == 0 {
+			it.Added = t
+			n++
+		}
+	}
+	return n
+}
+
 func (l *Library) saveImportStems() {
 	j := &l.importJob
 	if !j.dirty.CompareAndSwap(true, false) {
