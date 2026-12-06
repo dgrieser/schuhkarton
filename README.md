@@ -582,6 +582,48 @@ and the search takes `importiert:` (`imported:`): a day (`2026-12-06`,
 (the last 30 days) and `letzter`/`latest` (the day of the newest import).
 Files that were there before this was recorded have no import day.
 
+With [place names](#place-names-optional) on, imported files without a place
+(no place folder, no `XMP-photoshop:City`) get the place of their GPS position
+before they are filed: an edit like one by hand, in the history and undoable.
+Online, the service is asked only inside the background windows of *Ortsnamen*;
+outside them only spots it answered before count.
+
+## Place names (optional)
+
+`geo.mode` (*Einstellungen → Orte*) names the places of photos with a GPS
+position and finds positions for place names:
+
+- `offline`: the GeoNames list of places with at least 1000 inhabitants
+  (`cities1000.zip`, about 10 MB, data by GeoNames under CC BY 4.0). It is
+  downloaded once into the cache folder, with the button on the settings page
+  or `schuhkarton geo download`, and nothing is sent anywhere (it takes about
+  50 MB of memory while Schuhkarton runs). A position gets
+  the nearest place within 25 km.
+- `online`: a Nominatim service (`geo.url`, the public one of OpenStreetMap
+  or an own one). More precise, parts of towns and addresses too. Positions
+  are sent there, once per spot of about 100 m (the answers stay in
+  `geo-*.json`, one file per service and language). The public service allows one request per second, so the
+  first pass over many photos takes hours; it runs in the background windows
+  of *Ortsnamen* (`geo`).
+
+`geo.level` is `town` (city, town or village) or `district` (parts of towns
+too). The place of a position:
+
+- is searched along with the place (`ort:Hüllhorst` also finds the photos
+  taken there inside a folder named after the next town);
+- shows in the details as *Ort laut GPS* when it differs;
+- becomes the place of imported files without one (see
+  [Import folder](#import-folder));
+- can be taken over for files already there under *Aufräumen → Orte aus GPS*:
+  the files are grouped by their place now and the one of their position,
+  those without a place first. A group is taken over as a whole or with some
+  photos left out; that is an edit (history, undo), and the filing rules
+  move the files when they file after edits. Nothing changes on its own.
+
+In the edit dialog a search above the map finds a place (online also an
+address, asked on Enter: the public service allows no search while typing): picking it sets the position, and the place when it is empty.
+Tapping the map offers the place name of that spot.
+
 ## Image descriptions (optional)
 
 An AI model can describe every photo: one or two sentences and 8–20 tags,
@@ -962,6 +1004,10 @@ dupes:
   mode: "on"                  # search for duplicates; off
   sensitivity: normal         # strict, normal, loose
   similar_minutes: 10         # a series: photos at most this far apart
+geo:                          # place names from GPS positions (optional)
+  mode: "off"                 # off, offline (GeoNames list in the cache folder) or online (Nominatim)
+  url: https://nominatim.openstreetmap.org   # online: the public service or an own one
+  level: town                 # town (city, town, village) or district (also parts of towns)
 cleanup:
   small_width: 500            # Aufräumen → Kleine Bilder: photos narrower than this
   small_height: 500           # and lower than this (pixels)
@@ -1036,7 +1082,7 @@ Originals change only when an admin edits, rotates, moves or deletes them
 written into their metadata (see [Metadata in the files](#metadata-in-the-files)). Everything derived lives in the cache:
 `index.gob.gz`, `thumbs/` (thumbnails, previews, video previews, transcodes),
 `faces/` (crops), `people.json` (names, nicknames and kinds), `favorites.json` (per account),
-`edits.json` (admin edits), `trash.json`, `ai.json` (descriptions), `ocr.json` (text in pictures), `speech.json` (spoken text), `exiftool.config` (the XMP-schuhkarton tags), `notes.json`, `marks.json` (per account), `dupes.json` (hashes), `cleanup.json` (picture checks, photos left as they are), `token`. One process per cache; a second one refuses to start. Accounts are
+`edits.json` (admin edits), `trash.json`, `ai.json` (descriptions), `ocr.json` (text in pictures), `speech.json` (spoken text), `exiftool.config` (the XMP-schuhkarton tags), `notes.json`, `marks.json` (per account), `dupes.json` (hashes), `cleanup.json` (picture checks, photos left as they are), `cities1000.zip` (place list, geo offline), `geo-*.json` (place names, geo online), `token`. One process per cache; a second one refuses to start. Accounts are
 not in the cache but in `users.json` next to the settings.
 
 Any folder layout works; Schuhkarton never sorts or renames files on its own.

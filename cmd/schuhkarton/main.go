@@ -31,6 +31,7 @@ import (
 	"github.com/dgrieser/schuhkarton/internal/backup"
 	"github.com/dgrieser/schuhkarton/internal/config"
 	"github.com/dgrieser/schuhkarton/internal/gallery"
+	"github.com/dgrieser/schuhkarton/internal/geo"
 	"github.com/dgrieser/schuhkarton/internal/helper"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 	"github.com/dgrieser/schuhkarton/internal/server"
@@ -49,6 +50,7 @@ Aufruf:
   schuhkarton doctor                          Einstellungen, Ordner und Werkzeuge prüfen
   schuhkarton config [path]                   gültige Einstellungen bzw. Pfad der Datei zeigen
   schuhkarton models download [-dir DIR]      Gesichtsmodelle laden (nur ohne Container nötig)
+  schuhkarton geo download [-dir DIR]         Ortsliste für geo.mode offline laden (GeoNames, CC BY 4.0)
   schuhkarton user list|add|passwd|approve|role|disable|enable|del NAME [admin|user]
                                               Konten verwalten (z.B. "user add Anna admin")
   schuhkarton version
@@ -80,7 +82,7 @@ func main() {
 	cmd := "serve"
 	if len(args) > 0 {
 		switch args[0] {
-		case "serve", "index", "worker", "doctor", "config", "models", "user", "version", "help":
+		case "serve", "index", "worker", "doctor", "config", "models", "geo", "user", "version", "help":
 			cmd, args = args[0], args[1:]
 		case "-h", "--help", "-help":
 			cmd = "help"
@@ -103,6 +105,8 @@ func main() {
 		err = runConfig(args)
 	case "models":
 		err = runModels(args)
+	case "geo":
+		err = runGeo(args)
 	case "user":
 		err = runUser(args)
 	default:
@@ -272,10 +276,29 @@ func libOptions(cfg *config.Config) gallery.Options {
 		Rules:       ruleSet(cfg),
 		Window:      cfg.Window(),
 		Import:      importOptions(cfg),
+		Geo:         geoOptions(cfg),
 		Dupes: gallery.DupeOptions{Off: cfg.Dupes.Mode == "off", Sensitivity: cfg.Dupes.Sensitivity,
 			SimilarWindow: time.Duration(cfg.Dupes.SimilarMinutes) * time.Minute},
 		Cleanup: gallery.CleanupOptions{SmallWidth: cfg.Cleanup.SmallWidth, SmallHeight: cfg.Cleanup.SmallHeight},
 	}
+}
+
+// geoOptions: place names from positions.
+func geoOptions(cfg *config.Config) gallery.GeoOptions {
+	if cfg.Geo.Mode == "off" {
+		return gallery.GeoOptions{}
+	}
+	lang := cfg.UI.Language
+	if lang == "" || lang == "auto" {
+		lang = "de"
+	}
+	return gallery.GeoOptions{Mode: cfg.Geo.Mode, URL: cfg.Geo.URL, Level: cfg.Geo.Level, UserAgent: geoUserAgent(), Lang: lang}
+}
+
+// geoUserAgent names Schuhkarton to the online service and the download,
+// as the public Nominatim asks.
+func geoUserAgent() string {
+	return "Schuhkarton/" + version.String() + " (+https://github.com/dgrieser/schuhkarton)"
 }
 
 // importOptions: the import folder and the library folder it fills.
@@ -372,6 +395,7 @@ func runServe(cmd string, args []string) error {
 		token := r.setupToken
 		r.sw.Set(server.NewSetup(server.SetupOptions{
 			Install: true, Token: token, Users: users, Config: r.config, Listen: r.addr, WebDir: r.webDir, Apply: r.apply, Save: r.save, Progress: r.prog,
+			GeoUserAgent: geoUserAgent(), GeoReload: r.geoReload,
 		}).Handler())
 		fmt.Fprintf(os.Stderr, "\nSchuhkarton ist noch nicht eingerichtet. Diesen Link öffnen, um Ordner, Speicher und Gesichtserkennung festzulegen:\n\n")
 		for _, u := range pageURLs(r.addr(), cfg.Server.PublicURL, cfg.Server.TLSCert != "") {
@@ -631,13 +655,25 @@ func (r *runner) start(cfg *config.Config) error {
 		}
 	}
 	settings := server.NewSetup(server.SetupOptions{Config: r.config, Listen: r.addr, WebDir: r.webDir, Apply: r.apply, Save: r.save,
-		AccessLink: r.accessLink, Progress: r.prog, Users: r.users, Token: r.setupToken}).Handler()
+		AccessLink: r.accessLink, Progress: r.prog, Users: r.users, Token: r.setupToken,
+		GeoUserAgent: geoUserAgent(), GeoReload: r.geoReload}).Handler()
 	h := server.New(ctx, server.Options{Lib: lib, Config: cfg, Token: token, WebDir: r.webDir, Setup: settings, Backup: br, Users: r.users})
 	r.mu.Lock()
 	r.cfg, r.lib, r.cancel, r.token = cfg, lib, cancel, token
 	r.mu.Unlock()
 	r.sw.Set(h)
 	return nil
+}
+
+// geoReload loads the place list into the gallery running now (a download
+// may end after a restart).
+func (r *runner) geoReload() {
+	r.mu.Lock()
+	lib := r.lib
+	r.mu.Unlock()
+	if lib != nil {
+		lib.GeoReload()
+	}
 }
 
 func (r *runner) stop() {
@@ -1095,6 +1131,34 @@ func runConfig(args []string) error {
 		return err
 	}
 	os.Stdout.Write(b)
+	return nil
+}
+
+func runGeo(args []string) error {
+	if len(args) == 0 || args[0] != "download" {
+		return errors.New("Aufruf: schuhkarton geo download [-dir DIR]")
+	}
+	f := newFlags("geo download")
+	dir := f.fs.String("dir", "", "Zielordner (Standard: der Cache-Ordner)")
+	cfg, err := f.load(args[1:])
+	if err != nil {
+		return err
+	}
+	d := firstNonEmpty(*dir, cfg.Cache.Dir)
+	log.Printf("Ortsliste: %s nach %s", geo.DataURL, d)
+	last := time.Now()
+	err = geo.Download(context.Background(), d, geoUserAgent(), func(done, total int64) {
+		if time.Since(last) > 2*time.Second {
+			last = time.Now()
+			if total > 0 {
+				log.Printf("  %d %%", done*100/total)
+			}
+		}
+	})
+	if err != nil {
+		return err
+	}
+	log.Printf("fertig: %s (Daten: %s)", filepath.Join(d, geo.DataFile), geo.Attribution)
 	return nil
 }
 

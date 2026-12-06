@@ -52,6 +52,7 @@ const (
 	JobBackup   = "backup"   // backups
 	JobCache    = "cache"    // moving large cache files to the overflow folder
 	JobImport   = "import"   // filing the import folder
+	JobGeo      = "geo"      // asking an online service for place names
 )
 
 // Job is one kind of background work with its name in the settings.
@@ -71,6 +72,7 @@ var Jobs = []Job{
 	{JobBackup, "Sicherung"},
 	{JobCache, "Cache auslagern"},
 	{JobImport, "Import"},
+	{JobGeo, "Ortsnamen"},
 }
 
 // jobAliases are names of kinds of work that were split up: "media" (until

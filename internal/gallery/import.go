@@ -370,6 +370,8 @@ func (l *Library) importOnce(ctx context.Context) error {
 				break
 			}
 		}
+		// files without a place name get the one of their position
+		ids = l.geoImport(ctx, ids)
 		// file them by the rules (in the background, like edits)
 		if c := l.rules.Load(); c != nil && len(c.List) > 0 {
 			l.queueRules(ids, "Import")

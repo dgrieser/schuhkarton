@@ -26,7 +26,7 @@
     if (!on && busyN > 0 && --busyN === 0) { clearTimeout(busyT); $('.activity')?.classList.remove('on'); }
   };
   // quiet: polls (progress of saving, backup) and the first load do not count
-  const QUIET = /^\/api\/(setup\/(progress|state)|backup$|status$)/; // state: the page shows its own loader
+  const QUIET = /^\/api\/(setup\/(progress|state|geo)|backup$|status$)/; // state: the page shows its own loader
   async function api(path, body, method) {
     const quiet = QUIET.test(path);
     if (!quiet) busy(true);
@@ -110,7 +110,7 @@
   // the kinds of background work a window can allow (schedule.Jobs)
   const JOBS = [['scan', 'Einlesen'], ['thumbs', 'Vorschaubilder'], ['video', 'Videos optimieren'], ['faces', 'Gesichter'], ['ai', 'Beschreibungen'], ['ocr', 'Texterkennung'],
     ['speech', 'Spracherkennung'], ['metadata', 'Metadaten schreiben'], ['dupes', 'Duplikate'], ['backup', 'Sicherung'],
-    ['cache', 'Cache auslagern'], ['import', 'Import']];
+    ['cache', 'Cache auslagern'], ['import', 'Import'], ['geo', 'Ortsnamen']];
   // as the server reads them: any case, spaces around, each once
   // "media" (until 1.2.5) is the thumbnails, the videos and the faces together
   const normJobs = (jobs) => [...new Set((jobs || []).flatMap((j) => { const k = String(j).trim().toLowerCase(); return k === 'media' ? ['thumbs', 'video', 'faces'] : [k]; }))].filter((k) => JOBS.some(([x]) => x === k));
@@ -209,6 +209,7 @@
       { id: 'speicher', title: t('Speicher'), render: renderStorage, ok: () => !!C.cache.dir && windowsOK() && cacheCapOK() },
       { id: 'gesichter', title: t('Gesichter'), render: renderFaces, ok: () => C.faces.mode !== 'remote' || !!C.faces.url },
       { id: 'ki', title: t('KI'), render: renderAI, ok: () => !aiUsed() || (/^https?:\/\//.test(C.ai.url || '') && (C.ai.mode !== 'on' || !!C.ai.model) && (!ocrOn() || !!C.ai.ocr_model) && (!speechOn() || !!C.ai.speech_model)) },
+      { id: 'orte', title: t('Orte'), render: renderGeo, ok: () => C.geo.mode !== 'online' || /^https?:\/\//.test(C.geo.url || '') },
       { id: 'sicherung', title: t('Sicherung'), render: renderBackup, ok: () => true },
       { id: 'zugriff', title: t('Zugriff'), render: renderAccess, ok: () => /:\d+$/.test(C.server.listen) },
       S.needAdmin ? { id: 'konto', title: t('Admin'), render: renderAdmin, ok: adminOK }
@@ -1043,6 +1044,74 @@
   }
 
   // --- step 4: backup ---------------------------------------------------------------
+  // place names from positions, and positions for place names and addresses
+  let geoDL = null; // state of the place list download (GET /api/setup/geo)
+  let geoT = 0;
+  function renderGeo(el) {
+    const g = C.geo;
+    const choice = (v, title, text) => `<label class="choice ${g.mode === v ? 'on' : ''}"><input type="radio" name="geom" value="${v}" ${g.mode === v ? 'checked' : ''} ${dis('geo.mode')}>
+      <b>${title}</b><span class="muted">${text}</span></label>`;
+    el.innerHTML = `
+      <section class="card">
+        <h2>${t('Ortsnamen aus der Position?')}</h2>
+        <p class="muted">${t('Fotos mit GPS-Position bekommen den Namen des Ortes, an dem sie entstanden sind: die Suche findet sie darunter, neue Fotos aus dem Import-Ordner bekommen ihn als Ort, und unter Aufräumen lassen sich Orte für vorhandene Fotos übernehmen. Im Bearbeiten-Dialog findet die Suche Orte (online auch Adressen) für die Position.')}</p>
+        <div class="choices">
+          ${choice('off', t('Aus'), t('Keine Ortsnamen aus Positionen.'))}
+          ${choice('offline', t('Offline'), t('Liste aller Orte ab 1000 Einwohnern (GeoNames, etwa 10 MB), einmal geladen. Es wird nichts verschickt.'))}
+          ${choice('online', t('Online'), t('Ein Nominatim-Dienst (OpenStreetMap): genauer, auch Ortsteile und Adressen. Die Positionen werden dorthin geschickt, je Stelle einmal.'))}
+        </div>${lockNote('geo.mode')}
+      </section>
+      ${g.mode === 'off' ? '' : `<section class="card">
+        <h2>${t('Wie genau')}</h2>
+        <label class="field"><span>${t('Ortsnamen')}</span><select id="glevel" ${dis('geo.level')}>
+          <option value="town" ${g.level !== 'district' ? 'selected' : ''}>${t('Stadt oder Dorf')}</option>
+          <option value="district" ${g.level === 'district' ? 'selected' : ''}>${t('Auch Ortsteile')}</option>
+        </select>${lockNote('geo.level')}</label>
+        ${g.mode === 'online' ? `<label class="field"><span>${t('Adresse des Dienstes')}</span><input id="gurl" value="${esc(g.url || '')}" placeholder="https://nominatim.openstreetmap.org" spellcheck="false" ${dis('geo.url')}>${lockNote('geo.url')}
+          ${fieldHelp(t('Der öffentliche Dienst erlaubt eine Anfrage pro Sekunde: viele Fotos brauchen anfangs Stunden. Die Anfragen laufen in den Zeitfenstern der Hintergrundarbeit (Ortsnamen).'))}</label>` : ''}
+      </section>`}
+      ${g.mode === 'offline' ? `<section class="card">
+        <h2>${t('Ortsliste')}</h2>
+        <div class="stat" id="gstat"></div>
+        <div class="addrow"><button class="btn" id="gdl">${t('Ortsliste laden')}</button></div>
+        <p class="muted small">${t('Daten: {a}. Auch auf der Kommandozeile: {c}', { a: 'GeoNames (geonames.org), CC BY 4.0', c: '<code>schuhkarton geo download</code>' })}</p>
+      </section>` : ''}`;
+    for (const r of $$('input[name=geom]', el)) r.onchange = () => { C.geo.mode = r.value; renderGeo(el); validate(); };
+    const lv = $('#glevel', el);
+    if (lv) lv.onchange = () => { C.geo.level = lv.value; };
+    const url = $('#gurl', el);
+    if (url) url.oninput = () => { C.geo.url = url.value.trim(); validate(); };
+    const stat = $('#gstat', el);
+    if (!stat) return;
+    const draw = () => {
+      const d = geoDL || {};
+      const b = $('#gdl', el);
+      if (d.running) {
+        stat.innerHTML = `<span>${t('Lädt …')} ${d.total > 0 ? `${Math.round((d.done / d.total) * 100)} %` : bytes(d.done || 0)}</span>`;
+      } else if (d.error) {
+        stat.innerHTML = `<span class="bad">${icon('warn')}${esc(d.error)}</span>`;
+      } else if (d.data) {
+        stat.innerHTML = `<span class="good">${icon('check')}${t('Vorhanden')} · ${bytes(d.size)} · ${new Date(d.time * 1000).toLocaleDateString()}</span>`;
+      } else {
+        stat.innerHTML = `<span class="bad">${icon('warn')}${t('Noch nicht geladen: ohne Ortsliste keine Ortsnamen.')}</span>`;
+      }
+      if (b) { b.disabled = !!d.running; b.textContent = d.data ? t('Neu laden') : t('Ortsliste laden'); }
+    };
+    const poll = async () => {
+      clearTimeout(geoT);
+      geoDL = await api(`/api/setup/geo?dir=${encodeURIComponent(C.cache.dir || '')}`).catch((e) => ({ error: e.message }));
+      if (!document.body.contains(stat)) return;
+      draw();
+      if (geoDL.running) geoT = setTimeout(poll, 700);
+    };
+    $('#gdl', el).onclick = async () => {
+      await api('/api/setup/geo/download', { dir: C.cache.dir || '' }).catch((e) => { geoDL = { error: e.message }; });
+      poll();
+    };
+    draw();
+    poll();
+  }
+
   function renderBackup(el) {
     const b = C.backup;
     const on = !!b.dir;
@@ -1345,6 +1414,7 @@
             C.ai.mode === 'on' ? `${t('Beschreibungen')}: ${esc(C.ai.model)} (${(C.ai.languages || []).join(', ')})` : '',
             ocrOn() ? `${t('Texterkennung')}: ${esc(C.ai.ocr_model)} (${C.ai.ocr === 'all' ? t('alle Fotos') : t('Dokumente')})` : '',
             speechOn() ? `${t('Spracherkennung')}: ${esc(C.ai.speech_model)}${C.ai.speech_fallback ? ` + ${esc(C.ai.speech_fallback)}` : ''}` : ''].filter(Boolean).join(' · '))}
+          ${row(t('Orte'), C.geo.mode === 'off' ? t('aus') : `${C.geo.mode === 'online' ? `${t('online')} ${esc(C.geo.url)}` : t('offline (GeoNames)')} · ${C.geo.level === 'district' ? t('auch Ortsteile') : t('Stadt oder Dorf')}`)}
           ${row(t('Sicherung'), C.backup.dir ? `${esc(C.backup.dir)} <span class="muted">${{ '1h': t('stündlich'), '24h': t('täglich'), '168h': t('wöchentlich'), '0': t('auf Knopfdruck') }[C.backup.interval] || esc(C.backup.interval)}</span>` : t('aus'))}
           ${row(t('Adresse'), esc(C.server.listen) + (tokenMode === 'off' ? ` · ${t('ohne Schlüssel')}` : tokenMode === 'new' ? ` · ${t('neuer Schlüssel')}` : ''))}
           ${row(t('Konten'), [S.needAdmin ? `${t('Admin')}: ${esc(admin.name)}` : '', C.access.anonymous ? t('ansehen ohne Konto') : t('nur mit Konto'), C.access.register ? t('Registrieren mit Freigabe') : t('Konten nur durch Admins')].filter(Boolean).join(' · '))}
@@ -1465,6 +1535,8 @@
     C.library.folders ||= [];
     C.library.exclude ||= [];
     C.access ||= { anonymous: true, register: true };
+    C.geo ||= { mode: 'off', url: 'https://nominatim.openstreetmap.org', level: 'town' };
+    C.geo.mode ||= 'off';
     C.ai ||= { mode: 'off', url: MITTWALD, model: 'Qwen3.8-27B-NVFP4', workers: 2, languages: ['de', 'en'] };
   }
   window.skTranslate?.();

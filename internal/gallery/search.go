@@ -108,6 +108,7 @@ type searchIndex struct {
 	noteVer int64
 	ocrVer  int64
 	spVer   int64 // speech
+	geoVer  int64 // place names from positions
 	docs    map[string]*doc
 	tags    map[string]map[string]int // language -> AI tag -> photos
 	facets  []facet
@@ -171,7 +172,7 @@ func (l *Library) buildDoc(it *Item) *doc {
 	d := &doc{
 		name:  fold(name),
 		album: fold(l.opt.Roots[it.Root].Name + "/" + it.Album),
-		place: fold(it.Place),
+		place: fold(placeText(it.Place, l.GeoPlace(it))),
 		cat:   fold(it.Category),
 		date:  date,
 		cam:   fold(it.Make + " " + it.Model + " " + it.Lens),
@@ -231,12 +232,13 @@ func (l *Library) index() *searchIndex {
 	noteVer := l.notes.ver.Load()
 	ocrVer := l.ocr.ver.Load()
 	spVer := l.speech.ver.Load()
+	geoVer := l.geo.ver.Load()
 	// new descriptions reach the docs right away (updateAI); the tag list
 	// for suggestions is refreshed at most once a minute. Notes count at once.
 	// new texts reach the docs right away too (updateText); forgotten ones
 	// (recognize again) need a rebuild, also at most once a minute.
 	if si.ver == ver && si.noteVer == noteVer && (si.aiVer == aiVer || time.Since(si.builtAt) < time.Minute) &&
-		((si.ocrVer == ocrVer && si.spVer == spVer) || time.Since(si.builtAt) < time.Minute) {
+		((si.ocrVer == ocrVer && si.spVer == spVer && si.geoVer == geoVer) || time.Since(si.builtAt) < time.Minute) {
 		return si
 	}
 	docs := make(map[string]*doc, len(items))
@@ -282,7 +284,7 @@ func (l *Library) index() *searchIndex {
 	add(years, "jahr", "jahr:")
 	sort.Slice(facets, func(a, b int) bool { return facets[a].Count > facets[b].Count })
 	si.docs, si.facets, si.ver, si.builtAt, si.aiVer, si.tags = docs, facets, ver, time.Now(), aiVer, tags
-	si.noteVer, si.ocrVer, si.spVer = noteVer, ocrVer, spVer
+	si.noteVer, si.ocrVer, si.spVer, si.geoVer = noteVer, ocrVer, spVer, geoVer
 	return si
 }
 

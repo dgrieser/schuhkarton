@@ -34,6 +34,7 @@ type Config struct {
 	Media   Media   `yaml:"media" json:"media"`
 	Faces   Faces   `yaml:"faces" json:"faces"`
 	AI      AI      `yaml:"ai" json:"ai"`
+	Geo     Geo     `yaml:"geo" json:"geo"`
 	Dupes   Dupes   `yaml:"dupes" json:"dupes"`
 	Cleanup Cleanup `yaml:"cleanup" json:"cleanup"`
 	UI      UI      `yaml:"ui" json:"ui"`
@@ -398,6 +399,22 @@ func (a AI) Used() bool {
 	return a.Mode == "on" || (a.OCR != "" && a.OCR != "off") || a.Speech == "on"
 }
 
+// Geo names the places of photos with a position and finds positions for
+// place names and addresses. Off by default.
+type Geo struct {
+	// Mode is "off", "offline" (the GeoNames list of places with at least
+	// 1000 inhabitants, downloaded once into the cache folder: nothing is
+	// sent anywhere) or "online" (a Nominatim service: positions are sent
+	// there, once per spot of about 100 m).
+	Mode string `yaml:"mode" json:"mode"`
+	// URL is the Nominatim service for mode online: the public one of
+	// OpenStreetMap (at most one request per second) or an own one.
+	URL string `yaml:"url" json:"url"`
+	// Level is how fine the names are: "town" (city, town or village) or
+	// "district" (also parts of towns).
+	Level string `yaml:"level" json:"level"`
+}
+
 // Dupes is the search for duplicates (perceptual hashes of the thumbnails;
 // cheap enough to run inside the gallery).
 type Dupes struct {
@@ -416,6 +433,9 @@ type Cleanup struct {
 	SmallWidth  int `yaml:"small_width" json:"small_width"`
 	SmallHeight int `yaml:"small_height" json:"small_height"`
 }
+
+// NominatimURL is the public Nominatim service of OpenStreetMap.
+const NominatimURL = "https://nominatim.openstreetmap.org"
 
 // MittwaldAIURL is the OpenAI-compatible endpoint of mittwald AI hosting.
 const MittwaldAIURL = "https://llm.aihosting.mittwald.de/v1"
@@ -488,6 +508,7 @@ func Defaults() *Config {
 		AI: AI{Mode: "off", URL: MittwaldAIURL, Model: "Qwen3.8-27B-NVFP4", Workers: 2, Languages: []string{"de", "en"}, ImageSize: 1024,
 			OCR: "off", OCRModel: "GLM-OCR", OCRWorkers: 2,
 			Speech: "off", SpeechModel: "whisper-large-v3-turbo", SpeechFallback: "cohere-transcribe-03-2026", SpeechWorkers: 2},
+		Geo:     Geo{Mode: "off", URL: NominatimURL, Level: "town"},
 		Dupes:   Dupes{Mode: "on", Sensitivity: "normal", SimilarMinutes: 10},
 		Cleanup: Cleanup{SmallWidth: 500, SmallHeight: 500},
 		UI: UI{Title: "Schuhkarton", Theme: "system", Logo: LogoList{Logos[0]}, LogoChange: "daily", Language: "auto",
@@ -574,6 +595,9 @@ func (c *Config) normalize() {
 	if c.AI.SpeechWorkers <= 0 {
 		c.AI.SpeechWorkers = d.AI.SpeechWorkers
 	}
+	c.Geo.Mode = cmpOr(strings.ToLower(strings.TrimSpace(c.Geo.Mode)), d.Geo.Mode)
+	c.Geo.URL = strings.TrimRight(cmpOr(strings.TrimSpace(c.Geo.URL), d.Geo.URL), "/")
+	c.Geo.Level = cmpOr(strings.ToLower(strings.TrimSpace(c.Geo.Level)), d.Geo.Level)
 	c.Dupes.Mode = cmpOr(strings.ToLower(c.Dupes.Mode), d.Dupes.Mode)
 	c.Dupes.Sensitivity = cmpOr(strings.ToLower(c.Dupes.Sensitivity), d.Dupes.Sensitivity)
 	if c.Dupes.SimilarMinutes <= 0 {
@@ -734,6 +758,20 @@ func (c *Config) Validate() error {
 	}
 	if c.AI.Used() && !strings.HasPrefix(c.AI.URL, "http://") && !strings.HasPrefix(c.AI.URL, "https://") {
 		errs = append(errs, fmt.Sprintf("ai.url %q: http(s)://… erwartet", c.AI.URL))
+	}
+	switch c.Geo.Mode {
+	case "off", "offline":
+	case "online":
+		if !strings.HasPrefix(c.Geo.URL, "http://") && !strings.HasPrefix(c.Geo.URL, "https://") {
+			errs = append(errs, fmt.Sprintf("geo.url %q: http(s)://… erwartet", c.Geo.URL))
+		}
+	default:
+		errs = append(errs, fmt.Sprintf("geo.mode %q: off, offline oder online", c.Geo.Mode))
+	}
+	switch c.Geo.Level {
+	case "town", "district":
+	default:
+		errs = append(errs, fmt.Sprintf("geo.level %q: town oder district", c.Geo.Level))
 	}
 	switch c.Dupes.Mode {
 	case "on", "off":

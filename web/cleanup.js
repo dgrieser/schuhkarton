@@ -70,8 +70,12 @@
   // ---------------------------------------------------------------------------
   // the overview and the tabs
   // ---------------------------------------------------------------------------
+  // place names from positions (geo.go): their own page, without a count (most differences are fine)
+  const geoOn = () => !!S.config?.geo && S.config.geo !== 'off';
+  SK.NAV_PARENT.ortegps = 'aufraeumen';
   const tabs = (cur) => `<nav class="cl-tabs" aria-label="${esc(t('Aufräumen'))}"><a href="#/aufraeumen" class="${cur === 'all' ? 'on' : ''}">${icon('broom')}<span>${esc(t('Übersicht'))}</span></a>${TABS.map(([k, r, title, ic]) =>
-    `<a href="#/${r}" data-ctab="${k}" class="${cur === k ? 'on' : ''}">${icon(ic)}<span>${esc(t(title))}</span><em>${C.counts[k] ? num(C.counts[k]) : ''}</em></a>`).join('')}</nav>`;
+    `<a href="#/${r}" data-ctab="${k}" class="${cur === k ? 'on' : ''}">${icon(ic)}<span>${esc(t(title))}</span><em>${C.counts[k] ? num(C.counts[k]) : ''}</em></a>`).join('')}${geoOn()
+    ? `<a href="#/ortegps" class="${cur === 'geo' ? 'on' : ''}">${icon('pin')}<span>${esc(t('Orte aus GPS'))}</span><em></em></a>` : ''}</nav>`;
   const onlyAdmins = (view, title) => {
     view.innerHTML = `<div class="empty">${icon('broom')}<h2>${esc(t(title))}</h2><p>${esc(t('Nur für Admins.'))}</p></div>`;
   };
@@ -98,6 +102,8 @@
         ${checkLine(st)}
         <div class="cl-cards">${card('dupes', 'duplikate', 'Duplikate', 'dupes', 'Doppelte Fotos und Videos: die beste Kopie behalten')}
         ${Object.entries(KIND).map(([k, d]) => card(k, d.route, d.title, d.icon, st && k === 'small' ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : d.hint)).join('')}
+        ${geoOn() ? `<div class="cl-card"><a class="cl-card-main" href="#/ortegps">${icon('pin')}<span class="qk-text"><b>${esc(t('Orte aus GPS'))}</b><small>${esc(t('Ortsnamen aus der GPS-Position übernehmen, vor allem für Fotos ohne Ort'))}</small></span>
+          <em class="qk-n"></em>${icon('right')}</a></div>` : ''}
         ${faceCards()}</div>`;
       for (const b of $$('[data-cround]', view)) b.onclick = () => (b.dataset.cround === 'dupes' ? SK.dupes?.round() : round(b.dataset.cround));
       for (const b of $$('[data-fround]', view)) b.onclick = () => SK.Quick.avail().find((q) => q.key === b.dataset.fround)?.run();
@@ -193,6 +199,129 @@
       });
     };
   }
+
+  // ---------------------------------------------------------------------------
+  // places from positions: groups of files by their place name now and the one
+  // of their position; taken over as a whole or picked out (an edit, undoable)
+  // ---------------------------------------------------------------------------
+  const GEO_STRIP = 8;
+  // left out by hand and shown whole, by group (place now, place by GPS): kept when the page is drawn anew
+  const geoOff = new Map(), geoOpen = new Set();
+  const geoKey = (g) => `${g.place}\u0000${g.geo}`;
+  SK.VIEWS.ortegps = async (view) => {
+    if (!admin()) { onlyAdmins(view, 'Orte aus GPS'); return; }
+    const title = t('Orte aus GPS');
+    view.innerHTML = `${tabs('geo')}<div class="head"><div><h1>${esc(title)}</h1><div class="sub">${esc(t('Wird geladen …'))}</div></div></div>${SK.loading()}`;
+    let r;
+    try {
+      r = await api('/api/admin/geo/groups');
+    } catch (e) {
+      $('.sub', view).textContent = t('Nicht erreichbar');
+      return;
+    }
+    if (SK.route().view !== 'ortegps' || !view.isConnected) return;
+    const st = r.status || {};
+    const groups = r.groups || [];
+    const open = { has: (i) => geoOpen.has(geoKey(groups[i])), add: (i) => geoOpen.add(geoKey(groups[i])), delete: (i) => geoOpen.delete(geoKey(groups[i])) };
+    const off = { get: (i) => geoOff.get(geoKey(groups[i])), has: (i) => geoOff.has(geoKey(groups[i])),
+      set: (i, v) => geoOff.set(geoKey(groups[i]), v), delete: (i) => geoOff.delete(geoKey(groups[i])) };
+    const idsOf = (i) => groups[i].ids.filter((id) => !off.get(i)?.has(id));
+    const note = () => {
+      if (st.mode === 'off') return `<p class="cl-note">${icon('info')}<span>${esc(t('Ortsnamen aus Positionen sind aus (Einstellungen → Orte).'))}</span></p>`;
+      if (st.mode === 'offline' && !st.data) return `<p class="cl-note bad">${icon('warn')}<span>${esc(t('Die Ortsliste fehlt: unter Einstellungen → Orte laden.'))}</span></p>`;
+      if (st.mode === 'offline' && st.loading) return `<p class="cl-note">${icon('info')}<span>${esc(t('Die Ortsliste wird geladen …'))}</span></p>`;
+      if (st.error) return `<p class="cl-note bad">${icon('warn')}<span>${esc(t(st.error))}</span></p>`;
+      if (st.mode === 'online' && S.status?.geoTodo && S.status.geoDone < S.status.geoTodo) {
+        return `<p class="cl-note">${icon('info')}<span>${esc(t('Der Dienst wird noch gefragt: {d} von {n} Fotos haben einen Ortsnamen.', { d: num(S.status.geoDone), n: num(S.status.geoTodo) }))}</span></p>`;
+      }
+      return '';
+    };
+    const thumbOf = (id) => { const it = S.byId.get(id); return it ? SK.thumbURL(it) : `/t/${id}/s.jpg`; };
+    const from = (g) => (g.place ? esc(g.place) : `<i>${esc(t('ohne Ort'))}</i>`);
+    const group = (g, i) => {
+      const whole = open.has(i);
+      const ids = whole ? g.ids : g.ids.slice(0, GEO_STRIP);
+      const n = idsOf(i).length;
+      return `<section class="geo-g" data-g="${i}">
+        <div class="geo-h"><span class="geo-names">${from(g)} ${icon('right')} <b>${esc(g.geo)}</b></span>
+          <span class="muted">${esc(SK.pl(g.ids.length, '{n} Foto', '{n} Fotos'))}</span>
+          <span class="geo-btns">${g.ids.length > GEO_STRIP || whole ? `<button type="button" class="btn" data-gopen>${esc(whole ? t('Weniger') : t('Alle zeigen'))}</button>` : ''}
+          <button type="button" class="btn primary" data-gapply ${n ? '' : 'disabled'}>${icon('check')}<span>${esc(t('Übernehmen'))}${n !== g.ids.length ? ` (${num(n)})` : ''}</span></button></span></div>
+        <div class="${whole ? 'cl-grid' : 'geo-strip'}">${ids.map((id) => `<button type="button" class="cl-th${off.get(i)?.has(id) ? ' geo-off' : ''}" data-id="${esc(id)}" title="${esc(t('Antippen: auslassen oder wieder mitnehmen'))}">
+          <span class="cl-pic"><img loading="lazy" alt="" src="${thumbOf(id)}"></span></button>`).join('')}
+          ${!whole && g.ids.length > GEO_STRIP ? `<button type="button" class="cl-th geo-more" data-gopen><span class="cl-pic">+${num(g.ids.length - GEO_STRIP)}</span></button>` : ''}</div>
+      </section>`;
+    };
+    const draw = () => {
+      const none = groups.map((g, i) => [g, i]).filter(([g]) => g.ids.length && g.none);
+      const other = groups.map((g, i) => [g, i]).filter(([g]) => g.ids.length && !g.none);
+      const files = (l) => l.reduce((s, [g]) => s + g.ids.length, 0);
+      const y = window.scrollY;
+      view.innerHTML = `<div class="geo-page">${tabs('geo')}<div class="head"><div><h1>${esc(title)}</h1><div class="sub">${esc(t('Ortsnamen aus der GPS-Position übernehmen. Antippen lässt ein Foto aus; Übernehmen ändert den Ort (rückgängig über den Verlauf) und sortiert die Dateien nach den Regeln ein.'))}</div></div>
+          <div class="tools">${none.length > 1 ? `<button class="btn primary" data-gall>${icon('check')}<span>${esc(t('Alle ohne Ort übernehmen'))} (${num(files(none))})</span></button>` : ''}</div></div>
+        ${note()}
+        ${none.length ? `<h2 class="geo-sec">${esc(t('Ohne Ort'))} <span class="muted">${num(files(none))}</span></h2>${none.map(([g, i]) => group(g, i)).join('')}` : ''}
+        ${other.length ? `<h2 class="geo-sec">${esc(t('Anderer Ort als laut GPS'))} <span class="muted">${num(files(other))}</span></h2>
+          <p class="cl-note">${icon('info')}<span>${esc(t('Oft stimmt beides: der Ordner nennt die Stadt, die Position den Nachbarort. Nur übernehmen, was wirklich besser ist.'))}</span></p>
+          ${other.map(([g, i]) => group(g, i)).join('')}` : ''}
+        ${!none.length && !other.length ? `<div class="empty">${icon('pin')}<h2>${esc(t('Alles aufgeräumt'))}</h2><p>${esc(t('Alle Fotos mit Position haben den Ort, den die Position nennt.'))}</p></div>` : ''}</div>`;
+      $('.geo-page', view).onclick = onClick;
+      window.scrollTo(0, y);
+    };
+    let warnings = []; // of the edits (not written into the files, not filed …)
+    const apply = async (i) => {
+      const g = groups[i];
+      const ids = idsOf(i);
+      if (!ids.length) return 0;
+      const res = await ui.call('/api/admin/edit', { ids, place: g.geo });
+      if (!res) return 0;
+      warnings.push(...(res.warnings || []));
+      // what is left out stays in the group, still left out
+      g.ids = g.ids.filter((id) => !ids.includes(id));
+      open.delete(i);
+      return ids.length;
+    };
+    const onClick = async (e) => {
+      const sec = e.target.closest('[data-g]');
+      if (e.target.closest('[data-gall]')) {
+        const todo = groups.map((g, i) => i).filter((i) => groups[i].none && idsOf(i).length);
+        const n = todo.reduce((s, i) => s + idsOf(i).length, 0);
+        if (!(await ui.confirmDlg(t('Orte übernehmen'), t('{n} Fotos ohne Ort bekommen den Ort laut GPS. Fortfahren?', { n: num(n) }), t('Übernehmen')))) return;
+        let done = 0;
+        warnings = [];
+        for (const i of todo) done += await apply(i);
+        ui.report({ warnings }, t('{n} Fotos: Ort laut GPS übernommen', { n: num(done) }));
+        draw();
+        ui.refreshAfter();
+        return;
+      }
+      if (!sec) return;
+      const i = +sec.dataset.g;
+      if (e.target.closest('[data-gopen]')) {
+        if (open.has(i)) open.delete(i); else open.add(i);
+        draw();
+        return;
+      }
+      if (e.target.closest('[data-gapply]')) {
+        const n = idsOf(i).length;
+        warnings = [];
+        if (await apply(i)) {
+          ui.report({ warnings }, t('{n} Fotos: {p}', { n: num(n), p: groups[i].geo }));
+          draw();
+          ui.refreshAfter();
+        }
+        return;
+      }
+      const th = e.target.closest('[data-id]');
+      if (th) {
+        if (!off.has(i)) off.set(i, new Set());
+        const s = off.get(i);
+        if (s.has(th.dataset.id)) s.delete(th.dataset.id); else s.add(th.dataset.id);
+        draw();
+      }
+    };
+    draw();
+  };
 
   // ---------------------------------------------------------------------------
   // deciding: in the background, one after the other; the next file shows at once
