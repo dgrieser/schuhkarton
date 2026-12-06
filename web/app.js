@@ -2807,11 +2807,13 @@
   // ---------------------------------------------------------------------------
   // filter keys are kept in German inside; queries use the syntax of the page language
   const FKEYS = { person: 'Person', ort: 'Ort', jahr: 'Jahr', monat: 'Monat', jahreszeit: 'Jahreszeit', wochentag: 'Wochentag', tag: 'Tag',
-    tageszeit: 'Tageszeit', typ: 'Art', kamera: 'Kamera', kategorie: 'Kategorie', album: 'Ordner', text: 'Text im Bild', datum: 'Datum', datei: 'Datei' };
+    tageszeit: 'Tageszeit', typ: 'Art', kamera: 'Kamera', kategorie: 'Kategorie', album: 'Ordner', text: 'Text im Bild', datum: 'Datum', datei: 'Datei',
+    importiert: 'Importiert' };
   const KEY_ALIAS = { wer: 'person', who: 'person', ordner: 'album', folder: 'album', place: 'ort', year: 'jahr', month: 'monat', season: 'jahreszeit',
-    weekday: 'wochentag', day: 'tag', time: 'tageszeit', zeit: 'tageszeit', type: 'typ', kind: 'typ', camera: 'kamera', category: 'kategorie', date: 'datum', file: 'datei' };
+    weekday: 'wochentag', day: 'tag', time: 'tageszeit', zeit: 'tageszeit', type: 'typ', kind: 'typ', camera: 'kamera', category: 'kategorie', date: 'datum', file: 'datei',
+    import: 'importiert', imported: 'importiert', added: 'importiert', hinzugefügt: 'importiert', hinzugefugt: 'importiert' };
   const KEY_EN = { ort: 'place', jahr: 'year', monat: 'month', jahreszeit: 'season', wochentag: 'weekday', tag: 'day', tageszeit: 'time', typ: 'type',
-    kamera: 'camera', kategorie: 'category', album: 'folder', datum: 'date', datei: 'file' };
+    kamera: 'camera', kategorie: 'category', album: 'folder', datum: 'date', datei: 'file', importiert: 'imported' };
   const KIND_LABEL = { foto: 'Fotos', video: 'Videos', live: 'Live Photos', selfie: 'Selfies', screenshot: 'Screenshots', panorama: 'Panoramen', text: 'Mit Text im Bild', notiz: 'Mit Notiz', gps: 'Mit Ortsangabe', favorit: 'Favoriten' };
   // words of the date and kind filters: German (canonical) → English
   const WORD_EN = {
@@ -2820,15 +2822,25 @@
     frühling: 'spring', sommer: 'summer', herbst: 'autumn', winter: 'winter', wochenende: 'weekend', werktag: 'workday',
     morgens: 'morning', mittags: 'noon', nachmittags: 'afternoon', abends: 'evening', nachts: 'night',
     foto: 'photo', video: 'video', live: 'live', selfie: 'selfie', screenshot: 'screenshot', panorama: 'panorama', text: 'text', notiz: 'note', gps: 'gps', favorit: 'favorite',
+    heute: 'today', gestern: 'yesterday', woche: 'week', letzter: 'latest',
   };
   const WORD_DE = Object.fromEntries(Object.entries(WORD_EN).map(([de, en]) => [en, de]));
   Object.assign(WORD_DE, { fall: 'herbst', weekday: 'werktag', midday: 'mittags', photos: 'foto', favourite: 'favorit', favorites: 'favorit', fruhling: 'frühling', marz: 'märz' });
-  const WORD_KEYS = new Set(['monat', 'jahreszeit', 'wochentag', 'tag', 'tageszeit', 'typ']);
+  const WORD_KEYS = new Set(['monat', 'jahreszeit', 'wochentag', 'tag', 'tageszeit', 'typ', 'importiert']);
   const WORD_LABEL = { frühling: 'Frühling', sommer: 'Sommer', herbst: 'Herbst', winter: 'Winter', wochenende: 'Wochenende', werktag: 'Werktag',
     morgens: 'Morgens', mittags: 'Mittags', nachmittags: 'Nachmittags', abends: 'Abends', nachts: 'Nachts' };
+  // values of importiert: besides days (2026-12-06); monat there is the last 30 days ('month')
+  const ADDED_LABEL = { heute: 'Heute', gestern: 'Gestern', woche: 'Letzte 7 Tage', monat: 'Letzte 30 Tage', letzter: 'Letzter Import' };
+  const addedCanon = (l) => ({ month: 'monat', '30days': 'monat', '30tage': 'monat', '7days': 'woche', '7tage': 'woche', last: 'letzter', letzte: 'letzter', neueste: 'letzter' })[l] || WORD_DE[l] || l;
+  // a day of importiert: 2026-12-06 → 6. Dez. 2026 / 6 Dec 2026
+  const addedDay = (v) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+    return m ? new Date(+m[1], m[2] - 1, +m[3]).toLocaleDateString(EN ? 'en-GB' : 'de-DE', { day: 'numeric', month: 'short', year: 'numeric' }) : v;
+  };
+  const addedLabel = (cv, val) => (ADDED_LABEL[cv] ? t(ADDED_LABEL[cv]) : addedDay(val));
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   // canonical (German, lower case) value of a filter word: "June" → "juni"
-  const canonVal = (key, v) => { const l = v.toLowerCase(); return WORD_KEYS.has(key) ? WORD_DE[l] || l : l; };
+  const canonVal = (key, v) => { const l = v.toLowerCase(); if (key === 'importiert') return addedCanon(l); return WORD_KEYS.has(key) ? WORD_DE[l] || l : l; };
   const wordLabel = (cv) => {
     const mi = MONTHS_DE.findIndex((m) => m.toLowerCase() === cv);
     if (mi >= 0) return MONTHS[mi];
@@ -2866,14 +2878,16 @@
   // a filter in the syntax of the page language: {key: 'monat', cv: 'juni'} → month:june
   function filterQ(f) {
     const key = EN ? KEY_EN[f.key] || f.key : f.key;
-    const known = WORD_KEYS.has(f.key) && WORD_EN[f.cv];
-    const val = known ? (EN ? WORD_EN[f.cv] : f.cv) : f.val;
+    const known = WORD_KEYS.has(f.key) && (f.key === 'importiert' ? ADDED_LABEL[f.cv] : WORD_EN[f.cv]);
+    const en = f.key === 'importiert' && f.cv === 'monat' ? 'month' : WORD_EN[f.cv];
+    const val = known ? (EN ? en : f.cv) : f.val;
     return `${f.neg ? '-' : ''}${key}:${quote(val)}`;
   }
   function buildQ({ filters, words }) {
     return [...words, ...filters.map(filterQ)].join(' ').trim();
   }
   function filterLabel(f) {
+    if (f.key === 'importiert') return `${t('Importiert')}: ${addedLabel(f.cv, f.val)}`;
     if (f.key === 'typ') return KIND_LABEL[f.cv] ? t(KIND_LABEL[f.cv]) : cap(f.val);
     if (f.key === 'person') return f.val;
     if (['ort', 'kamera', 'kategorie'].includes(f.key)) return f.val;
@@ -2952,6 +2966,10 @@
         { title: t('Art'), items: Object.entries(KIND_LABEL).map(([v, l]) => ({ key: 'typ', val: v, label: t(l) })) },
         f.cameras?.length && { title: t('Kamera'), items: f.cameras.map((x) => ({ key: 'kamera', val: x.label, label: x.label, n: x.count })) },
         f.categories?.length && { title: t('Kategorie'), items: f.categories.map((x) => ({ key: 'kategorie', val: x.label, label: x.label, n: x.count })) },
+        f.imports?.length && { title: t('Importiert'), items: [
+          ...['heute', 'gestern', 'woche', 'monat', 'letzter'].map((v) => ({ key: 'importiert', val: v, label: addedLabel(v, v) })),
+          ...f.imports.map((x) => ({ key: 'importiert', val: x.label, label: addedDay(x.label), n: x.count })),
+        ] },
       ].filter(Boolean);
     },
     draw() {

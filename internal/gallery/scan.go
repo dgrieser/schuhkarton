@@ -3,6 +3,7 @@ package gallery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -237,6 +238,26 @@ func (l *Library) Scan(ctx context.Context) error {
 	}
 	var items, todo []*Item
 	var keptFaces [][2]*Item // items rebuilt with their faces: crops follow once the key is final
+	// the import date (Item.Added) of a file that is new here: the one it had
+	// under another name when it was moved outside (same name, size and time;
+	// unknown stays unknown, and so does a match among several files with
+	// different dates), else now
+	now := time.Now().Unix()
+	present := make(map[string]bool, len(files))
+	for _, f := range files {
+		present[itemID(l.opt.Roots[f.root].Name, f.rel)] = true
+	}
+	movedAdded := map[string]int64{}
+	for id, o := range old {
+		if !present[id] {
+			k := addedKey(o.Rel, o.Size, o.MTime)
+			if prev, ok := movedAdded[k]; ok && prev != o.Added {
+				movedAdded[k] = 0 // ambiguous
+			} else {
+				movedAdded[k] = o.Added
+			}
+		}
+	}
 	for _, f := range files {
 		rname := l.opt.Roots[f.root].Name
 		id := itemID(rname, f.rel)
@@ -247,6 +268,13 @@ func (l *Library) Scan(ctx context.Context) error {
 		}
 		it := &Item{ID: id, Root: f.root, RootName: rname, Rel: f.rel, Kind: KindOf(f.rel), Size: f.size, MTime: f.mtime}
 		it.key = itemKey(rname, f.rel, f.size, f.mtime)
+		if o := old[id]; o != nil { // the same file, changed: it came in when it came in
+			it.Added = o.Added
+		} else if added, moved := movedAdded[addedKey(f.rel, f.size, f.mtime)]; moved {
+			it.Added = added
+		} else {
+			it.Added = now
+		}
 		if o := old[id]; o != nil && o.Size == f.size && o.MTime == f.mtime && o.FacesDone {
 			// the same file, read again only for its metadata (a sidecar
 			// the share hung on): the faces found in it stay
@@ -716,6 +744,12 @@ func mkTime(y, mo, d, h, mi, s string) int64 {
 
 // pairLive links Live Photo videos to their photo: same folder, same name,
 // short video.
+// addedKey identifies a file moved outside Schuhkarton: its name (case
+// folded), size and time.
+func addedKey(rel string, size, mtime int64) string {
+	return fmt.Sprintf("%s\x00%d\x00%d", strings.ToLower(path.Base(rel)), size, mtime)
+}
+
 func pairLive(items []*Item) {
 	photos := map[string]*Item{}
 	for _, it := range items {
