@@ -989,6 +989,8 @@ window.I18N.en = {
   "ids fehlen": "no items given",
   "Ordner werden gelesen": "Reading folders",
   "Metadaten werden gelesen": "Reading metadata",
+  "Videolängen werden gelesen": "Reading video lengths",
+  "Dateiformate werden geprüft": "Checking file formats",
   "bereit": "ready",
   "Bitte einen vollständigen Pfad angeben.": "Please enter a full path.",
   "Ordner nicht gefunden.": "Folder not found.",

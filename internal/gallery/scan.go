@@ -335,6 +335,7 @@ func (l *Library) Scan(ctx context.Context) error {
 			return err
 		}
 	}
+	l.probeDurations(ctx, items)
 	var refresh []string
 	formatsDone := l.formatsKnown.Load()
 	if !formatsDone {
@@ -476,6 +477,52 @@ func (l *Library) OpenOriginal(it *Item) (*os.File, error) {
 		return nil, fs.ErrNotExist
 	}
 	return os.Open(p)
+}
+
+// probeDurations asks ffmpeg how long the videos run that exiftool gave no
+// length (MPEG-1/2 files of older cameras): once per file, also for the
+// ones read before this was done.
+func (l *Library) probeDurations(ctx context.Context, items []*Item) {
+	if l.media == nil || l.media.ffmpeg == "" {
+		return
+	}
+	var todo []*Item
+	for _, it := range items {
+		if it.Kind == Video && it.Duration <= 0 && !it.DurProbed && l.unreadable(it) == nil {
+			todo = append(todo, it)
+		}
+	}
+	if len(todo) == 0 {
+		return
+	}
+	l.phase.Store("Videolängen werden gelesen")
+	dur := make([]float64, len(todo))
+	done := make([]bool, len(todo)) // ffmpeg read no header (stopped, timed out, offline): asked again next time
+	for i, it := range todo {
+		if background.Wait(ctx) != nil {
+			break
+		}
+		dur[i], done[i] = l.probeDuration(ctx, l.Path(it))
+	}
+	// unchanged files are in l.items already: changed under its lock (a save copies them)
+	found, asked := 0, 0
+	l.mu.Lock()
+	for i, it := range todo {
+		if !done[i] {
+			continue
+		}
+		asked++
+		it.DurProbed = true
+		if dur[i] > 0 {
+			it.Duration = dur[i]
+			found++
+		}
+	}
+	l.mu.Unlock()
+	if asked > 0 {
+		l.logf("scan: length of %d of %d videos without one read by ffmpeg", found, asked)
+		l.markDirty()
+	}
 }
 
 // Scanning reports whether a scan is running.

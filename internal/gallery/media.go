@@ -12,7 +12,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -440,6 +442,34 @@ func scaleShort(n int) string {
 
 func scaleLong(n int) string {
 	return fmt.Sprintf("scale='if(gt(iw,ih),min(%d,iw),-2)':'if(gt(iw,ih),-2,min(%d,ih))'", n, n)
+}
+
+var ffDurationRe = regexp.MustCompile(`(?m)^\s*Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)`)
+
+// probeDuration reads the length ffmpeg gives a video in its header ("N/A"
+// or none: 0). ok is false when ffmpeg read no header: it did not run to its
+// end, or could not open the file (an offline share).
+func (l *Library) probeDuration(ctx context.Context, p string) (d float64, ok bool) {
+	tctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	// no output file: ffmpeg ends with an error once it read the header
+	out, err := l.ffmpegOutput(tctx, exec.CommandContext(tctx, l.media.ffmpeg, "-hide_banner", "-nostdin", "-i", p))
+	var exit *exec.ExitError
+	if tctx.Err() != nil || (err != nil && !errors.As(err, &exit)) || !bytes.Contains(out, []byte("Input #")) {
+		return 0, false
+	}
+	return parseFFDuration(string(out)), true
+}
+
+func parseFFDuration(out string) float64 {
+	m := ffDurationRe.FindStringSubmatch(out)
+	if m == nil {
+		return 0
+	}
+	h, _ := strconv.Atoi(m[1])
+	mi, _ := strconv.Atoi(m[2])
+	s, _ := strconv.ParseFloat(m[3], 64)
+	return float64(h*3600+mi*60) + s
 }
 
 func (l *Library) posterAt(it *Item) float64 {
