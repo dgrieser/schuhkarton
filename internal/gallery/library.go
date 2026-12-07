@@ -220,6 +220,12 @@ type Item struct {
 	FaceRedo bool
 
 	key string // cache key, derived from path, size and mtime
+	// dateBase: the date by folder or file time (dateBaseSrc) that a date
+	// from the numbered files around replaces (dates.go); dateYearOnly: the
+	// folder names only the year
+	dateBase     int64
+	dateBaseSrc  string
+	dateYearOnly bool
 }
 
 // Key identifies the cached derivatives of this exact file version.

@@ -610,11 +610,10 @@ func (l *Library) moveByRules(moves []RuleMove, by string) EditResult {
 }
 
 // keepFolderMeta remembers date, place and category that a file only has
-// from its folder's name, before it moves to a folder that says otherwise.
+// from its folder's name or from the numbered photos around it, before it
+// moves to a folder that says otherwise. Without folder names only the
+// latter differ.
 func (l *Library) keepFolderMeta(g []*Item, dir, by string) {
-	if l.opt.IgnoreFolders {
-		return
-	}
 	type keep struct {
 		key        string
 		place, cat *string
@@ -624,6 +623,10 @@ func (l *Library) keepFolderMeta(g []*Item, dir, by string) {
 	for _, it := range g {
 		n := *it
 		n.Rel = joinRel(dir, path.Base(it.Rel))
+		if n.TakenSrc == SrcNumber {
+			// the numbered photos around it may stay behind: keep the date
+			n.Taken, n.TakenSrc = 0, ""
+		}
 		l.mu.RLock()
 		l.finishItem(&n)
 		l.mu.RUnlock()

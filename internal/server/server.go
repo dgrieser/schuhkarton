@@ -282,7 +282,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		}
 		c := compactItem{ID: it.ID, K: uint8(it.Kind), T: it.Taken, A: round(it.Aspect, 3), V: it.Key()[:8],
 			P: it.Place, Al: s.lib.AlbumOf(it), C: it.Category, D: round(it.Duration, 1),
-			F: s.lib.IsFav(user, it), X: it.Desc != "", Approx: it.TakenSrc == "folder" || it.TakenSrc == "mtime",
+			F: s.lib.IsFav(user, it), X: it.Desc != "", Approx: gallery.ApproxDate(it.TakenSrc),
 			Doc: s.lib.IsDocument(it), Notes: s.lib.NoteCount(it)}
 		if it.GPS {
 			c.La, c.Lo = round(it.Lat, 5), round(it.Lon, 5)

@@ -18,7 +18,7 @@
     gleich: 'Dasselbe Bild: verkleinert, neu gespeichert, gedreht oder in anderem Format',
     aehnlich: 'Serie: fast dasselbe Motiv, kurz nacheinander aufgenommen',
   };
-  const SRC = { exif: 'Kamera', edit: 'von Hand', name: 'Dateiname', folder: 'Ordner (ungefähr)', mtime: 'Dateidatum' };
+  const SRC = { exif: 'Kamera', edit: 'von Hand', name: 'Dateiname', folder: 'Ordner (ungefähr)', mtime: 'Dateidatum', number: 'Dateinummer (ungefähr)' };
 
   document.querySelector('body > svg')?.insertAdjacentHTML('beforeend', `
     <symbol id="i-dupes" viewBox="0 0 24 24"><rect x="3.5" y="7.5" width="12" height="12" rx="2.5"/><path d="M8.5 7.5V6a2.5 2.5 0 0 1 2.5-2.5h7A2.5 2.5 0 0 1 20.5 6v7a2.5 2.5 0 0 1-2.5 2.5h-2.5"/></symbol>
@@ -344,7 +344,7 @@
         [t('Format'), (x) => x.ext || '–', (x) => ({ HEIC: 4, HEIF: 4, AVIF: 4, PNG: 3, TIF: 3, TIFF: 3, DNG: 5, CR2: 5, NEF: 5, ARW: 5, JPG: 2, JPEG: 2, MOV: 3 }[x.ext] || 1)],
         [t('Größe'), (x) => size(x.size), (x) => x.size || 0],
         [t('Aufnahme'), (x) => (x.taken ? `${SK.fmtDay(x.taken)} ${SK.fmtTime(x.taken)}` : '–'), null],
-        [t('Datum aus'), (x) => t(SRC[x.takenSrc] || x.takenSrc || '–'), (x) => ({ exif: 3, edit: 3, name: 2, folder: 1 }[x.takenSrc] || 0)],
+        [t('Datum aus'), (x) => t(SRC[x.takenSrc] || x.takenSrc || '–'), (x) => ({ exif: 3, edit: 3, name: 2, number: 1, folder: 1 }[x.takenSrc] || 0)],
         [t('Ort'), (x) => x.place || (x.gps ? t('nur Position') : '–'), (x) => (x.place ? 1 : 0) + (x.gps ? 1 : 0)],
         [t('Ordner'), (x) => x.album || '–', null],
         [t('Datei'), (x) => x.name || '–', null],
