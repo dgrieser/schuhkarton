@@ -33,6 +33,9 @@ type ImportOptions struct {
 	Root   int           // library folder (index into Roots) to import into
 	Every  time.Duration // how often to look (default 15s)
 	Settle time.Duration // a file must be at least this old (default 5s)
+	// Reencode: imported videos that store every frame on their own (Motion
+	// JPEG, DV, raw) become H.264 MP4s (reencode.go)
+	Reencode bool
 }
 
 type importJob struct {
@@ -178,6 +181,8 @@ type ImportStatus struct {
 	Other   int64  `json:"other"`
 	Last    int64  `json:"last,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// Reencode: the re-encoding of imported videos (nil: off)
+	Reencode *ReencodeStatus `json:"reencode,omitempty"`
 }
 
 // ImportInfo reports the import folder (nil when there is none).
@@ -188,6 +193,7 @@ func (l *Library) ImportInfo() *ImportStatus {
 	j := &l.importJob
 	st := &ImportStatus{Dir: l.opt.Import.Dir, Done: j.done.Load(), Waiting: j.waiting.Load(), Other: j.other.Load(), Last: j.last.Load()}
 	st.Error, _ = j.lastErr.Load().(string)
+	st.Reencode = l.reencodeInfo()
 	return st
 }
 
@@ -401,6 +407,7 @@ func (l *Library) importOnce(ctx context.Context) error {
 		if c := l.rules.Load(); c != nil && len(c.List) > 0 {
 			l.queueRules(ids, "Import")
 		}
+		l.kickReencode()
 	}
 	return err
 }
@@ -665,13 +672,17 @@ func (l *Library) importSidecars(paths []string) ([]string, int, error) {
 		target := filepath.Dir(l.Path(it))
 		if mediaExt != "" {
 			// IMG_1.jpg.xmp beside IMG_1.JPG becomes IMG_1.JPG.xmp, so moves take it along
+			found := false
 			if es, err := os.ReadDir(target); err == nil {
 				for _, e := range es {
 					if x := filepath.Ext(e.Name()); strings.EqualFold(x, mediaExt) && strings.TrimSuffix(e.Name(), x) == stem {
-						mediaExt = x
+						mediaExt, found = x, true
 						break
 					}
 				}
+			}
+			if !found {
+				mediaExt = path.Ext(it.Rel) // the file has another extension now (re-encoded: clip.AVI.xmp goes to clip.MP4)
 			}
 		}
 		to := stem + mediaExt + filepath.Ext(n)

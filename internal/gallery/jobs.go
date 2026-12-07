@@ -88,6 +88,9 @@ func (l *Library) Start(ctx context.Context) {
 	if l.opt.Import.Dir != "" {
 		start(l.importLoop)
 	}
+	if l.opt.Import.Reencode && l.opt.ExifTool != "" { // exiftool carries the tags along
+		start(l.reencodeLoop) // also for the files imported before it was on
+	}
 	// also without a face service: it makes the crops of hand-marked faces again once
 	start(l.manualEmbLoop)
 	// what accounts asked for: right away, also what was left when Schuhkarton stopped

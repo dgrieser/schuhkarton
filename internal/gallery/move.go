@@ -155,6 +155,13 @@ func moveWithSidecarsErr(src, dst string) (sideErr, err error) {
 	if err := moveFile(src, dst); err != nil {
 		return nil, err
 	}
+	return moveSidecars(src, dst, side), nil
+}
+
+// moveSidecars moves the sidecars side (names beside src, see sidecars) of a
+// file that moved from src to dst along to its new name. It reports the
+// first that could not move.
+func moveSidecars(src, dst string, side []string) (sideErr error) {
 	sdir, sname := filepath.Split(src)
 	sstem := strings.TrimSuffix(sname, filepath.Ext(sname))
 	ddir, dname := filepath.Split(dst)
@@ -171,7 +178,7 @@ func moveWithSidecarsErr(src, dst string) (sideErr, err error) {
 			sideErr = fmt.Errorf("Begleitdatei %s: %w", n, err)
 		}
 	}
-	return sideErr, nil
+	return sideErr
 }
 
 // freeStem returns stem, or "stem (2)", "stem (3)" …, so that stem+ext is

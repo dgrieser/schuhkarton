@@ -326,6 +326,9 @@
             <button class="btn" id="fimpb" ${dis('library.import.dir')}>${icon('folder')}<span>${t('Durchsuchen')}</span></button>
           </div>${lockNote('library.import.dir')}
           <label class="field"><span>${t('In diesen Fotoordner')}</span><select id="fimpf" ${dis('library.import.folder')}></select>${lockNote('library.import.folder')}</label>
+          <label class="check"><input type="checkbox" id="fimpre" ${C.library.import?.reencode ? 'checked' : ''} ${dis('library.import.reencode')}>
+            <span><b>${t('Videos platzsparend neu kodieren')}</b><br><span class="muted">${t('Videos älterer Kameras und Handys, die jedes Bild einzeln speichern (Motion JPEG, oft .AVI), brauchen ein Vielfaches des Platzes. Sie werden im Hintergrund zu H.264-MP4 und ersetzen die Datei; Bearbeitetes, Gesichter und Beschreibungen bleiben. Gilt auch für schon importierte Videos.')}</span></span></label>
+          ${lockNote('library.import.reencode')}
         </div>
         <details class="more"><summary>${t('Ordnernamen, Ausnahmen, Bearbeiten')}</summary>
           <label class="check"><input type="checkbox" id="fmeta" ${C.library.folder_meta ? 'checked' : ''} ${dis('library.folder_meta')}>
@@ -415,6 +418,7 @@
     }
     $('#fimp', el).oninput = (e) => { C.library.import.dir = e.target.value.trim(); };
     $('#fimpb', el).onclick = () => pick($('#fimp', el).value, (p) => { C.library.import.dir = p; $('#fimp', el).value = p; });
+    $('#fimpre', el).onchange = (e) => { C.library.import.reencode = e.target.checked; };
     $('#fimpf', el).onchange = (e) => { impTarget = C.library.folders[+e.target.value] || null; drawImport(); };
     const ex = $('#fexcl', el);
     ex.oninput = () => { C.library.exclude = ex.value.split(',').map((s) => s.trim()).filter(Boolean); };
