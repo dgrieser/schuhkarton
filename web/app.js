@@ -366,8 +366,14 @@
     updateCounts();
   }
 
+  // replaceIfStill: a page that follows a change (a renamed person has a new id) replaces the one it
+  // was made on, but only while that one is still shown: who went elsewhere meanwhile stays there
+  function replaceIfStill(was, to) {
+    if (location.hash === was) location.replace(to);
+  }
   // showHidden shows a hidden group again; back opens the person when it exists again
   async function showHidden(hid, back) {
+    const was = location.hash;
     try {
       await post(`/api/people/hidden/${encodeURIComponent(hid)}/show`, {});
     } catch (e) {
@@ -377,7 +383,7 @@
     await loadPeople().catch(() => {});
     await loadItems().catch(() => {});
     toast(t('Wieder sichtbar'));
-    if (back && S.peopleById.has(back)) location.replace(`#/person/${encodeURIComponent(back)}`);
+    if (back && S.peopleById.has(back)) replaceIfStill(was, `#/person/${encodeURIComponent(back)}`);
     return true;
   }
   // people and places: cards in an order and a size of their own, remembered per page
@@ -3527,21 +3533,23 @@
       const save = async () => {
         const name = inp.value.trim();
         if (name === p.name) return;
+        const was = location.hash; // leaving the page saves the name too (the field loses focus)
         await post(`/api/people/${encodeURIComponent(id)}`, { name });
         toast(name ? t('Gespeichert: {name}', { name }) : t('Name entfernt'));
         await loadPeople();
         await loadItems();
         const np = S.people.find((x) => x.name === name);
         // the group has a new id now: replace the page in the history, so "back" does not lead to the old one
-        location.replace(np ? `#/person/${encodeURIComponent(np.id)}` : '#/personen');
+        replaceIfStill(was, np ? `#/person/${encodeURIComponent(np.id)}` : '#/personen');
       };
       inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
       inp.onchange = save;
       const noFace = async () => {
+        const was = location.hash;
         const res = await post(`/api/people/${encodeURIComponent(id)}`, { name: '-' });
         await loadPeople();
         await loadItems();
-        location.replace('#/personen');
+        replaceIfStill(was, '#/personen');
         toast(pl(Object.keys(res.undo || {}).length, '{n} Gesicht entfernt', '{n} Gesichter entfernt'), t('Rückgängig'), async () => {
           await post('/api/faces/labels', { labels: res.undo });
           await loadPeople();
@@ -3550,9 +3558,10 @@
         });
       };
       const hide = async () => {
+        const was = location.hash;
         const res = await post(`/api/people/${encodeURIComponent(id)}`, { name: '~' });
         await loadPeople();
-        location.replace('#/personen'); // the hidden group is gone: "back" must not lead to it
+        replaceIfStill(was, '#/personen'); // the hidden group is gone: "back" must not lead to it
         if (res.hidden) toast(t('Ausgeblendet'), t('Rückgängig'), () => showHidden(res.hidden, id));
         else toast(t('Ausgeblendet'));
       };
