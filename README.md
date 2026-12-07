@@ -585,6 +585,8 @@ Files that were there before this was recorded have no import day.
 With [place names](#place-names-optional) on, imported files without a place
 (no place folder, no `XMP-photoshop:City`) get the place of their GPS position
 before they are filed: an edit like one by hand, in the history and undoable.
+Files without a position (a camera without GPS) get the place of the photos
+taken at the same time instead (see below).
 Online, the service is asked only inside the background windows of *Ortsnamen*;
 outside them only spots it answered before count.
 
@@ -619,6 +621,13 @@ too). The place of a position:
   those without a place first. A group is taken over as a whole or with some
   photos left out; that is an edit (history, undo), and the filing rules
   move the files when they file after edits. Nothing changes on its own.
+
+Files with neither a place nor a position get, approximately, the place of
+the photo taken closest in time: one of the same camera up to 3 hours before
+or after, one of another camera (somebody else's phone) up to 1 hour. Both
+times have to be exact (camera, edit or a name with a time), and documents
+are left out. *Orte aus GPS* lists these in their own section, and imported
+files get such a place when they have no position.
 
 In the edit dialog a search above the map finds a place (online also an
 address, asked on Enter: the public service allows no search while typing): picking it sets the position, and the place when it is empty.

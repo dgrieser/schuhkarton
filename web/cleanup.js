@@ -207,7 +207,7 @@
   const GEO_STRIP = 8;
   // left out by hand and shown whole, by group (place now, place by GPS): kept when the page is drawn anew
   const geoOff = new Map(), geoOpen = new Set();
-  const geoKey = (g) => `${g.place}\u0000${g.geo}`;
+  const geoKey = (g) => `${g.place}\u0000${g.geo}\u0000${g.near ? 1 : 0}`;
   SK.VIEWS.ortegps = async (view) => {
     if (!admin()) { onlyAdmins(view, 'Orte aus GPS'); return; }
     const title = t('Orte aus GPS');
@@ -243,7 +243,7 @@
       const ids = whole ? g.ids : g.ids.slice(0, GEO_STRIP);
       const n = idsOf(i).length;
       return `<section class="geo-g" data-g="${i}">
-        <div class="geo-h"><span class="geo-names">${from(g)} ${icon('right')} <b>${esc(g.geo)}</b></span>
+        <div class="geo-h"><span class="geo-names">${from(g)} ${icon('right')} <b>${esc(g.geo)}</b>${g.near ? ` <span class="muted">(${esc(t('ungefähr'))})</span>` : ''}</span>
           <span class="muted">${esc(SK.pl(g.ids.length, '{n} Foto', '{n} Fotos'))}</span>
           <span class="geo-btns">${g.ids.length > GEO_STRIP || whole ? `<button type="button" class="btn" data-gopen>${esc(whole ? t('Weniger') : t('Alle zeigen'))}</button>` : ''}
           <button type="button" class="btn primary" data-gapply ${n ? '' : 'disabled'}>${icon('check')}<span>${esc(t('Übernehmen'))}${n !== g.ids.length ? ` (${num(n)})` : ''}</span></button></span></div>
@@ -253,7 +253,8 @@
       </section>`;
     };
     const draw = () => {
-      const none = groups.map((g, i) => [g, i]).filter(([g]) => g.ids.length && g.none);
+      const none = groups.map((g, i) => [g, i]).filter(([g]) => g.ids.length && g.none && !g.near);
+      const near = groups.map((g, i) => [g, i]).filter(([g]) => g.ids.length && g.near);
       const other = groups.map((g, i) => [g, i]).filter(([g]) => g.ids.length && !g.none);
       const files = (l) => l.reduce((s, [g]) => s + g.ids.length, 0);
       const y = window.scrollY;
@@ -261,10 +262,13 @@
           <div class="tools">${none.length > 1 ? `<button class="btn primary" data-gall>${icon('check')}<span>${esc(t('Alle ohne Ort übernehmen'))} (${num(files(none))})</span></button>` : ''}</div></div>
         ${note()}
         ${none.length ? `<h2 class="geo-sec">${esc(t('Ohne Ort'))} <span class="muted">${num(files(none))}</span></h2>${none.map(([g, i]) => group(g, i)).join('')}` : ''}
+        ${near.length ? `<h2 class="geo-sec">${esc(t('Ohne Ort und ohne Position'))} <span class="muted">${num(files(near))}</span></h2>
+          <p class="cl-note">${icon('info')}<span>${esc(t('Ungefähr: der Ort der Fotos, die zur selben Zeit entstanden sind (mit derselben Kamera bis 3 Stunden davor oder danach, mit einer anderen bis 1 Stunde).'))}</span></p>
+          ${near.map(([g, i]) => group(g, i)).join('')}` : ''}
         ${other.length ? `<h2 class="geo-sec">${esc(t('Anderer Ort als laut GPS'))} <span class="muted">${num(files(other))}</span></h2>
           <p class="cl-note">${icon('info')}<span>${esc(t('Oft stimmt beides: der Ordner nennt die Stadt, die Position den Nachbarort. Nur übernehmen, was wirklich besser ist.'))}</span></p>
           ${other.map(([g, i]) => group(g, i)).join('')}` : ''}
-        ${!none.length && !other.length ? `<div class="empty">${icon('pin')}<h2>${esc(t('Alles aufgeräumt'))}</h2><p>${esc(t('Alle Fotos mit Position haben den Ort, den die Position nennt.'))}</p></div>` : ''}</div>`;
+        ${!none.length && !near.length && !other.length ? `<div class="empty">${icon('pin')}<h2>${esc(t('Alles aufgeräumt'))}</h2><p>${esc(t('Alle Fotos mit Position haben den Ort, den die Position nennt.'))}</p></div>` : ''}</div>`;
       $('.geo-page', view).onclick = onClick;
       window.scrollTo(0, y);
     };
@@ -284,7 +288,7 @@
     const onClick = async (e) => {
       const sec = e.target.closest('[data-g]');
       if (e.target.closest('[data-gall]')) {
-        const todo = groups.map((g, i) => i).filter((i) => groups[i].none && idsOf(i).length);
+        const todo = groups.map((g, i) => i).filter((i) => groups[i].none && !groups[i].near && idsOf(i).length);
         const n = todo.reduce((s, i) => s + idsOf(i).length, 0);
         if (!(await ui.confirmDlg(t('Orte übernehmen'), t('{n} Fotos ohne Ort bekommen den Ort laut GPS. Fortfahren?', { n: num(n) }), t('Übernehmen')))) return;
         let done = 0;
