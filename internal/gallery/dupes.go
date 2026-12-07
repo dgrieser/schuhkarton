@@ -1621,6 +1621,41 @@ func (l *Library) IgnoreDupes(ids []string) error {
 	return nil
 }
 
+// UnignoreDupes takes back IgnoreDupes: the items count as duplicates of
+// each other again (the groups are made anew with the next pass).
+func (l *Library) UnignoreDupes(ids []string) error {
+	in := map[string]bool{}
+	for _, id := range ids {
+		if it := l.Get(id); it != nil {
+			in[l.favKey(it)] = true
+		}
+	}
+	l.dupe.mu.Lock()
+	n := len(l.dupe.ignore)
+	l.dupe.ignore = slices.DeleteFunc(l.dupe.ignore, func(set []string) bool {
+		if len(set) != len(in) {
+			return false
+		}
+		for _, k := range set {
+			if !in[k] {
+				return false
+			}
+		}
+		return true
+	})
+	gone := len(l.dupe.ignore) < n
+	if gone {
+		l.dupe.ver = -1
+	}
+	l.dupe.mu.Unlock()
+	if !gone {
+		return errors.New("nicht gemerkt")
+	}
+	l.markDupesDirty()
+	l.kickDupes()
+	return nil
+}
+
 // keepApart remembers that the items (at least two still there) are no
 // duplicates of each other. The groups are made again with the next pass;
 // until then Dupes leaves out a group made only of them.

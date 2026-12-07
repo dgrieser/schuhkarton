@@ -145,7 +145,7 @@ func TestAddedFromImports(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(l.opt.CacheDir, "import.json"), buf, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if n := l.addedFromImports([]*Item{a, b}); n != 1 || a.Added != at.Unix() || b.Added != 0 {
+	if n := l.addedFromImports([]*Item{a, b}); n != 1 || a.Added != at.Unix() || b.Added != 0 || !a.Imported || b.Imported {
 		t.Fatalf("n=%d a=%d b=%d", n, a.Added, b.Added)
 	}
 	// a date already known stays

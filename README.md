@@ -136,9 +136,9 @@ or another one.
   side and clean up with one tap; what the copies knew moves to the one that
   stays.
 - **Cleanup (admins):** *Aufräumen* in the sidebar gathers duplicates,
-  photos turned the wrong way, very small pictures (likely thumbnails) and
-  documents among the photos, each with its page, a step by step view and a
-  quick round.
+  photos turned the wrong way, very small pictures (likely thumbnails),
+  documents among the photos, and approximate places and dates to confirm,
+  each with its page, a step by step view and a quick round.
 - **Notes and the trash:** people with an account leave notes on photos (for
   everybody, searchable) and delete photos into the trash, from where they
   bring them back.
@@ -375,7 +375,9 @@ comparison of the group it was on. *Schnell prüfen* goes through up to 12
 groups that way (another round takes the next ones, the groups put off
 come last): "Keine Duplikate", "Später" or delete, and the next group
 is there at once; the files move in the background, a failed group comes
-back. *Alle Vorschläge übernehmen* cleans up every
+back. The back arrow at the top left (← or Z) undoes the last decision and
+shows its group again: deleted copies come back out of the trash, "Keine
+Duplikate" is forgotten. *Alle Vorschläge übernehmen* cleans up every
 identical and same group at once. The copies that go land in the trash
 (undo there); favorites of every account, names of faces, place, category,
 text, position, a camera date, notes and the AI description move to the
@@ -391,7 +393,7 @@ with a different framing are beyond perceptual hashes.
 
 *Aufräumen* in the sidebar shows what probably should not stay as it is,
 with a tab for each kind: *Duplikate* (above), *Ausrichtung*, *Kleine
-Bilder* and *Dokumente*. Each page lists the photos found; a tap opens one
+Bilder*, *Dokumente*, *Ungefähre Orte* and *Ungefähre Daten*. Each page lists the photos found; a tap opens one
 in a full screen view, *Schritt für Schritt* goes through all of them and
 *Schnell prüfen* through a dozen (another round takes the next ones, the
 ones put off with *Später* come last). The next photo shows at once, the
@@ -431,6 +433,19 @@ and undoes the last decision. What is left as it is (*So lassen*,
   (`2020/05 Mai/x.jpg` → `Dokumente/2020/05 Mai/x.jpg`); filing rules that
   file after edits (`rules.auto`) then take it where documents belong.
   The bin button (Del) puts it into the trash.
+- **Ungefähre Orte:** files with neither a place nor a position that the
+  photos of the same time give a place (see [Place names](#place-names-optional)):
+  *Übernehmen* (Enter) sets it (an edit, only while the file still has no
+  place), *Ohne Ort lassen* (K) leaves it without and takes it out of
+  *Orte aus GPS* too. Also files that came in by the import folder whose
+  place is only the name of their folder (not metadata, not an edit, not
+  what their position says): *Stimmt* (Enter) confirms it; when the
+  position, or the positions of the photos of the same time, give another
+  place, a button with that place (A) takes it instead.
+- **Ungefähre Daten:** dates from the numbered photos around a file (see
+  [Data](#data)): *Stimmt* (Enter) keeps the date as an edit (exact from then
+  on, also when the photos around go), *Datum falsch* (K) brings back the
+  date of the folder or the file and keeps it.
 
 ## Background work in detail (admins)
 
@@ -626,8 +641,9 @@ Files with neither a place nor a position get, approximately, the place of
 the photo taken closest in time: one of the same camera up to 3 hours before
 or after, one of another camera (somebody else's phone) up to 1 hour. Both
 times have to be exact (camera, edit or a name with a time), and documents
-are left out. *Orte aus GPS* lists these in their own section, and imported
-files get such a place when they have no position.
+are left out. *Orte aus GPS* lists these in their own section and
+*Aufräumen → Ungefähre Orte* one by one, and imported files get such a place
+when they have no position.
 
 In the edit dialog a search above the map finds a place (online also an
 address, asked on Enter: the public service allows no search while typing): picking it sets the position, and the place when it is empty.
@@ -1111,7 +1127,8 @@ in the same library folder: between two of them up to 10 numbers away and at
 most 3 days apart, or the one right before or after it. The photos must be of
 the same camera when both are known, and in the month of the date folder;
 outside date folders the camera must be known and the same. Such dates are
-approximate (to the day) and are worked out again on every scan.
+approximate (to the day) and are worked out again on every scan;
+*Aufräumen → Ungefähre Daten* confirms or discards them.
 Edits by an admin always win over folder names and metadata. Without a
 folder value, `XMP-photoshop:City` and `XMP-photoshop:Category` in the file
 give place and category.

@@ -24,6 +24,12 @@
     docs: { route: 'dokumente', title: 'Dokumente', icon: 'file', quick: 'Dokumente erkennen',
       hint: 'Dokumente zwischen den Fotos: zu den Dokumenten verschieben',
       empty: 'Keine Dokumente zwischen den Fotos gefunden', order: 60 },
+    place: { route: 'ortepruefen', title: 'Ungefähre Orte', icon: 'pin', quick: 'Orte prüfen',
+      hint: 'Orte aus Fotos derselben Zeit oder aus dem Ordnernamen beim Import: übernehmen oder bestätigen',
+      empty: 'Keine ungefähren Orte zu prüfen', order: 62 },
+    dates: { route: 'datenpruefen', title: 'Ungefähre Daten', icon: 'cal', quick: 'Daten prüfen',
+      hint: 'Daten aus den Fotos mit den Nummern davor und danach: bestätigen oder verwerfen',
+      empty: 'Keine ungefähren Daten zu prüfen', order: 64 },
   };
   const TABS = [['dupes', 'duplikate', 'Duplikate', 'dupes'], ...Object.entries(KIND).map(([k, d]) => [k, d.route, d.title, d.icon])];
   for (const [, r] of TABS) SK.NAV_PARENT[r] = 'aufraeumen';
@@ -94,6 +100,7 @@
       const st = C.status;
       const card = (k, r, title, ic, hint, quick) => {
         const n = C.counts[k];
+        if (n === 0 && (k === 'place' || k === 'dates')) return ''; // nothing approximate: no card
         return `<div class="cl-card"><a class="cl-card-main" href="#/${r}">${icon(ic)}<span class="qk-text"><b>${esc(t(title))}</b><small>${esc(t(hint))}</small></span>
           <em class="qk-n${n === 0 ? ' none' : ''}">${n == null ? '' : n ? num(n) : '✓'}</em>${icon('right')}</a>
           ${n ? `<div class="cl-btns"><button type="button" class="btn" data-cround="${k}">${icon('bolt')}<span>${esc(t('Schnell prüfen'))}</span></button></div>` : ''}</div>`;
@@ -162,7 +169,20 @@
   const docWhy = (w) => t({ document: 'Dokument', receipt: 'Beleg', invoice: 'Rechnung', letter: 'Brief', form: 'Formular', certificate: 'Urkunde',
     contract: 'Vertrag', ticket: 'Fahrkarte oder Ticket', scan: 'Scan', paper: 'Papier', page: 'Seite', 'id card': 'Ausweis', passport: 'Reisepass',
     manual: 'Anleitung', statement: 'Auszug', text: 'Viel Text' }[w] || w);
+  // how far the photo of the same time is: "20 Min. danach"
+  const nearWhen = (c) => {
+    const s = Math.abs(c.nearDiff || 0), m = Math.round(s / 60);
+    const d = m < 90 ? t('{n} Min.', { n: num(m) }) : t('{n} Std.', { n: num(Math.round(m / 6) / 10) });
+    return t((c.nearDiff || 0) < 0 ? '{d} davor' : '{d} danach', { d });
+  };
+  const nearLine = (c) => [t('Foto {w}', { w: nearWhen(c) }), c.nearSame ? t('gleiche Kamera') : t('andere Kamera')].join(', ');
+  const placeWhy = (c) => (c.from === 'near' ? t('aus Fotos derselben Zeit') : t('aus dem Ordnernamen beim Import'));
+  const altWhy = (c) => (c.altFrom === 'gps' ? t('laut GPS') : t('laut Fotos derselben Zeit'));
+  const dayTime = (ts) => `${SK.fmtDay(ts)} ${SK.fmtTime(ts)}`;
+  const baseWhy = (c) => (c.baseSrc === 'folder' ? t('Ordner') : t('Dateidatum'));
   const cardLine = (kind, c) => {
+    if (kind === 'place') return c.from === 'near' ? `${icon('right')} ${esc(c.place)}` : `${esc(c.place)}${c.alt ? ` · ${esc(c.alt)}?` : ''}`;
+    if (kind === 'dates') return esc(SK.fmtDay(c.taken));
     if (kind === 'orient') return esc(turnLabel(c.turn));
     if (kind === 'small') return `${esc(dims(c))} · ${esc(SK.fmtSize(c.size || 0))}`;
     return esc(docWhy(c.why));
@@ -185,7 +205,7 @@
       view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
           <div class="tools">${items.length ? `<button class="btn" data-steps title="${esc(t('Alle der Reihe nach entscheiden'))}">${icon('right')}<span>${esc(t('Schritt für Schritt'))}</span></button>
             <button class="btn primary" data-round title="${esc(t('Ein Dutzend auf einmal'))}">${icon('bolt')}<span>${esc(t('Schnell prüfen'))}</span></button>` : ''}</div></div>
-        ${kind !== 'small' ? checkLine(st) : ''}
+        ${kind === 'orient' || kind === 'docs' ? checkLine(st) : ''}
         ${kind === 'docs' && st && !st.docs ? `<p class="cl-note">${icon('info')}<span>${esc(t('Es sind keine Dokumenten-Ordner eingestellt.'))}</span></p>` : ''}
         ${items.length ? `<div class="cl-grid">${items.map((c, i) => `<button type="button" class="cl-th" data-i="${i}" title="${esc(c.name)}">
             <span class="cl-pic"><img loading="lazy" alt="" src="${thumb(c)}"${kind === 'orient' ? ` style="--turn:${c.turn}deg" class="turned"` : ''}></span>
@@ -263,7 +283,7 @@
         ${note()}
         ${none.length ? `<h2 class="geo-sec">${esc(t('Ohne Ort'))} <span class="muted">${num(files(none))}</span></h2>${none.map(([g, i]) => group(g, i)).join('')}` : ''}
         ${near.length ? `<h2 class="geo-sec">${esc(t('Ohne Ort und ohne Position'))} <span class="muted">${num(files(near))}</span></h2>
-          <p class="cl-note">${icon('info')}<span>${esc(t('Ungefähr: der Ort der Fotos, die zur selben Zeit entstanden sind (mit derselben Kamera bis 3 Stunden davor oder danach, mit einer anderen bis 1 Stunde).'))}</span></p>
+          <p class="cl-note">${icon('info')}<span>${esc(t('Ungefähr: der Ort der Fotos, die zur selben Zeit entstanden sind (mit derselben Kamera bis 3 Stunden davor oder danach, mit einer anderen bis 1 Stunde).'))} <a class="link" href="#/ortepruefen">${esc(t('Einzeln prüfen'))}</a></span></p>
           ${near.map(([g, i]) => group(g, i)).join('')}` : ''}
         ${other.length ? `<h2 class="geo-sec">${esc(t('Anderer Ort als laut GPS'))} <span class="muted">${num(files(other))}</span></h2>
           <p class="cl-note">${icon('info')}<span>${esc(t('Oft stimmt beides: der Ordner nennt die Stadt, die Position den Nachbarort. Nur übernehmen, was wirklich besser ist.'))}</span></p>
@@ -381,6 +401,23 @@
     },
   };
 
+  // an edit through the queue, undone by its history entry
+  const editAct = async (c, body) => {
+    const r = applied(await ui.call('/api/admin/edit', { ids: [c.id], ...body }));
+    const hid = r?.op ? await historyOf(r.op, 'edit') : '';
+    return r && {
+      async undo() {
+        const id = hid || (r.op && await historyOf(r.op, 'edit'));
+        if (!id) { toast(t('Nicht mehr rückgängig zu machen')); return null; }
+        return ui.call(`/api/admin/history/${encodeURIComponent(id)}/undo`, {}).then(applied);
+      },
+    };
+  };
+  // the place: only while the file still has none, when it had none
+  ACTS.place = (c, place) => editAct(c, { place, noPlaceOnly: c.from === 'near' });
+  // the date confirmed: kept as an edit (exact from now on, also when the photos around go)
+  ACTS.date = (c) => editAct(c, { taken: new Date(c.taken * 1000).toISOString().slice(0, 19) });
+
   // the files of a quick round: the first dozen, those put off for later last
   const putOff = new Map(); // id -> order put off
   let putN = 0;
@@ -418,7 +455,7 @@
     const byId = new Map(items.map((c) => [c.id, c]));
     const done = []; // { id, what, act, round } in order, for "back"
     let roundNo = 0; // another round starts afresh: what the one before still sends counts there only
-    const stats = { rotate: 0, trash: 0, move: 0, keep: 0, later: 0 };
+    const stats = { rotate: 0, trash: 0, move: 0, place: 0, date: 0, keep: 0, later: 0 };
     const cur = () => byId.get(ids[pos]);
     const close = () => {
       el.remove();
@@ -439,7 +476,8 @@
       ended = true;
       const left = (L[kind] || []).filter((c) => !done.some((x) => x.id === c.id && x.what !== 'later' && !x.failed)).length;
       const parts = [stats.rotate && t('{n} gedreht', { n: num(stats.rotate) }), stats.trash && t('{n} gelöscht', { n: num(stats.trash) }),
-        stats.move && t('{n} zu den Dokumenten', { n: num(stats.move) }), stats.keep && t('{n} bleiben so', { n: num(stats.keep) }),
+        stats.move && t('{n} zu den Dokumenten', { n: num(stats.move) }), stats.place && t('{n} Orte übernommen', { n: num(stats.place) }),
+        stats.date && t('{n} Daten bestätigt', { n: num(stats.date) }), stats.keep && t('{n} bleiben so', { n: num(stats.keep) }),
         stats.later && t('{n} für später', { n: num(stats.later) })].filter(Boolean);
       el.innerHTML = `${top}<div class="qz-body"><div class="qz-end">${icon('check')}<h2>${esc(isRound ? t('Runde fertig') : t('Alle durchgesehen'))}</h2>
           <p>${esc(parts.join(' · ') || t('Nichts entschieden'))}</p>
@@ -491,7 +529,7 @@
         countHere(kind, -1);
         pending.set(c.id, kind);
         entry.act = later(async () => {
-          const r = await (what === 'rotate' ? ACTS.rotate(c, arg) : what === 'keep' ? ACTS.keep(kind, c) : what === 'trash' ? ACTS.trash(c) : ACTS.move(c));
+          const r = await (what === 'keep' ? ACTS.keep(kind, c) : what === 'rotate' || what === 'place' ? ACTS[what](c, arg) : ACTS[what](c));
           if (!r) { // it failed: the message said why; the summary of a round over says so too
             entry.failed = true;
             countHere(kind, 1);
@@ -520,6 +558,17 @@
         undoing = false;
         if (r && !u) return;
         if (u) { stats[e.what]--; countHere(kind, 1); reloadSoon(); loadStatus(true); }
+        // filed again by the undo: the file has another id now
+        // (one file: the only id the undo names; filing after the decision gave it one in between)
+        const nids = Object.values(u?.ids || {});
+        const nid = u?.ids?.[e.id] || (nids.length === 1 ? nids[0] : null);
+        if (nid && nid !== e.id) {
+          const c = byId.get(e.id);
+          byId.delete(e.id);
+          if (c) { c.id = nid; byId.set(nid, c); }
+          ids = ids.map((x) => (x === e.id ? nid : x));
+          e.id = nid;
+        }
       }
       done.pop();
       const i = ids.indexOf(e.id);
@@ -558,7 +607,8 @@
     };
     // the main button: orientation as the picture is shown (turned: turn it, as it is: keep it)
     const yesOf = () => kind === 'orient' ? (turn ? [t('Drehen'), 'rotate'] : [t('So lassen'), 'check'])
-      : kind === 'small' ? [t('Löschen'), 'trash'] : [t('Dokument'), 'file'];
+      : kind === 'small' ? [t('Löschen'), 'trash'] : kind === 'docs' ? [t('Dokument'), 'file']
+        : kind === 'place' && cur()?.from === 'near' ? [t('Übernehmen'), 'pin'] : [t('Stimmt'), 'check'];
     const yesHTML = () => { const [l, ic] = yesOf(); return `${icon(ic)}<span>${esc(l)}</span>`; };
     const render = () => {
       if (ended) { end(); return; }
@@ -570,7 +620,14 @@
       const turns = kind === 'orient' ? `<div class="cl-turnrow"><div class="cl-turns" role="group" aria-label="${esc(t('Drehen'))}">${[[270, 'rotl', '90° nach links', 'L'], [180, 'refresh', '180°', 'U'], [90, 'rotate', '90° nach rechts', 'R']].map(([deg, ic, l, key]) =>
         `<button type="button" data-turn="${deg}" class="${turn === deg ? 'on' : ''}" aria-pressed="${turn === deg}" title="${esc(t(l))} (${key})">${icon(ic)}${deg === c.turn ? `<em>${esc(t('Vorschlag'))}</em>` : ''}</button>`).join('')}</div></div>` : '';
       // orientation has no button of its own to keep it: the main one does as the picture shows
-      const noLabel = { small: t('Behalten'), docs: t('Kein Dokument') }[kind];
+      const noLabel = { small: t('Behalten'), docs: t('Kein Dokument'), dates: t('Datum falsch') }[kind]
+        || (kind === 'place' && c.from === 'near' ? t('Ohne Ort lassen') : '');
+      // places and dates: what is suggested, and where from; the photo of the same time beside it
+      const nearPic = c.nearId ? `<img class="cl-nearpic" alt="" src="${(() => { const it = S.byId.get(c.nearId); return it ? SK.thumbURL(it) : `/t/${c.nearId}/s.jpg`; })()}" title="${esc(nearLine(c))}">` : '';
+      const sugg = kind === 'place' ? `<div class="cl-sugg">${nearPic}<div><b>${icon('pin')} ${esc(c.place)}</b><small>${esc(placeWhy(c))}${c.from === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>
+          ${c.alt ? `<small>${esc(altWhy(c))}: <b>${esc(c.alt)}</b>${c.altFrom === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>` : ''}</div></div>`
+        : kind === 'dates' ? `<div class="cl-sugg"><div><b>${icon('cal')} ${esc(dayTime(c.taken))}</b><small>${esc(t('aus den Fotos mit den Nummern davor und danach'))}</small>
+          ${c.base ? `<small>${esc(t('sonst'))}: ${esc(SK.fmtDay(c.base))} (${esc(baseWhy(c))})</small>` : ''}</div></div>` : '';
       el.innerHTML = `${top}
         <div class="dp-stage cl-stage${kind === 'orient' ? ' cl-toggle' : ''}" title="${esc(kind === 'orient' ? t('Antippen: gedreht oder unverändert zeigen') : t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false" src="${large(c)}">
           ${kind === 'orient' ? `<span class="cl-badge${turn ? ' on' : ''}">${esc(turn ? t('gedreht') : t('unverändert'))}</span>
@@ -578,8 +635,8 @@
           <div class="dp-info"><div class="grow"><b>${[dims(c) && `<span>${esc(dims(c))}</span>`, kind === 'small' && esc(SK.fmtSize(c.size || 0)),
             kind === 'docs' && `<span class="cl-why">${esc(docWhy(c.why))}</span>`].filter(Boolean).join('<i>·</i>')}</b>
             <small>${esc([when, c.album, c.name].filter(Boolean).join(' · '))}</small></div></div></div>
-        <div class="dp-qacts">${turns}${kind === 'docs' ? `<span class="dp-sum">${esc(t('Nach {d}', { d: `${c.root}/${c.dir}` }))}</span>` : ''}
-          <div class="dp-qbtns ${kind}">${kind === 'docs' ? `<button type="button" data-del title="${esc(t('In den Papierkorb (Entf)'))}">${icon('trash')}</button>` : ''}${noLabel ? `<button type="button" data-keep title="${esc(noLabel)} (K)">${esc(noLabel)}</button>` : ''}
+        <div class="dp-qacts">${turns}${sugg}${kind === 'docs' ? `<span class="dp-sum">${esc(t('Nach {d}', { d: `${c.root}/${c.dir}` }))}</span>` : ''}
+          <div class="dp-qbtns ${kind}">${kind === 'docs' ? `<button type="button" data-del title="${esc(t('In den Papierkorb (Entf)'))}">${icon('trash')}</button>` : ''}${noLabel ? `<button type="button" data-keep title="${esc(noLabel)} (K)">${esc(noLabel)}</button>` : ''}${kind === 'place' && c.alt ? `<button type="button" data-alt title="${esc(t('{p} übernehmen', { p: c.alt }))} (A)">${icon('pin')}<span>${esc(c.alt)}</span></button>` : ''}
           <button type="button" data-later title="${esc(t('Später entscheiden'))} (→)">${esc(t('Später'))}</button>
           <button type="button" class="primary" data-yes title="${esc(t('Bestätigen'))} (Enter)">${yesHTML()}</button></div></div>`;
       bindTop();
@@ -595,11 +652,15 @@
       const keepB = $('[data-keep]', el), delB = $('[data-del]', el);
       if (keepB) keepB.onclick = () => decide('keep');
       if (delB) delB.onclick = () => decide('trash');
+      const altB = $('[data-alt]', el);
+      if (altB) altB.onclick = () => decide('place', c.alt);
       $('[data-later]', el).onclick = () => decide('later');
       $('[data-yes]', el).onclick = yes;
     };
     const yes = () => {
       if (kind === 'orient') { if (turn) decide('rotate', turn); else decide('keep'); }
+      else if (kind === 'place') { const c = cur(); if (c?.from === 'near') decide('place', c.place); else decide('keep'); } // the folder's place: confirmed
+      else if (kind === 'dates') decide('date');
       else decide(kind === 'small' ? 'trash' : 'move');
     };
     // a turn button pressed again (or a tap on the picture): shown as it is
@@ -620,7 +681,8 @@
       else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') { if (done.length) stepBack(); }
       else if (ended) return;
       else if (e.key === 'Enter') yes();
-      else if (e.key === 'k' || e.key === 'K') decide('keep');
+      else if (e.key === 'k' || e.key === 'K') { if (kind === 'orient' || $('[data-keep]', el)) decide('keep'); }
+      else if ((e.key === 'a' || e.key === 'A') && kind === 'place' && cur()?.alt) decide('place', cur().alt);
       else if (e.key === 'ArrowRight') decide('later');
       else if (kind === 'docs' && e.key === 'Delete') decide('trash');
       else if (e.key === 'o' || e.key === 'O') openViewer();

@@ -66,6 +66,12 @@ type Edit struct {
 	// runs (place names from positions for imports: not over one given
 	// meanwhile).
 	NoPlaceOnly bool `json:"noPlaceOnly,omitempty"`
+	// Unset takes the edits of these fields ("taken", "place") away (undo
+	// of an edit that set them first, EditBefore.Unset); the files get
+	// MetaTaken and MetaPlace back (none: the tag goes).
+	Unset     []string `json:"-"`
+	MetaTaken int64    `json:"-"`
+	MetaPlace string   `json:"-"`
 }
 
 // EditResult reports what an admin operation did.
@@ -146,7 +152,7 @@ func (l *Library) applyOverride(it *Item) {
 			it.Taken, it.TakenSrc = *o.Taken, "edit"
 		}
 		if o.Place != nil {
-			it.Place = *o.Place
+			it.Place, it.placeFolder = *o.Place, false
 		}
 		if o.Category != nil {
 			it.Category = *o.Category
@@ -236,7 +242,7 @@ func (l *Library) withLive(ids []string) (items []*Item, companion map[string]bo
 // change is kept as an override and, with WriteFiles, written into the files.
 func (l *Library) EditItems(ids []string, e Edit) (EditResult, error) {
 	var res EditResult
-	if e.Taken == nil && e.Shift == 0 && e.Place == nil && e.Category == nil && e.Desc == nil && e.GPS == nil {
+	if e.Taken == nil && e.Shift == 0 && e.Place == nil && e.Category == nil && e.Desc == nil && e.GPS == nil && len(e.Unset) == 0 {
 		return res, errors.New("nichts zu ändern")
 	}
 	if e.GPS != nil && !e.GPS.Clear && (math.Abs(e.GPS.Lat) > 90 || math.Abs(e.GPS.Lon) > 180) {
@@ -343,13 +349,27 @@ func (l *Library) EditItems(ids []string, e Edit) (EditResult, error) {
 			g := *e.GPS
 			o.GPS = &g
 		}
+		unsetTaken, unsetPlace := slices.Contains(e.Unset, "taken"), slices.Contains(e.Unset, "place")
+		if unsetTaken {
+			o.Taken = nil
+		}
+		if unsetPlace {
+			o.Place = nil
+		}
 		o.At, o.By = now, e.By
 		res.Changed++
 		var d *string
 		if !companion[it.ID] {
 			d = desc
 		}
-		jobs = append(jobs, job{it, tagArgs(it, tk, place, cat, d, e.GPS), tk})
+		args := tagArgs(it, tk, place, cat, d, e.GPS)
+		if unsetTaken {
+			args = append(args, takenArgs(it, e.MetaTaken)...)
+		}
+		if unsetPlace {
+			args = append(args, "-XMP-photoshop:City="+e.MetaPlace)
+		}
+		jobs = append(jobs, job{it, args, tk})
 	}
 	l.editMu.Unlock()
 	if err := l.saveEdits(); err != nil {
@@ -383,6 +403,12 @@ func (l *Library) EditItems(ids []string, e Edit) (EditResult, error) {
 							if place != nil {
 								j.it.MetaPlace = *place
 							}
+							if slices.Contains(e.Unset, "taken") {
+								j.it.MetaTaken = e.MetaTaken
+							}
+							if slices.Contains(e.Unset, "place") {
+								j.it.MetaPlace = e.MetaPlace
+							}
 							if cat != nil {
 								j.it.MetaCategory = *cat
 							}
@@ -411,7 +437,7 @@ func (l *Library) EditItems(ids []string, e Edit) (EditResult, error) {
 		l.Record(Change{By: e.By, Kind: ChEdit, Items: changed, Names: names, Info: e.Record, Op: e.Op}, before)
 	}
 	// filing follows what the folders are made of: date, place, category
-	if e.Taken != nil || e.Shift != 0 || place != nil || cat != nil {
+	if e.Taken != nil || e.Shift != 0 || place != nil || cat != nil || len(e.Unset) > 0 {
 		var ids2 []string
 		for _, it := range items {
 			ids2 = append(ids2, it.ID)
@@ -428,6 +454,7 @@ func (l *Library) refresh(changed []*Item) {
 	for _, it := range changed {
 		l.finishItem(it)
 	}
+	l.datesFromNumbers(l.items) // an edit may give or take the date of the photos around
 	all := append([]*Item(nil), l.items...)
 	l.mu.Unlock()
 	pairLive(all)
@@ -444,12 +471,7 @@ func tagArgs(it *Item, taken int64, place, cat, desc *string, gps *GPSEdit) []st
 	var a []string
 	video := it.Kind == Video
 	if taken != 0 {
-		v := exifTime(taken)
-		if video {
-			a = append(a, "-QuickTime:CreateDate="+v, "-QuickTime:MediaCreateDate="+v, "-QuickTime:TrackCreateDate="+v, "-Keys:CreationDate="+v)
-		} else {
-			a = append(a, "-DateTimeOriginal="+v, "-CreateDate="+v)
-		}
+		a = append(a, takenArgs(it, taken)...)
 	}
 	if place != nil {
 		a = append(a, "-XMP-photoshop:City="+*place)
@@ -485,6 +507,18 @@ func tagArgs(it *Item, taken int64, place, cat, desc *string, gps *GPSEdit) []st
 		}
 	}
 	return a
+}
+
+// takenArgs sets the capture time in a file (0: takes it away).
+func takenArgs(it *Item, taken int64) []string {
+	v := ""
+	if taken != 0 {
+		v = exifTime(taken)
+	}
+	if it.Kind == Video {
+		return []string{"-QuickTime:CreateDate=" + v, "-QuickTime:MediaCreateDate=" + v, "-QuickTime:TrackCreateDate=" + v, "-Keys:CreationDate=" + v}
+	}
+	return []string{"-DateTimeOriginal=" + v, "-CreateDate=" + v}
 }
 
 // writeTags runs exiftool on one file.

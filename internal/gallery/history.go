@@ -429,6 +429,13 @@ type EditBefore struct {
 	Category *string  `json:"category,omitempty"`
 	Desc     *string  `json:"desc,omitempty"`
 	GPS      *GPSEdit `json:"gps,omitempty"`
+	// Unset: the fields ("taken", "place") the edit set that no edit had
+	// set before; undo takes the edit's value away (folder, metadata or
+	// the numbers around count again), and the file gets back its own
+	// value (MetaTaken, MetaPlace; none: the tag goes)
+	Unset     []string `json:"unset,omitempty"`
+	MetaTaken int64    `json:"metaTaken,omitempty"`
+	MetaPlace string   `json:"metaPlace,omitempty"`
 }
 
 // EditBefores keeps the values an edit of ids is about to change (with
@@ -444,13 +451,20 @@ func (l *Library) editBefores(items []*Item, companion map[string]bool, e Edit) 
 	var out []EditBefore
 	for _, it := range items {
 		b := EditBefore{ID: it.ID}
+		o := l.override(it)
 		if e.Taken != nil || e.Shift != 0 {
 			t := it.Taken
 			b.Taken = &t
+			if o == nil || o.Taken == nil {
+				b.Unset, b.MetaTaken = append(b.Unset, "taken"), it.MetaTaken
+			}
 		}
 		if e.Place != nil {
 			v := it.Place
 			b.Place = &v
+			if o == nil || o.Place == nil {
+				b.Unset, b.MetaPlace = append(b.Unset, "place"), it.MetaPlace
+			}
 		}
 		if e.Category != nil {
 			v := it.Category
@@ -785,17 +799,55 @@ func (l *Library) UndoChange(id, by string) (EditResult, error) {
 			if n, ok := moved[b.ID]; ok {
 				b.ID = n
 			}
-			e := Edit{Taken: b.Taken, Place: b.Place, Category: b.Category, Desc: b.Desc, GPS: b.GPS, By: by, Alone: true}
+			e := Edit{Taken: b.Taken, Place: b.Place, Category: b.Category, Desc: b.Desc, GPS: b.GPS, By: by, Alone: true,
+				Unset: b.Unset, MetaTaken: b.MetaTaken, MetaPlace: b.MetaPlace}
 			if e.Taken != nil && *e.Taken == 0 {
 				e.Taken = nil // an unknown date stays as the edit left it
 			}
-			if e.Taken == nil && e.Place == nil && e.Category == nil && e.Desc == nil && e.GPS == nil {
+			if slices.Contains(e.Unset, "taken") {
+				e.Taken = nil
+			}
+			if slices.Contains(e.Unset, "place") {
+				e.Place = nil
+			}
+			if e.Taken == nil && e.Place == nil && e.Category == nil && e.Desc == nil && e.GPS == nil && len(e.Unset) == 0 {
 				continue
 			}
 			r, e2 := l.EditItems([]string{b.ID}, e)
 			if e2 != nil {
 				res.warn("%s: %v", b.ID, e2)
 				continue
+			}
+			if len(e.Unset) > 0 {
+				// without the edit the file does not say what it did before (moved
+				// meanwhile …): that value, as before
+				id := b.ID
+				if n, ok := r.IDs[id]; ok {
+					id = n
+				}
+				var pin Edit
+				if it := l.Get(id); it != nil {
+					if slices.Contains(e.Unset, "taken") && b.Taken != nil && *b.Taken != 0 && it.Taken != *b.Taken {
+						pin.Taken = b.Taken
+					}
+					if slices.Contains(e.Unset, "place") && b.Place != nil && it.Place != *b.Place {
+						pin.Place = b.Place
+					}
+				}
+				if pin.Taken != nil || pin.Place != nil {
+					pin.By, pin.Alone = by, true
+					r2, e3 := l.EditItems([]string{id}, pin)
+					if e3 != nil {
+						res.warn("%s: %v", id, e3)
+					}
+					for o, n := range r2.IDs {
+						if r.IDs == nil {
+							r.IDs = map[string]string{}
+						}
+						r.IDs[o] = n
+					}
+					res.Warnings = append(res.Warnings, r2.Warnings...)
+				}
 			}
 			for o, n := range r.IDs {
 				moved[o] = n
@@ -807,6 +859,9 @@ func (l *Library) UndoChange(id, by string) (EditResult, error) {
 			}
 			res.Changed += r.Changed
 			res.Warnings = append(res.Warnings, r.Warnings...)
+		}
+		if len(moved) > 0 { // filed again: where the files are now
+			res.IDs = moved
 		}
 	case ChRotate:
 		var u struct {

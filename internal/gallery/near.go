@@ -36,6 +36,12 @@ func (l *Library) placeOf(it *Item) string {
 	return l.GeoPlace(it)
 }
 
+// nearCandidate: a file that may get the place of the photos of the same
+// time: no place, no position, no document, not the video of a live photo.
+func (l *Library) nearCandidate(it *Item) bool {
+	return it.LivePhoto == "" && !it.GPS && !hasPlace(it.Place) && !l.IsDocument(it) && l.GeoPlace(it) == ""
+}
+
 // nearIndex is the files with an exact time and a place, by time.
 type nearIndex struct {
 	taken []int64
@@ -43,13 +49,16 @@ type nearIndex struct {
 	place []string
 }
 
-func (l *Library) nearIndex(items []*Item) *nearIndex {
+func (l *Library) nearIndex(items []*Item) *nearIndex { return l.nearIndexBy(items, l.placeOf) }
+
+// nearIndexBy is nearIndex with the place of a file by placeOf.
+func (l *Library) nearIndexBy(items []*Item, placeOf func(*Item) string) *nearIndex {
 	x := &nearIndex{}
 	for _, it := range items {
 		if it.LivePhoto != "" || !exactTime(it) || l.IsDocument(it) {
 			continue
 		}
-		p := l.placeOf(it)
+		p := placeOf(it)
 		if p == "" {
 			continue
 		}

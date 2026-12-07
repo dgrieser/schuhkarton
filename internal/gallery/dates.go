@@ -86,6 +86,10 @@ func (l *Library) datesFromNumbers(items []*Item) int {
 			k := key{it.Root, path.Dir(it.Rel), p}
 			exact[k] = append(exact[k], numbered{n, it})
 		case it.dateBase != 0 && (it.TakenSrc == "folder" || it.TakenSrc == "mtime" || it.TakenSrc == SrcNumber):
+			if l.kept(CleanDates, it) { // said to be wrong (Aufräumen)
+				it.Taken, it.TakenSrc = it.dateBase, it.dateBaseSrc
+				continue
+			}
 			todo = append(todo, it)
 		}
 	}
@@ -104,6 +108,20 @@ func (l *Library) datesFromNumbers(items []*Item) int {
 		}
 	}
 	return changed
+}
+
+// redateNumbers works the dates from numbers out again (a decision on one),
+// between the operations that change the index.
+func (l *Library) redateNumbers() {
+	l.opMu.Lock()
+	defer l.opMu.Unlock()
+	l.mu.Lock()
+	l.datesFromNumbers(l.items)
+	all := append([]*Item(nil), l.items...)
+	l.mu.Unlock()
+	pairLive(all)
+	l.setItems(all)
+	l.saveSoon()
 }
 
 // dateByNumber finds the date of number n between the exact files around it.
