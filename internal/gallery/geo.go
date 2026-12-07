@@ -334,10 +334,13 @@ func (l *Library) GeoName(ctx context.Context, lat, lon float64) (string, error)
 // GeoGroup is files whose place name differs from the one their position
 // gives, by both names.
 type GeoGroup struct {
-	Place string   `json:"place"` // the place name now ("" none, or Kamera …)
-	None  bool     `json:"none"`  // no real place name now
-	Geo   string   `json:"geo"`   // the one of the position
-	IDs   []string `json:"ids"`
+	Place string `json:"place"` // the place name now ("" none, or Kamera …)
+	None  bool   `json:"none"`  // no real place name now
+	Geo   string `json:"geo"`   // the one of the position
+	// Near: no position; Geo is the place of the photos taken at the same
+	// time (approximate)
+	Near bool     `json:"near,omitempty"`
+	IDs  []string `json:"ids"`
 }
 
 // hasPlace tells whether a place name is a real one (not Kamera, unknown …).
@@ -349,28 +352,44 @@ func hasPlace(p string) bool {
 // GeoGroups lists the files whose place name differs from their position's:
 // those without a place name first, then the most files first.
 func (l *Library) GeoGroups() []GeoGroup {
-	idx := map[[2]string]int{}
+	type key struct {
+		place, geo string
+		near       bool
+	}
+	idx := map[key]int{}
 	var out []GeoGroup
-	for _, it := range l.Items() {
+	items := l.Items()
+	var nx *nearIndex // made when needed
+	for _, it := range items {
 		if it.LivePhoto != "" { // goes with its photo
 			continue
 		}
-		g := l.GeoPlace(it)
+		g, near := l.GeoPlace(it), false
+		if g == "" && !it.GPS && !hasPlace(it.Place) && !l.IsDocument(it) {
+			if nx == nil {
+				nx = l.nearIndex(items)
+			}
+			g, _ = nx.near(it)
+			near = true
+		}
 		if g == "" || fold(g) == fold(it.Place) {
 			continue
 		}
-		k := [2]string{it.Place, g}
+		k := key{it.Place, g, near}
 		i, ok := idx[k]
 		if !ok {
 			i = len(out)
 			idx[k] = i
-			out = append(out, GeoGroup{Place: it.Place, None: !hasPlace(it.Place), Geo: g})
+			out = append(out, GeoGroup{Place: it.Place, None: !hasPlace(it.Place), Geo: g, Near: near})
 		}
 		out[i].IDs = append(out[i].IDs, it.ID)
 	}
 	sort.SliceStable(out, func(a, b int) bool {
 		if out[a].None != out[b].None {
 			return out[a].None
+		}
+		if out[a].Near != out[b].Near { // by position first, then by time
+			return !out[a].Near
 		}
 		if len(out[a].IDs) != len(out[b].IDs) {
 			return len(out[a].IDs) > len(out[b].IDs)
@@ -397,8 +416,19 @@ func (l *Library) geoImport(ctx context.Context, ids []string) []string {
 	// what it answered before (the others wait for the preview page)
 	win := l.window(schedule.JobGeo)
 	failed := false // the service failed: the rest waits for the background job
-	byPlace := map[string][]string{}
-	var order []string
+	type target struct {
+		name string
+		near bool // by the photos of the same time
+	}
+	byPlace := map[target][]string{}
+	var order []target
+	add := func(tg target, id string) {
+		if _, ok := byPlace[tg]; !ok {
+			order = append(order, tg)
+		}
+		byPlace[tg] = append(byPlace[tg], id)
+	}
+	var rest []*Item // without a position: the place of the photos of the same time
 	for _, id := range ids {
 		it := l.Get(id)
 		if it == nil || it.LivePhoto != "" || hasPlace(it.Place) {
@@ -417,30 +447,43 @@ func (l *Library) geoImport(ctx context.Context, ids []string) []string {
 			continue
 		}
 		if name == "" {
+			if !it.GPS && !l.IsDocument(it) {
+				rest = append(rest, it)
+			}
 			continue
 		}
-		if _, ok := byPlace[name]; !ok {
-			order = append(order, name)
-		}
-		byPlace[name] = append(byPlace[name], id)
+		add(target{name, false}, id)
 	}
 	if l.geo.cache != nil {
 		l.geo.cache.Save()
+	}
+	if len(rest) > 0 { // the imported ones with a position count already
+		nx := l.nearIndex(l.Items())
+		for _, it := range rest {
+			if p, _ := nx.near(it); p != "" {
+				add(target{p, true}, it.ID)
+			}
+		}
 	}
 	if len(order) == 0 {
 		return ids
 	}
 	moved := map[string]string{}
-	for _, name := range order {
-		name := name
+	for _, tg := range order {
+		name := tg.name
 		e := Edit{Place: &name, By: "Import", NoPlaceOnly: true}
-		op, err := l.Enqueue(OpEdit, "Import", true, EditArgs{IDs: byPlace[name], Edit: e,
-			Info: map[string]any{"fields": []string{"place"}, "place": name, "geo": true}})
+		info := map[string]any{"fields": []string{"place"}, "place": name, "geo": true}
+		how := "by their position"
+		if tg.near {
+			info["near"] = true
+			how = "by the photos of the same time"
+		}
+		op, err := l.Enqueue(OpEdit, "Import", true, EditArgs{IDs: byPlace[tg], Edit: e, Info: info})
 		if err != nil {
 			l.logf("import: place %s: %v", name, err)
 			continue
 		}
-		l.logf("import: %d files at %s (by their position)", len(byPlace[name]), name)
+		l.logf("import: %d files at %s (%s)", len(byPlace[tg]), name, how)
 		if op = l.WaitOp(ctx, op.ID, 30*time.Minute); op != nil && op.Res != nil {
 			for a, b := range op.Res.IDs {
 				moved[a] = b

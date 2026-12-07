@@ -754,6 +754,8 @@ window.I18N.en = {
   "Ort oder Adresse suchen, mit Enter": "Find a place or address, with Enter",
   "Ort suchen": "Find a place",
   "Ort {p} übernehmen": "Use place {p}",
+  "Ohne Ort und ohne Position": "Without a place and without a position",
+  "Ungefähr: der Ort der Fotos, die zur selben Zeit entstanden sind (mit derselben Kamera bis 3 Stunden davor oder danach, mit einer anderen bis 1 Stunde).": "Approximate: the place of the photos taken at the same time (with the same camera up to 3 hours before or after, with another one up to 1 hour).",
   "{n} Einwohner": "{n} inhabitants",
   "Nichts gefunden": "Nothing found",
   "Ortsnamen sind aus oder die Ortsliste fehlt": "Place names are off or the place list is missing",
