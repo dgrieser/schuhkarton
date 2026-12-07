@@ -365,7 +365,10 @@ func (l *Library) GeoGroups() []GeoGroup {
 			continue
 		}
 		g, near := l.GeoPlace(it), false
-		if g == "" && !it.GPS && !hasPlace(it.Place) && !l.IsDocument(it) {
+		if g == "" && l.nearCandidate(it) {
+			if l.kept(CleanPlace, it) { // left without a place (Aufräumen)
+				continue
+			}
 			if nx == nil {
 				nx = l.nearIndex(items)
 			}

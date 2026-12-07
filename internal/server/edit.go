@@ -136,12 +136,14 @@ func (s *Server) adminEdit(w http.ResponseWriter, r *http.Request) {
 		Lat      *float64 `json:"lat"`
 		Lon      *float64 `json:"lon"`
 		ClearGPS bool     `json:"clearGps"`
+		// NoPlaceOnly: only files still without a place name
+		NoPlaceOnly bool `json:"noPlaceOnly"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	e := gallery.Edit{Shift: req.Shift, Place: req.Place, Category: req.Category, Desc: req.Desc, By: userName(r)}
+	e := gallery.Edit{Shift: req.Shift, Place: req.Place, Category: req.Category, Desc: req.Desc, By: userName(r), NoPlaceOnly: req.NoPlaceOnly}
 	if req.Taken != nil && *req.Taken != "" {
 		t, ok := parseWallClock(*req.Taken)
 		if !ok {

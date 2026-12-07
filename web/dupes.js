@@ -173,7 +173,7 @@
     SK.loadItems();
     ui.trashCount();
     recount();
-    return true;
+    return { entries }; // for going back (the quick round)
   }
 
   // a decision on one group: off the list at once (the next group is there right away), the
@@ -196,22 +196,70 @@
     recount();
     redraw();
   }
+  // both answer with a promise of what was done (false: nothing), for going back
   function resolveSoon(g) {
     if (!removeOf(g).length) { toast(t('Nichts zu löschen')); return false; }
     const at = take(g);
+    let done;
+    const res = new Promise((r) => { done = r; });
     // the queue goes on once the server has it; the group settles when its files moved
     later(() => new Promise((sent) => {
-      apply([g], { sent }).catch(() => false).then((ok) => { sent(); settle(g, at, ok); });
+      const kept = [...keepOf(g)];
+      apply([g], { sent }).catch(() => false).then((ok) => { sent(); settle(g, at, ok); done(ok ? { ...ok, at, kept } : false); });
     }));
-    return true;
+    return res;
   }
   function ignoreSoon(g) {
     const at = take(g);
-    later(async () => {
+    return later(async () => {
       const r = await ui.call('/api/admin/dupes/ignore', { ids: g.items }).catch(() => null);
       settle(g, at, !!r);
       if (r) toast(t('Gemerkt: keine Duplikate'));
+      return r ? { at } : false;
     });
+  }
+  // a decision taken back (res: what resolveSoon or ignoreSoon answered): the files out of
+  // the trash or duplicates again, the group in the list where it was; false: it stays
+  function backIn(g, at) {
+    if (!D.groups.some((x) => x.id === g.id)) D.groups.splice(Math.min(at, D.groups.length), 0, g);
+    recount();
+    redraw();
+  }
+  async function undoResolve(g, res) {
+    const r = await res;
+    if (!r) return true; // it failed: nothing was done, the group is back already
+    const u = await ui.call('/api/trash/restore', { ids: r.entries || [] });
+    if (!u) return false;
+    ui.trashCount();
+    // none came back (a share that cannot be written …): the message says why, the decision
+    // stays; some: the group is back with them, the message names the others (still in the trash)
+    if (!u.changed) { ui.report(u, t('Nichts wiederhergestellt')); return false; }
+    if (u.changed < (r.entries || []).length || u.warnings?.length) ui.report(u, t('Nicht alles wiederhergestellt'));
+    // the group as the server makes it again from the files back (their ids may be new: a name
+    // taken meanwhile), where it was in the list; not grouped (yet): back without it
+    const want = new Set([...r.kept, ...Object.values(u.ids || {})]);
+    // several copies kept: the decision also remembered them as no duplicates of each other
+    if (r.kept.length > 1) await ui.call('/api/admin/dupes/ignore', { ids: r.kept, undo: true }, { quiet: () => true });
+    await SK.loadItems().catch(() => {});
+    await ui.call('/api/admin/dupes/rescan', {});
+    for (let i = 0; i < 12; i++) {
+      await new Promise((ok) => setTimeout(ok, 500));
+      if (!(await load())) continue;
+      const ng = D.groups.find((x) => x.items.filter((id) => want.has(id)).length >= 2);
+      if (!ng) continue;
+      D.groups.splice(D.groups.indexOf(ng), 1);
+      backIn(ng, r.at);
+      return ng.id;
+    }
+    recount();
+    redraw();
+    return true;
+  }
+  async function undoIgnore(g, res) {
+    const r = await res;
+    if (!r) return true;
+    if (!(await ui.call('/api/admin/dupes/ignore', { ids: g.items, undo: true }))) return false;
+    backIn(g, r.at);
     return true;
   }
   // which copies stay: one for the same picture, any number for a series; none kept puts every
@@ -476,6 +524,38 @@
     // what was decided this round: group id -> { what: apply, ignore or later, freed }; a group
     // whose decision failed in the background is in the list again and does not count
     const decided = new Map();
+    // the decisions in order, for going back: { gid, g, what, res }
+    const hist = [];
+    let undoing = false;
+    const backBtn = () => `<button class="btn ghost icon qz-x cl-back" data-back title="${esc(t('Zurück'))} (←)">${icon('left')}</button>`;
+    // back: the last decision taken back and its group shown again; none: the group before
+    const back = async () => {
+      if (undoing) return;
+      const e = hist[hist.length - 1];
+      if (!e) { step(-1); return; }
+      let ok = true;
+      undoing = true;
+      if (e.what === 'later') D.later.delete(e.gid);
+      else ok = await (e.what === 'apply' ? undoResolve(e.g, e.res) : undoIgnore(e.g, e.res));
+      undoing = false;
+      if (!ok || !el.isConnected) return;
+      hist.pop();
+      decided.delete(e.gid);
+      // the group made again may have another id: shown where the one decided was
+      const gid = typeof ok === 'string' ? ok : e.gid;
+      const was = ids.indexOf(e.gid);
+      if (gid !== e.gid && was >= 0) ids[was] = gid;
+      const p = ids.indexOf(gid);
+      if (p >= 0) pos = p; else ids.splice(pos, 0, gid);
+      ended = false; shown = null; mi = 0;
+      render();
+    };
+    const bindBack = () => {
+      const b = $('[data-back]', el);
+      if (!b) return;
+      b.disabled = !hist.length && !ids.slice(0, pos).some((id) => D.groups.some((g) => g.id === id));
+      b.onclick = back;
+    };
     const stats = () => {
       const s = { done: 0, freed: 0, ignored: 0, later: 0 };
       for (const [id, d] of decided) {
@@ -509,26 +589,31 @@
       ended = true;
       shown = null; // the pictures are gone
       const left = visible().length, st = stats();
-      el.innerHTML = `<div class="qz-top"><b>${esc(t('Duplikate schnell prüfen'))}</b><span class="qz-prog"></span>${SK.Busy.mark()}
+      el.innerHTML = `<div class="qz-top">${backBtn()}<b>${esc(t('Duplikate schnell prüfen'))}</b><span class="qz-prog"></span>${SK.Busy.mark()}
           <button class="btn ghost icon qz-x" data-x title="${esc(t('Schließen (Esc)'))}">${icon('x')}</button></div>
         <div class="qz-body"><div class="qz-end">${icon('check')}<h2>${esc(t('Runde fertig'))}</h2>
           <p>${esc([st.done && (st.done === 1 ? t('1 Gruppe bereinigt · {s} frei', { s: size(st.freed) }) : t('{n} Gruppen bereinigt · {s} frei', { n: num(st.done), s: size(st.freed) })), st.ignored && t('{n} keine Duplikate', { n: num(st.ignored) }), st.later && t('{n} für später', { n: num(st.later) })].filter(Boolean).join(' · ') || t('Nichts entschieden'))}</p>
           <div class="qz-endacts">${left ? `<button type="button" class="primary" data-again>${icon('dupes')}<span>${esc(t('Noch eine Runde ({n})', { n: num(left) }))}</span></button>` : ''}
             <button type="button" data-x>${esc(t('Schließen'))}</button></div></div></div>`;
       for (const b of $$('[data-x]', el)) b.onclick = close;
+      bindBack();
       $('[data-again]', el)?.addEventListener('click', () => {
+        if (undoing) return; // a decision being taken back belongs to this round
         ids = roundIds();
         pos = 0; mi = 0; ended = false; shown = null;
         decided.clear();
+        hist.length = 0;
         if (ids.length) render(); else end();
       });
     };
     const decide = (what) => {
       const g = group();
-      if (!g) return;
+      if (!g || undoing) return;
       const freed = freedOf(g);
-      if (what === 'apply' && !resolveSoon(g)) return;
-      if (what === 'ignore') ignoreSoon(g);
+      let res = null;
+      if (what === 'apply' && !(res = resolveSoon(g))) return;
+      if (what === 'ignore') res = ignoreSoon(g);
+      hist.push({ gid: g.id, g, what, res });
       decided.set(g.id, { what, freed });
       if (round && what === 'later') D.later.set(g.id, ++laterN);
       step(1);
@@ -547,7 +632,7 @@
       // the pictures stay when only the copy shown changes: switching is instant
       if (shown !== g.id) {
         shown = g.id;
-        el.innerHTML = `<div class="qz-top"><b>${esc(round ? t('Duplikate schnell prüfen') : t('Vergleichen'))}</b><span class="qz-prog"></span>${SK.Busy.mark()}
+        el.innerHTML = `<div class="qz-top">${backBtn()}<b>${esc(round ? t('Duplikate schnell prüfen') : t('Vergleichen'))}</b><span class="qz-prog"></span>${SK.Busy.mark()}
             <button class="btn ghost icon qz-x" data-x title="${esc(t('Schließen (Esc)'))}">${icon('x')}</button></div>
           <div class="dp-stage" title="${esc(t('Tippen: nächste Kopie (Leertaste)'))}">${g.items.map((y) => `<img alt="" draggable="false" src="${large(y)}" data-id="${esc(y)}">`).join('')}
             <div class="dp-info"><div class="grow"><b></b><small></small></div>
@@ -574,6 +659,7 @@
         $('[data-apply]', el).onclick = () => decide('apply');
       }
       $('.qz-prog', el).textContent = ids.length > 1 ? `${num(Math.min(pos + 1, ids.length))} / ${num(ids.length)}` : '';
+      bindBack();
       for (const img of $$('.dp-stage img', el)) {
         img.hidden = img.dataset.id !== id;
         if (it && img.dataset.id === id && img.getAttribute('src') !== large(id)) img.src = large(id); // turned meanwhile
@@ -618,6 +704,7 @@
       if (SK.Viewer.open_ || $('.adm-dlg') || $('.adm-menu') || SK.isTyping(e.target)) return;
       const g = group();
       if (e.key === 'Escape') close();
+      else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') back();
       else if (ended) return;
       else if (e.key === ' ' && g) { mi = (mi + (e.shiftKey ? g.items.length - 1 : 1)) % g.items.length; render(); }
       else if ((e.key === 'k' || e.key === 'K') && g) { cycle(g, g.items[mi]); render(); }
@@ -625,7 +712,6 @@
       else if (e.key === 'Enter') { if (!$('[data-apply]', el)?.disabled) decide('apply'); }
       else if (e.key === 'i' || e.key === 'I') decide('ignore');
       else if (e.key === 'ArrowRight') decide('later');
-      else if (e.key === 'ArrowLeft') step(-1);
       else if (e.key === 'o' || e.key === 'O') openViewer();
       else return;
       e.preventDefault();

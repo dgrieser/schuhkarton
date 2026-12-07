@@ -19,6 +19,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -44,6 +45,7 @@ type importJob struct {
 	seen    map[string]fileSig
 	stems   map[string]stemChoice // import folder+name -> name chosen, for the other half of a pair
 	dirty   atomic.Bool           // stems changed since import.json was written
+	ids     sync.Map              // item ids imported (string -> true): the scan marks them (Item.Imported)
 	base    string                // the import folder with links resolved (set each pass)
 }
 
@@ -73,18 +75,20 @@ func (l *Library) loadImportStems() {
 	if b, err := os.ReadFile(filepath.Join(l.opt.CacheDir, "import.json")); err == nil {
 		json.Unmarshal(b, &j.stems)
 	}
+	for _, c := range j.stems {
+		if c.ID != "" {
+			j.ids.Store(c.ID, true)
+		}
+	}
 }
 
 // addedFromImports gives files imported before the import date was kept in
-// the index (Item.Added) the time of their import from import.json; it
-// returns how many it set.
+// the index (Item.Added) the time of their import from import.json, and
+// marks the files import.json knows as imported (Item.Imported, kept in the
+// index also when the record goes); it returns how many it changed.
 func (l *Library) addedFromImports(items []*Item) int {
-	b, err := os.ReadFile(filepath.Join(l.opt.CacheDir, "import.json"))
-	if err != nil {
-		return 0
-	}
-	var stems map[string]stemChoice
-	if json.Unmarshal(b, &stems) != nil {
+	stems := l.importRecords()
+	if stems == nil {
 		return 0
 	}
 	at := map[string]int64{}
@@ -95,12 +99,33 @@ func (l *Library) addedFromImports(items []*Item) int {
 	}
 	n := 0
 	for _, it := range items {
-		if t, ok := at[it.ID]; ok && it.Added == 0 {
-			it.Added = t
+		t, ok := at[it.ID]
+		if !ok {
+			continue
+		}
+		if it.Added == 0 || !it.Imported {
 			n++
 		}
+		if it.Added == 0 {
+			it.Added = t
+		}
+		it.Imported = true
 	}
 	return n
+}
+
+// importRecords reads import.json as last written (without opMu, which an
+// operation may hold long).
+func (l *Library) importRecords() map[string]stemChoice {
+	b, err := os.ReadFile(filepath.Join(l.opt.CacheDir, "import.json"))
+	if err != nil {
+		return nil
+	}
+	var stems map[string]stemChoice
+	if json.Unmarshal(b, &stems) != nil {
+		return nil
+	}
+	return stems
 }
 
 func (l *Library) saveImportStems() {
@@ -574,7 +599,9 @@ func (l *Library) importFiles(paths []string) ([]string, error) {
 			}
 		}
 		if !g.extra {
-			j.stems[k] = stemChoice{stem, time.Now(), itemID(l.opt.Roots[ri].Name, path.Join(destDir, stem+filepath.Ext(lead)))}
+			id := itemID(l.opt.Roots[ri].Name, path.Join(destDir, stem+filepath.Ext(lead)))
+			j.stems[k] = stemChoice{stem, time.Now(), id}
+			j.ids.Store(id, true)
 			j.dirty.Store(true)
 		}
 		for _, f := range g.files {

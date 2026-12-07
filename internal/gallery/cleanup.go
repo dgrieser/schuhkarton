@@ -32,10 +32,18 @@ const (
 	CleanOrient = "orient" // turned the wrong way
 	CleanSmall  = "small"  // too small: likely a thumbnail
 	CleanDocs   = "docs"   // a document among the photos
+	// CleanPlace: approximate places: no place and no position, the place of
+	// the photos of the same time (near.go); imported files whose place is
+	// only their folder's name. Kept: left without a place, or the folder's
+	// place confirmed.
+	CleanPlace = "place"
+	// CleanDates: dates from the numbered photos around (dates.go). Kept:
+	// that date is wrong, the folder or file date stays.
+	CleanDates = "dates"
 )
 
 // CleanupKinds lists the kinds of cleanup a candidate list exists for.
-var CleanupKinds = []string{CleanOrient, CleanSmall, CleanDocs}
+var CleanupKinds = []string{CleanOrient, CleanSmall, CleanDocs, CleanPlace, CleanDates}
 
 // Default size below which a photo counts as small (both edges below).
 const (
@@ -215,18 +223,19 @@ func (l *Library) CleanupKeep(kind string, ids []string, undo bool) (int, error)
 	}
 	n := 0
 	now := time.Now().Unix()
+	var keys []string // first: l.mu is not taken while holding clean.mu
+	for _, id := range ids {
+		if it := l.Get(id); it != nil {
+			keys = append(keys, l.favKey(it))
+		}
+	}
 	l.clean.mu.Lock()
 	m := l.clean.keep[kind]
 	if m == nil {
 		m = map[string]int64{}
 		l.clean.keep[kind] = m
 	}
-	for _, id := range ids {
-		it := l.Get(id)
-		if it == nil {
-			continue
-		}
-		k := l.favKey(it)
+	for _, k := range keys {
 		if undo {
 			if _, ok := m[k]; ok {
 				delete(m, k)
@@ -240,6 +249,9 @@ func (l *Library) CleanupKeep(kind string, ids []string, undo bool) (int, error)
 	l.clean.mu.Unlock()
 	if n > 0 {
 		l.markCleanDirty(true)
+		if kind == CleanDates {
+			l.redateNumbers() // the folder or file date back (undo: the number's again)
+		}
 	}
 	return n, nil
 }
@@ -262,6 +274,23 @@ type CleanupItem struct {
 	// Root, Dir: the library folder; docs: the folder it moves to as a document
 	Root string `json:"root"`
 	Dir  string `json:"dir,omitempty"`
+	// place: From "near" (no place: Place is the one of the photos of the
+	// same time) or "folder" (imported: Place is the folder's; Alt, AltFrom:
+	// another one, by "gps" or "near": by the positions of the photos of
+	// the same time); NearID, NearDiff, NearSame: the
+	// photo of the same time, how much later it was taken (seconds,
+	// negative: before), and whether by the same camera
+	From     string `json:"from,omitempty"`
+	Place    string `json:"place,omitempty"`
+	Alt      string `json:"alt,omitempty"`
+	AltFrom  string `json:"altFrom,omitempty"`
+	NearID   string `json:"nearId,omitempty"`
+	NearDiff int64  `json:"nearDiff,omitempty"`
+	NearSame bool   `json:"nearSame,omitempty"`
+	// dates: the date by the folder or the file instead (Src "folder" or
+	// "mtime")
+	Base    int64  `json:"base,omitempty"`
+	BaseSrc string `json:"baseSrc,omitempty"`
 }
 
 // orientSure: a turn the model is less sure of is not suggested.
@@ -423,7 +452,20 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 		c.Name, c.Album, c.Taken, c.Root = path.Base(it.Rel), it.Album, it.Taken, l.opt.Roots[it.Root].Name
 		out = append(out, c)
 	}
-	for _, it := range l.Items() {
+	items := l.Items()
+	switch kind {
+	case CleanPlace:
+		l.placeList(items, add)
+		return out, nil
+	case CleanDates:
+		for _, it := range items {
+			if it.TakenSrc == SrcNumber && it.LivePhoto == "" && !l.kept(kind, it) {
+				add(it, CleanupItem{Base: it.dateBase, BaseSrc: it.dateBaseSrc})
+			}
+		}
+		return out, nil
+	}
+	for _, it := range items {
 		if it.Kind != Photo || l.unreadable(it) != nil {
 			continue
 		}
@@ -452,6 +494,58 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 		}
 	}
 	return out, nil
+}
+
+// placeList: the files without a place and a position that the photos of
+// the same time give a place (as GeoGroups offers them), and the imported
+// files whose place is only their folder's name (the position does not say
+// the same), not decided yet.
+func (l *Library) placeList(items []*Item, add func(*Item, CleanupItem)) {
+	var nx, gx *nearIndex // made when needed
+	near := func(it *Item) (string, *Item) {
+		if nx == nil {
+			nx = l.nearIndex(items)
+		}
+		return nx.near(it)
+	}
+	// for a folder's place: the photos of the same time by their position
+	// only (the others in the folder say the same as the folder)
+	byPosition := func(it *Item) (string, *Item) {
+		if gx == nil {
+			gx = l.nearIndexBy(items, l.GeoPlace)
+		}
+		return gx.near(it)
+	}
+	for _, it := range items {
+		if it.LivePhoto != "" || l.IsDocument(it) || l.kept(CleanPlace, it) || l.unreadable(it) != nil {
+			continue
+		}
+		switch {
+		case l.nearCandidate(it):
+			p, n := near(it)
+			if p == "" || fold(p) == fold(it.Place) {
+				continue
+			}
+			add(it, CleanupItem{From: "near", Place: p, NearID: n.ID, NearDiff: n.Taken - it.Taken, NearSame: sameCamera(n, it)})
+		case it.placeFolder:
+			if !it.Imported {
+				continue
+			}
+			c := CleanupItem{From: "folder", Place: it.Place}
+			if g := l.GeoPlace(it); g != "" {
+				if fold(g) == fold(it.Place) {
+					continue // the position says the same
+				}
+				c.Alt, c.AltFrom = g, "gps"
+			} else if !it.GPS {
+				if p, n := byPosition(it); p != "" && fold(p) != fold(it.Place) {
+					c.Alt, c.AltFrom = p, "near"
+					c.NearID, c.NearDiff, c.NearSame = n.ID, n.Taken-it.Taken, sameCamera(n, it)
+				}
+			}
+			add(it, c)
+		}
+	}
 }
 
 // CleanupCounts counts the files of every kind of cleanup.

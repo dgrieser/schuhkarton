@@ -248,9 +248,11 @@ func (l *Library) Scan(ctx context.Context) error {
 		present[itemID(l.opt.Roots[f.root].Name, f.rel)] = true
 	}
 	movedAdded := map[string]int64{}
+	movedImported := map[string]bool{} // and whether it came in by the import folder
 	for id, o := range old {
 		if !present[id] {
 			k := addedKey(o.Rel, o.Size, o.MTime)
+			movedImported[k] = movedImported[k] || o.Imported
 			if prev, ok := movedAdded[k]; ok && prev != o.Added {
 				movedAdded[k] = 0 // ambiguous
 			} else {
@@ -269,11 +271,14 @@ func (l *Library) Scan(ctx context.Context) error {
 		it := &Item{ID: id, Root: f.root, RootName: rname, Rel: f.rel, Kind: KindOf(f.rel), Size: f.size, MTime: f.mtime}
 		it.key = itemKey(rname, f.rel, f.size, f.mtime)
 		if o := old[id]; o != nil { // the same file, changed: it came in when it came in
-			it.Added = o.Added
+			it.Added, it.Imported = o.Added, o.Imported
 		} else if added, moved := movedAdded[addedKey(f.rel, f.size, f.mtime)]; moved {
-			it.Added = added
+			it.Added, it.Imported = added, movedImported[addedKey(f.rel, f.size, f.mtime)]
 		} else {
 			it.Added = now
+		}
+		if _, ok := l.importJob.ids.Load(id); ok {
+			it.Imported = true
 		}
 		if o := old[id]; o != nil && o.Size == f.size && o.MTime == f.mtime && o.FacesDone {
 			// the same file, read again only for its metadata (a sidecar
@@ -697,7 +702,7 @@ func (l *Library) finishItem(it *Item) {
 	it.dateBase, it.dateBaseSrc, it.dateYearOnly = 0, "", folderMonth == 0
 	if src == "folder" || src == "mtime" {
 		it.dateBase, it.dateBaseSrc = t, src
-		if prevSrc == SrcNumber && prevT != 0 {
+		if prevSrc == SrcNumber && prevT != 0 && !l.kept(CleanDates, it) {
 			a, b := time.Unix(prevT, 0).UTC(), time.Unix(t, 0).UTC()
 			if src == "mtime" || a.Year() == b.Year() && (folderMonth == 0 || a.Month() == b.Month()) {
 				it.Taken, it.TakenSrc = prevT, SrcNumber
@@ -719,6 +724,7 @@ func (l *Library) finishItem(it *Item) {
 		it.Desc = ""
 	}
 	// metadata fills what the folders do not say
+	it.placeFolder = it.Place != ""
 	if it.Place == "" {
 		it.Place = it.MetaPlace
 	}

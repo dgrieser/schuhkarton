@@ -117,13 +117,18 @@ func (s *Server) adminResolveDupes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminIgnoreDupes(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs []string `json:"ids"`
+		IDs  []string `json:"ids"`
+		Undo bool     `json:"undo"` // taken back: duplicates again
 	}
 	if err := readJSON(r, &req); err != nil {
 		http.Error(w, "ungültige Anfrage", http.StatusBadRequest)
 		return
 	}
-	if err := s.lib.IgnoreDupes(req.IDs); err != nil {
+	ignore := s.lib.IgnoreDupes
+	if req.Undo {
+		ignore = s.lib.UnignoreDupes
+	}
+	if err := ignore(req.IDs); err != nil {
 		writeJSON(w, r, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
