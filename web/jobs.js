@@ -116,6 +116,11 @@
     if (s.ops) rows.push(esc(pl(s.ops, '{n} Änderung wird ausgeführt', '{n} Änderungen werden ausgeführt')));
     if (s.import?.waiting) rows.push(`${tag('import')}${esc(pl(s.import.waiting, '{n} Datei wird noch geschrieben', '{n} Dateien werden noch geschrieben'))}`);
     if (s.import?.error) rows.push(`${tag('import')}<span class="bad">${esc(t(s.import.error))}</span>`);
+    const re = s.import?.reencode;
+    if (re && (re.cur || re.done || re.fail)) {
+      const parts = [re.cur ? t('jetzt {name}', { name: re.cur }) : '', re.done ? t('{n} fertig, {size} gespart', { n: num(re.done), size: SK.fmtSize(re.saved) }) : '', re.todo ? t('{n} offen', { n: num(re.todo) }) : ''];
+      rows.push(`${tag('import')}${esc(t('Videos neu kodieren'))}: ${esc(parts.filter(Boolean).join(' · '))}${re.fail ? ` · <span class="bad">${esc(pl(re.fail, '{n} fehlgeschlagen', '{n} fehlgeschlagen'))}</span>` : ''}`);
+    }
     const bk = S.backupStatus;
     if (bk?.running) rows.push(`${tag('backup')}${esc(t(bk.phase || ''))} · ${esc(t('{n} kopiert', { n: num(bk.copied) }))}`);
     if (s.offline?.length) rows.push(`<span class="bad">${esc(t('Nicht erreichbar'))}: ${esc(s.offline.join(', '))}</span>`);

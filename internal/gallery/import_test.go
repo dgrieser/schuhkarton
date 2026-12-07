@@ -368,3 +368,31 @@ func TestImportRefusesLinkInsideLibrary(t *testing.T) {
 		t.Fatal("file moved through a link")
 	}
 }
+
+// A sidecar named after the file's old extension that comes after the file
+// was re-encoded (clip.AVI became clip.MP4) joins the new file.
+func TestImportLateSidecarNewExt(t *testing.T) {
+	l, root, dir := importLib(t)
+	ctx := context.Background()
+	put(t, dir, "clip.AVI")
+	l.importOnce(ctx)
+	l.importOnce(ctx)
+	it := byRel(l, "clip.AVI")
+	if it == nil {
+		t.Fatalf("not imported: %v", rels(l))
+	}
+	l.opMu.Lock()
+	if err := os.Rename(filepath.Join(root, "clip.AVI"), filepath.Join(root, "clip.MP4")); err != nil {
+		t.Fatal(err)
+	}
+	favs, idMap := map[string]string{}, map[string]string{}
+	l.relocate(it, it.Root, "clip.MP4", favs, idMap)
+	l.finishMoves(favs, idMap, []*Item{it})
+	l.opMu.Unlock()
+	put(t, dir, "clip.AVI.xmp")
+	l.importOnce(ctx)
+	l.importOnce(ctx)
+	if _, err := os.Stat(filepath.Join(root, "clip.MP4.xmp")); err != nil {
+		t.Errorf("late sidecar did not join the re-encoded file: %v (%v)", err, rels(l))
+	}
+}

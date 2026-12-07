@@ -170,6 +170,8 @@ type Item struct {
 	Added int64
 	// Imported: the file came in by the import folder
 	Imported bool
+	// Reenc: whether the file was looked at for re-encoding (reencode.go)
+	Reenc int8
 
 	Taken     int64 // wall-clock time of capture, stored as if it were UTC
 	TakenSrc  string
@@ -404,6 +406,7 @@ type Library struct {
 	rules        atomic.Pointer[compiledRules]
 	rulesJob     rulesJob
 	importJob    importJob
+	reencJob     reencodeJob
 	manualEmb    chan struct{} // wakes manualEmbLoop: a face was marked by hand
 	freshEmb     sync.Map      // FaceRef keys of faces just marked: looked at outside the window too
 	cropsRedone  sync.Map      // FaceRef keys whose crop redoManualCrops made again in this run
@@ -570,6 +573,7 @@ func Open(opt Options) (*Library, error) {
 	l.people = newPeopleStore(filepath.Join(opt.CacheDir, "people.json"), opt.Faces.ClusterThreshold, opt.Faces.NamedThreshold, opt.Faces.SamePhotoThreshold)
 	l.people.lazy = newLazyWrite("people.json", pageDelay, l.people.writeNow, l.logf)
 	l.importJob.wake = make(chan struct{}, 1)
+	l.reencJob.wake = make(chan struct{}, 1)
 	l.manualEmb = make(chan struct{}, 1)
 	l.tiers.wake = make(chan struct{}, 1)
 	l.tiers.lookups = make(chan struct{}, maxTier2Lookups)

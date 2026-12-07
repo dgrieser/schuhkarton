@@ -124,6 +124,11 @@ type Import struct {
 	// Folder is the name (or path) of the library folder to import into
 	// (empty: the first one).
 	Folder string `yaml:"folder" json:"folder"`
+	// Reencode: imported videos that store every frame on its own (Motion
+	// JPEG of older cameras, DV, raw) are made into H.264 MP4s, which take
+	// a fraction of the room; the file is replaced. Also for the videos
+	// imported before.
+	Reencode bool `yaml:"reencode" json:"reencode"`
 }
 
 // Rules file photos, videos and documents into folders by their metadata.
