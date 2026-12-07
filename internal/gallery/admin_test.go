@@ -97,9 +97,9 @@ func TestOverridePrecedence(t *testing.T) {
 
 func TestIgnoreFolders(t *testing.T) {
 	l := &Library{opt: Options{Roots: []Root{{Name: "B", Path: "/x"}}, IgnoreFolders: true}}
-	it := &Item{Rel: "2019/06 Juni Lübbecke/a.jpg", Kind: Photo, MetaTaken: time.Date(2000, 1, 1, 10, 0, 0, 0, time.UTC).Unix(), MetaPlace: "Bonn"}
+	it := &Item{Rel: "2019/06 Juni Lübbecke/a.jpg", Kind: Photo, MetaTaken: time.Date(2003, 5, 1, 10, 0, 0, 0, time.UTC).Unix(), MetaPlace: "Bonn"}
 	l.finishItem(it)
-	if it.Place != "Bonn" || time.Unix(it.Taken, 0).UTC().Year() != 2000 {
+	if it.Place != "Bonn" || time.Unix(it.Taken, 0).UTC().Year() != 2003 {
 		t.Errorf("folders must not count: place=%q year=%d", it.Place, time.Unix(it.Taken, 0).UTC().Year())
 	}
 	l.opt.IgnoreFolders = false

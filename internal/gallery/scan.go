@@ -338,6 +338,9 @@ func (l *Library) Scan(ctx context.Context) error {
 	for _, it := range items {
 		l.finishItem(it)
 	}
+	if n := l.datesFromNumbers(items); n > 0 {
+		l.logf("scan: %d files dated by the numbered photos around them", n)
+	}
 	for _, p := range keptFaces {
 		l.copyFaceCrops(p[0], p[1]) // after finishItem (a rotation changes the key)
 	}
@@ -598,6 +601,7 @@ var (
 
 // finishItem fills album, place, category, date and aspect from what is known.
 func (l *Library) finishItem(it *Item) {
+	prevT, prevSrc := it.Taken, it.TakenSrc // a date from the numbers around stays (dates.go)
 	dir := path.Dir(it.Rel)
 	if dir == "." {
 		dir = ""
@@ -652,6 +656,9 @@ func (l *Library) finishItem(it *Item) {
 	name := path.Base(it.Rel)
 	nameT := dateFromName(name)
 	t, src := it.MetaTaken, "exif"
+	if resetClock(t) { // a camera clock after a reset, not a date
+		t = 0
+	}
 	if t == 0 {
 		t, src = nameT, "name"
 	}
@@ -687,6 +694,16 @@ func (l *Library) finishItem(it *Item) {
 		t, src = it.MTime+int64(off), "mtime"
 	}
 	it.Taken, it.TakenSrc = t, src
+	it.dateBase, it.dateBaseSrc, it.dateYearOnly = 0, "", folderMonth == 0
+	if src == "folder" || src == "mtime" {
+		it.dateBase, it.dateBaseSrc = t, src
+		if prevSrc == SrcNumber && prevT != 0 {
+			a, b := time.Unix(prevT, 0).UTC(), time.Unix(t, 0).UTC()
+			if src == "mtime" || a.Year() == b.Year() && (folderMonth == 0 || a.Month() == b.Month()) {
+				it.Taken, it.TakenSrc = prevT, SrcNumber
+			}
+		}
+	}
 
 	if it.Aspect == 0 {
 		w, h := it.W, it.H

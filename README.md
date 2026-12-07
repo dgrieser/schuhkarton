@@ -1102,6 +1102,16 @@ With `library.folder_meta` on (the default) it also reads folder names:
 `<Jahr>/<MM Monat Ort>/` gives the place, and
 `<Sammlung>/<Jahr>/<MM Monat Kategorie>/` a category. When a camera date
 disagrees with such a folder, the folder wins (cameras with reset clocks).
+A camera date in the first week of 1970, 1980, 2000, 2001 or 2002 counts as
+a reset clock anywhere: the file name, the folder or the file time give the
+date instead. A file dated only by its folder or file time (sent on, edited,
+without metadata) whose name is a camera counter (`IMG_0123.JPG`,
+`P1040123.JPG`, `DSC_0042.JPG`) gets the date of the photos numbered around it
+in the same library folder: between two of them up to 10 numbers away and at
+most 3 days apart, or the one right before or after it. The photos must be of
+the same camera when both are known, and in the month of the date folder;
+outside date folders the camera must be known and the same. Such dates are
+approximate (to the day) and are worked out again on every scan.
 Edits by an admin always win over folder names and metadata. Without a
 folder value, `XMP-photoshop:City` and `XMP-photoshop:Category` in the file
 give place and category.

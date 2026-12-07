@@ -132,7 +132,7 @@ func (l *Library) buildDoc(it *Item) *doc {
 	}
 	date := fmt.Sprintf("%d %s %s %s %s %02d.%02d.%d %d-%02d-%02d", t.Year(), fold(monthsDE[t.Month()]), seasons[t.Month()],
 		fold(weekdaysDE[t.Weekday()]), daykind, t.Day(), int(t.Month()), t.Year(), t.Year(), int(t.Month()), t.Day())
-	if it.TakenSrc == "exif" || it.TakenSrc == "edit" || (it.TakenSrc == "name" && t.Hour()+t.Minute()+t.Second() != 12) {
+	if exactTime(it) {
 		date += " " + timeOfDay(t.Hour())
 	}
 	kind := "foto bild"
