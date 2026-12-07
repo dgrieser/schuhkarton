@@ -419,6 +419,8 @@ body.has-scrubber .view { padding-right: 64px; }
 .v-media { position: relative; max-width: 100%; max-height: 100%; transform-origin: 0 0; will-change: transform; }
 /* --sw/--sh: the stage size, measured in JS, so the picture always fits the visible stage (beside or above the details) */
 .v-media img, .v-media video { display: block; max-width: var(--sw, 100vw); max-height: var(--sh, 100vh); user-select: none; -webkit-user-drag: none; }
+/* a video fills the stage at its aspect ratio (--ar), also one smaller than the stage (old cameras: 160 × 112) */
+.v-media > video:not(.live-v) { width: min(var(--sw, 100vw), var(--sh, 100vh) * var(--ar, 1.7778)); height: auto; aspect-ratio: var(--ar, auto); }
 .v-media img.lo { filter: blur(6px); }
 .v-media .live-v { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 1; }
 .v-media .live-v.on { opacity: 1; }

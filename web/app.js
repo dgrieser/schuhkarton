@@ -757,7 +757,7 @@
       a.href = `#${routeBase()}|${it.id}`;
       a.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
       let html = `<img alt="" loading="lazy" decoding="async" src="${thumbURL(it)}">`;
-      if (it.k === 2) html += `<span class="badge br">${icon('play', 'fill')}${fmtDur(it.d)}</span>`;
+      if (it.k === 2) html += `<span class="badge br">${icon('play', 'fill')}${it.d ? fmtDur(it.d) : ''}</span>`; // length unknown: no "0:00"
       else if (it.lv) html += `<span class="badge tr live">${icon('live')}</span>`;
       if (it.f) html += `<span class="badge bl">${icon('heart', 'fill')}</span>`;
       html += `<span class="check">${icon('check')}</span>`;
@@ -1202,6 +1202,9 @@
         v.controls = true; v.autoplay = true; v.playsInline = true;
         v.loop = !!store.get('loop', false);
         v.poster = thumbURL(it);
+        // its aspect ratio sizes it to the stage (app.css); the file's own once it is known
+        if (it.a > 0) v.style.setProperty('--ar', it.a);
+        v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) v.style.setProperty('--ar', v.videoWidth / v.videoHeight); });
         videoSource(v, it.id, it.hevc);
         for (const ev of ['pause', 'play', 'seeked']) v.addEventListener(ev, () => { if (this.it === it) this.drawFaces(); });
         m.appendChild(v);

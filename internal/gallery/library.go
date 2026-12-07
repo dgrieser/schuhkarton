@@ -188,6 +188,9 @@ type Item struct {
 	ISO                         int
 	Duration                    float64
 	Codec                       string
+	// DurProbed: ffmpeg was asked for the length of a video exiftool gave
+	// none (probeDurations); not asked again until the file changes
+	DurProbed bool
 
 	Desc     string
 	Keywords []string
