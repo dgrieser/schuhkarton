@@ -1668,6 +1668,12 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 .qz-when { position: absolute; left: 10px; top: 10px; max-width: calc(100% - 20px); padding: 4px 10px; border-radius: 8px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 13px; line-height: 1.35; pointer-events: none; }
 .qz-zoom { position: absolute; right: 10px; bottom: 10px; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .55); color: #fff; cursor: pointer; }
 .qz-zoom:hover { background: rgba(0, 0, 0, .75); }
+/* a face of a video: played in place of its frame from a second before */
+.qz-play { position: absolute; right: 58px; bottom: 10px; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .55); color: #fff; cursor: pointer; }
+.qz-play:hover { background: rgba(0, 0, 0, .75); }
+.qz-play .i { width: 20px; height: 20px; }
+.qz-crop video.qz-vid { position: absolute; max-width: none; pointer-events: none; background: #000; }
+.qz-crop.playing .qz-box { opacity: 0; } /* the face moves: the box stays with the frame */
 .qz-zoom .i { width: 20px; height: 20px; }
 .qz-box { position: absolute; border: 2px solid rgba(255, 255, 255, .9); border-radius: 8px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .35), 0 0 0 9999px rgba(0, 0, 0, .28); pointer-events: none; }
 .qz-q { font-size: 20px; text-align: center; }

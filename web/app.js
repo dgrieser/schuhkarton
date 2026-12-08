@@ -268,7 +268,9 @@
   // of dialog, key), a flick down or dragging it nearly closed calls onClose. The grip only
   // shows on a phone; elsewhere the dialog stays as it is.
   const phoneMQ = matchMedia('(max-width: 720px)');
+  // min: the least height kept (a number, or a function for a height that follows the content)
   function sheetGrip(box, { key, onClose, min = 160 }) {
+    const least = () => (typeof min === 'function' ? min() : min);
     const grip = document.createElement('div');
     grip.className = 'sheet-grip';
     grip.title = t('Ziehen: Höhe ändern');
@@ -278,10 +280,10 @@
       box.style.maxHeight = 'none';
     };
     const saved = key ? +store.get(`dlg-h-${key}`, 0) : 0;
-    if (saved && phoneMQ.matches) set(Math.max(saved * innerHeight, min));
+    if (saved && phoneMQ.matches) set(Math.max(saved * innerHeight, least()));
     gripDrag(grip, () => box.offsetHeight, set, (now, h, v) => {
       if (sheetGone(now, h, v)) { set(h); onClose(); return; }
-      const keep = Math.max(now, min);
+      const keep = Math.max(now, least());
       set(keep);
       if (key) store.set(`dlg-h-${key}`, Math.round((keep / innerHeight) * 1000) / 1000);
     });
@@ -344,6 +346,8 @@
   const thumbURL = (it) => `/t/${it.id}/s.jpg?v=${it.v}`;
   const largeURL = (it) => `/t/${it.id}/m.jpg?v=${it.v}`;
   const previewURL = (it) => (it.k === 2 ? `/t/${it.id}/p.mp4?v=${it.v}` : it.lv ? `/t/${it.lv}/p.mp4?v=${it.lk}` : '');
+  // the frame of a video a face was found in (quick rounds): f a quiz face { item, ms, v }
+  const frameURL = (f) => `/fr/${f.item}/${f.ms || 0}?v=${f.v}`;
   const faceURL = (item, idx, v) => `/f/${item}/${idx}${v ? `?v=${encodeURIComponent(v)}` : ''}`; // v: the crop's version
 
   // Documents (items in folders like "Dokumente", library.documents) are a kind
@@ -622,6 +626,40 @@
     }
 
     scrollPos() { return this.scrollRoot === window ? scrollY : this.scrollRoot.scrollTop; }
+
+    // where an item's tile is, from the gallery's top (undefined: not in it)
+    posOf(id) {
+      if (!this.index.has(id)) return undefined;
+      for (const s of this.sections) {
+        const j = s.items.findIndex((it) => it.id === id);
+        if (j >= 0) return s.y + s.headH + s.tiles.y[j];
+      }
+      return undefined;
+    }
+    // the items from the first one seen on screen on, and how far below the top of the screen it
+    // is: the same place again after the items changed (see keepAt)
+    anchor() {
+      const top = this.viewport().top;
+      for (const s of this.sections) {
+        if (s.y + s.h <= top) continue;
+        const j = s.items.findIndex((it, k) => s.y + s.headH + s.tiles.y[k] + s.tiles.h[k] > top);
+        if (j < 0) continue;
+        const i = this.index.get(s.items[j].id);
+        return { ids: this.items.slice(i, i + 200).map((it) => it.id), off: s.y + s.headH + s.tiles.y[j] - top };
+      }
+      return null;
+    }
+    keepAt(a) {
+      if (!a) return;
+      const id = a.ids.find((x) => this.index.has(x));
+      const y = id === undefined ? undefined : this.posOf(id);
+      if (y === undefined) return;
+      const by = y - a.off - this.viewport().top;
+      if (Math.abs(by) < 1) return;
+      if (this.scrollRoot === window) scrollBy(0, by);
+      else this.scrollRoot.scrollTop += by;
+      this.render();
+    }
 
     clearPreviews() {
       this.io.disconnect();
@@ -1046,6 +1084,7 @@
   function selectionChanged() {
     const n = S.sel.size;
     $('#selbar').hidden = n === 0 && !S.selecting;
+    fitSelbar();
     $('#selCount').textContent = n ? t('{n} ausgewählt', { n: num(n) }) : isTouch ? t('Elemente antippen') : t('Elemente anklicken');
     document.body.classList.toggle('selecting', S.selecting || n > 0);
     S.gallery?.refreshTiles();
@@ -1061,7 +1100,21 @@
     endSelection();
     if (ids.length) toast(pl(ids.length, '{n} Element abgewählt', '{n} Elemente abgewählt'), t('Rückgängig'), () => { for (const id of ids) S.sel.add(id); S.selecting = true; selectionChanged(); });
   }
-  sheetGrip($('#selbar'), { key: 'sel', onClose: dropSelection, min: 120 });
+  // the selection bar never smaller than its actions: a height dragged once (kept per device) must not
+  // hide the second row (Löschen …) when there are more actions than then
+  const selActions = () => {
+    const bar = $('#selbar');
+    const btns = $$('.btn', bar).filter((b) => b.offsetParent && b.id !== 'selClose');
+    if (!btns.length) return 120;
+    return Math.max(120, Math.max(...btns.map((b) => b.offsetTop + b.offsetHeight)) + parseFloat(getComputedStyle(bar).paddingBottom) + 2);
+  };
+  function fitSelbar() {
+    const bar = $('#selbar');
+    if (bar.hidden || !bar.style.height) return;
+    const need = Math.min(selActions(), innerHeight - 24);
+    if (bar.offsetHeight < need) bar.style.height = `${Math.round(need)}px`;
+  }
+  sheetGrip($('#selbar'), { key: 'sel', onClose: dropSelection, min: selActions });
   new ResizeObserver(() => document.body.style.setProperty('--selh', `${$('#selbar').offsetHeight}px`)).observe($('#selbar'));
   // the people in the selection: a chip per person with the number of its photos there; a tap
   // asks who that is in all of them at once (another name, not this person, not a face)
@@ -2834,6 +2887,27 @@
     render();
     scrollTo({ top: y });
   }
+  // the items of the page's galleries taken anew from S.items: what is gone leaves, what changed
+  // shows as it is now, the place on the page stays. New items come with the next page drawn.
+  // false when the page has no gallery to do so (then it is drawn anew)
+  function refreshGallery() {
+    const g = S.gallery;
+    if (!g || !g.el.isConnected) return false;
+    // a page with more galleries (memories, the list beside the map) keeps no single place: drawn anew
+    const same = (x) => x.items.every((it) => S.byId.get(it.id) === it);
+    if (extraGalleries.some((x) => x.el.isConnected && !same(x))) return false;
+    const list = g.items.map((it) => S.byId.get(it.id)).filter(Boolean);
+    if (!list.length) return false;
+    // the page's own list too: a kind switched on later must not bring gone items back
+    g.opts.setSource?.(g.opts.source().map((it) => S.byId.get(it.id)).filter(Boolean));
+    const changed = list.length !== g.items.length || list.some((it, i) => it !== g.items[i]);
+    if (changed) {
+      const a = g.anchor();
+      g.setItems(list);
+      g.keepAt(a);
+    }
+    return true;
+  }
   const scheduleRerender = debounce(() => { if (!Viewer.open_) rerender(); }, 400);
 
   // ---------------------------------------------------------------------------
@@ -3224,13 +3298,18 @@
     const subOf = (list) => (typeof sub === 'function' ? sub(list) : sub);
     view.innerHTML = `<div class="head"><div><h1>${title}</h1><div class="sub">${subOf(kinds ? byKind(items) : items)}</div></div><div class="tools">${galleryTools({ kinds, ...tools })}</div></div>${before}<div data-g></div>`;
     const host = $('[data-g]', view);
+    let src = items; // the page's items before the kind switches; refreshGallery takes them anew
     const make = () => {
-      const list = kinds ? byKind(items) : items;
+      const list = kinds ? byKind(src) : src;
       if (typeof sub === 'function') $('.head .sub', view).innerHTML = subOf(list);
       if (!list.length) { host.innerHTML = `<div class="empty">${icon('photos')}<h2>${t('Nichts hier')}</h2><p>${emptyText}</p></div>`; return; }
       host.innerHTML = '';
       S.gallery?.destroy();
-      const g = new Gallery(host, { group, snips, autoplay, onLayout: (gg) => scrub && group !== 'none' && Scrub.attach(gg) });
+      const g = new Gallery(host, { group, snips, autoplay, onLayout: (gg) => scrub && group !== 'none' && Scrub.attach(gg),
+        source: () => src, setSource: (l) => {
+          src = l;
+          if (typeof sub === 'function') $('.head .sub', view).innerHTML = subOf(kinds ? byKind(src) : src);
+        } });
       S.gallery = g;
       g.setItems(list);
       bindTools(view, g, make);
@@ -3309,7 +3388,7 @@
         title: t('Fotos'), sub: (list) => (list.length ? `${pl(list.length, '{n} Element', '{n} Elemente')} · ${years(list[list.length - 1].t, list[0].t)}` : S.items.length ? '' : t('Wird eingelesen …')),
         items: S.items, kinds: true, before: strip, emptyText: t('Die Ordner werden noch eingelesen.'),
       });
-      for (const a of $$('.memory', view)) a.onclick = (e) => { e.preventDefault(); const m = mem.find((x) => x.yr === +a.dataset.yr); Viewer.open(m.items, 0); };
+      for (const a of $$('.memory', view)) a.onclick = (e) => { e.preventDefault(); const m = mem.find((x) => x.yr === +a.dataset.yr); const list = m.items.map((it) => S.byId.get(it.id)).filter(Boolean); if (list.length) Viewer.open(list, 0); };
       Quick.into(view);
     },
 
@@ -3322,7 +3401,7 @@
 
     videos(view) {
       const items = S.items.filter((it) => it.k === 2);
-      galleryView(view, { title: t('Videos'), sub: `${pl(items.length, '{n} Video', '{n} Videos')} · ${t('Vorschau beim Darüberfahren')}`, items, autoplay: true });
+      galleryView(view, { title: t('Videos'), sub: (list) => `${pl(list.length, '{n} Video', '{n} Videos')} · ${t('Vorschau beim Darüberfahren')}`, items, autoplay: true });
     },
 
     favoriten(view) {
@@ -3775,6 +3854,8 @@
   let statusT = 0;
   const stalled = {}; // progress label -> last count and since when
   const scheduleReload = debounce(async () => { await loadItems(true); if (!Viewer.open_) rerender(); }, 300);
+  // the same for a change that only takes items away or changes them (deleting): the page stays
+  const scheduleRefresh = debounce(async () => { await loadItems(true); if (!Viewer.open_ && !refreshGallery()) rerender(); }, 300);
   // the background work panel: folded to one line by default, open or not is kept per device
   let statusView = null; // what pollStatus found last: { rows, head, frac, bad }
   let statusOpen = store.get('statusOpen', false); // kept here too: storage may be unavailable
@@ -3931,6 +4012,7 @@
           const first = !S.items.length;
           await loadItems();
           if (first || (!Viewer.open_ && !S.sel.size && ['fotos', 'videos', 'favoriten', 'orte', 'karte', 'alben'].includes(route.view) && scrollY < 200)) rerender();
+          else if (!Viewer.open_) refreshGallery();
         }
       }
     } catch { busy = true; }
@@ -4118,6 +4200,7 @@
 
     close(quiet = false) {
       if (!this.el) return;
+      this.stopVideo();
       this.el.remove();
       this.el = null;
       document.body.classList.remove('locked');
@@ -4148,14 +4231,17 @@
 
     show() {
       const f = this.list[this.i];
+      this.stopVideo(); // the face before played its video
       if (!f) { this.finish(); return; }
       $('.qz-prog', this.el).textContent = `${this.i + 1} / ${this.list.length}`;
       const body = $('.qz-body', this.el);
       const info = this.mode === 'name'
         ? `<div class="qz-q">${t('Wer ist das?')}</div><div class="qz-sub">${f.photos > 1 ? t('Gilt für die ganze Gruppe ({n}), noch nicht bestätigt', { n: pl(f.photos, '{n} Foto', '{n} Fotos') }) : ''}</div>`
         : `<div class="qz-q">${t('Ist das {name}?', { name: `<b>${esc(f.name)}</b>` })}</div>`;
-      const it = S.byId.get(f.item), when = it ? [fmtLong(it.t), it.ap ? '' : fmtTime(it.t), it.p].filter(Boolean).map(esc).join(' · ') : '';
+      const it = S.byId.get(f.item);
+      const when = [it && fmtLong(it.t), it && !it.ap && fmtTime(it.t), it?.p, f.video && `${t('Video')} ${fmtDur(f.t || 0)}`].filter(Boolean).map(esc).join(' · ');
       body.innerHTML = `<div class="qz-crop"><div class="qz-pan"><img alt="" draggable="false"><div class="qz-box"></div></div>${when ? `<div class="qz-when">${when}</div>` : ''}
+        ${f.video ? `<button type="button" class="qz-play" data-q="play" title="${t('Video ab hier abspielen')} (P)">${icon('play')}</button>` : ''}
         <button type="button" class="qz-zoom" data-q="zoom"></button></div>${info}<div class="qz-acts"></div>`;
       this.fz = null; // zoomed by hand: none yet
       this.zoomBtn();
@@ -4163,9 +4249,9 @@
       img.onload = () => {
         if (!img.isConnected) return;
         const next = this.list[this.i + 1];
-        if (next) { const im = new Image(); im.fetchPriority = 'low'; im.src = largeURL({ id: next.item, v: next.v }); }
+        if (next) { const im = new Image(); im.fetchPriority = 'low'; im.src = next.video ? frameURL(next) : largeURL({ id: next.item, v: next.v }); }
       };
-      img.src = largeURL({ id: f.item, v: f.v });
+      img.src = f.video ? frameURL(f) : largeURL({ id: f.item, v: f.v });
       this.place();
       this.bindSwipe($('.qz-crop', body));
       if (this.mode === 'name') {
@@ -4196,7 +4282,7 @@
       }
       const ih = iw / a;
       const img = $('img', crop), box = $('.qz-box', crop);
-      Object.assign(img.style, { width: `${iw}px`, height: `${ih}px`, left: `${left}px`, top: `${top}px` });
+      for (const m of [img, $('video', crop)].filter(Boolean)) Object.assign(m.style, { width: `${iw}px`, height: `${ih}px`, left: `${left}px`, top: `${top}px` });
       Object.assign(box.style, { width: `${f.w * iw}px`, height: `${f.h * ih}px`, left: `${left + f.x * iw}px`, top: `${top + f.y * ih}px` });
     },
 
@@ -4215,7 +4301,7 @@
 
     // admins: the photo turned clockwise, its faces looked for again (a face lying sideways)
     rotBtn() {
-      return Account.can('admin') ? `<button type="button" class="qz-rot" data-q="rotate" title="${t('Im Uhrzeigersinn drehen')} (R)">${icon('rotate')}</button>` : '';
+      return Account.can('admin') && !this.list[this.i]?.video ? `<button type="button" class="qz-rot" data-q="rotate" title="${t('Im Uhrzeigersinn drehen')} (R)">${icon('rotate')}</button>` : '';
     },
     async rotate(f) {
       if (this.busy || !f || !Account.can('admin')) return;
@@ -4306,6 +4392,39 @@
 
     // the whole photo or the face zoomed, for the rest of the round; zoomed by hand: back to
     // how it was placed
+    // a face of a video: the video played from a second before the face's frame, in place of the
+    // frame (zooming and moving it as the frame); again: the frame back
+    play(f) {
+      const crop = $('.qz-crop', this.el);
+      if (!f?.video || !crop) return;
+      if (this.stopVideo()) return;
+      const pan = $('.qz-pan', crop), img = $('img', pan), v = document.createElement('video');
+      v.className = 'qz-vid';
+      v.playsInline = true;
+      v.preload = 'auto';
+      v.style.cssText = img.style.cssText;
+      pan.insertBefore(v, img.nextSibling);
+      crop.classList.add('playing');
+      const b = $('.qz-play', crop);
+      b.innerHTML = icon('pause');
+      b.title = `${t('Zurück zum Bild')} (P)`;
+      v.onloadedmetadata = () => { v.currentTime = Math.max(0, (f.t || 0) - 1); };
+      v.onended = () => this.stopVideo();
+      videoSource(v, f.item, S.byId.get(f.item)?.hevc);
+      v.play().catch(() => {});
+    },
+    // the video of play() stopped, the frame shown again; false when none played
+    stopVideo() {
+      const crop = this.el && $('.qz-crop', this.el), v = crop && $('video.qz-vid', crop);
+      if (!v) return false;
+      releaseVideo(v);
+      v.remove();
+      crop.classList.remove('playing');
+      const b = $('.qz-play', crop);
+      if (b) { b.innerHTML = icon('play'); b.title = `${t('Video ab hier abspielen')} (P)`; }
+      return true;
+    },
+
     zoom() {
       if (this.fz) { this.freeZoom(null); return; }
       this.whole = !this.whole;
@@ -4353,6 +4472,7 @@
       else if (q === 'skip') { this.stats.skipped++; this.next(); }
       else if (q === 'back') this.back();
       else if (q === 'rotate') this.rotate(f);
+      else if (q === 'play') this.play(f);
       else if (q === 'noface') this.label(f, '-', false, 'named');
       else if (q === 'hide') this.label(f, '~', false, 'named');
       else if (q === 'nonenamed') this.noneNamed(f);
@@ -4368,6 +4488,7 @@
       const k = e.key.toLowerCase();
       e.stopPropagation(); // the viewer and the gallery below get no keys
       if (k === 'v' && f) { e.preventDefault(); this.zoom(); return; }
+      if (k === 'p' && f?.video) { e.preventDefault(); this.play(f); return; }
       if (this.busy) return;
       if (!f) { if (k === 'backspace' || k === 'z') { e.preventDefault(); this.back(); } return; } // the end: back to the last answer
       if (this.mode === 'approve' && $('.qz-yesno', this.el)) {
@@ -4653,7 +4774,7 @@
   // person not approved yet
   const faceTodo = {
     name: () => S.people.filter((p) => !p.name).length || null,
-    approve: () => S.items.filter((it) => it.k !== 2 && it.po?.some((id) => S.peopleById.get(id)?.name)).length,
+    approve: () => S.items.filter((it) => it.po?.some((id) => S.peopleById.get(id)?.name)).length,
   };
   const faceDet = () => !!(S.peopleInfo?.detection ?? S.status?.faceDetection);
   // background jobs over the faces not approved: asked how many first, then started
@@ -4749,7 +4870,7 @@
   window.SK = {
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, tileLayer, galleryView,
-    DAMAGE, Quiz, Quick, faceJobs, faceTodo, NAV_PARENT, route: () => route, render, rerender, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
+    DAMAGE, Quiz, Quick, faceJobs, faceTodo, NAV_PARENT, route: () => route, render, rerender, refreshGallery, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
     fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
   };
 

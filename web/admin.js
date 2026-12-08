@@ -105,19 +105,26 @@
   // ---------------------------------------------------------------------------
   // after a change: reload the items, keep the viewer on the same photo
   // ---------------------------------------------------------------------------
-  let dirty = false;
+  // what changed while the viewer was open: 'soft' only items gone (the gallery keeps its place
+  // and drops them), 'hard' anything else (the page drawn anew)
+  let dirty = '';
   const V = SK.Viewer;
   const close0 = V.close.bind(V);
   V.close = (...a) => {
     close0(...a);
-    if (dirty) { dirty = false; SK.rerender(); }
+    if (!dirty) return;
+    const soft = dirty === 'soft';
+    dirty = '';
+    // the page keeps its place: only the changed items change in its gallery
+    if (!soft || !SK.refreshGallery()) SK.rerender();
+    else if (V.it) S.gallery?.scrollToItem(V.it.id);
   };
   const hashBase = () => (location.hash.slice(1) || '/fotos').split(/\||%7C/i)[0];
 
   async function refreshAfter(ids = {}, removed = []) {
     await SK.loadItems();
     if (V.open_) {
-      dirty = true;
+      dirty = 'hard';
       const gone = new Set(removed);
       const list = V.list.filter((o) => !gone.has(o.id)).map((o) => S.byId.get(ids[o.id] || o.id)).filter(Boolean);
       if (!list.length) { V.close(); return; }
@@ -606,8 +613,8 @@
     S.items = S.items.filter((it) => !gone.has(it.id));
     for (const id of ids) S.byId.delete(id);
     SK.updateCounts();
-    if (!V.open_) { SK.rerender(); return; }
-    dirty = true;
+    if (!V.open_) { if (!SK.refreshGallery()) SK.rerender(); return; }
+    dirty ||= 'soft';
     const list = V.list.filter((o) => !gone.has(o.id));
     if (!list.length) { V.close(); return; }
     let i = list.findIndex((o) => o.id === V.it?.id);
@@ -635,7 +642,8 @@
     const pending = call('/api/trash/delete', { ids }).then((r) => {
       if (!r) { refreshAfter(); trashCount(); return null; } // they come back
       if (r.warnings?.length) report(r, t('Teilweise gelöscht'));
-      SK.scheduleReload();
+      // some not deleted: they come back with the page drawn anew; else the page keeps its place
+      if (r.warnings?.length) SK.scheduleReload(); else SK.scheduleRefresh();
       trashCount();
       return r.entries || [];
     });
