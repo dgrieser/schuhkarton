@@ -269,7 +269,8 @@ type compactItem struct {
 	Po     []string `json:"po,omitempty"` // people with a face not approved here
 	Approx bool     `json:"ap,omitempty"`
 	Doc    bool     `json:"dc,omitempty"`
-	Notes  int      `json:"nt,omitempty"` // number of notes
+	Notes  int      `json:"nt,omitempty"`  // number of notes
+	Bad    string   `json:"bad,omitempty"` // a damaged video: why (gallery.DamageTruncated …)
 }
 
 func (s *Server) items(w http.ResponseWriter, r *http.Request) {
@@ -289,7 +290,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 			c.La, c.Lo = round(it.Lat, 5), round(it.Lon, 5)
 		}
 		if it.Kind == gallery.Video {
-			c.HEVC = it.HEVC()
+			c.HEVC, c.Bad = it.HEVC(), it.Damaged
 		}
 		if it.LiveVideo != "" && !it.Crop.On() { // cropped: a still (the video would show all of it)
 			if lv := s.lib.Get(it.LiveVideo); lv != nil {

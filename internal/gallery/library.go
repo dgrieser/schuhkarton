@@ -193,6 +193,10 @@ type Item struct {
 	// DurProbed: ffmpeg was asked for the length of a video exiftool gave
 	// none (probeDurations); not asked again until the file changes
 	DurProbed bool
+	// Damaged: what is wrong with a video no length could be read of (damaged.go:
+	// DamageTruncated, DamageNoIndex), "" when nothing; DamageChecked: looked at
+	Damaged       string
+	DamageChecked bool
 
 	Desc     string
 	Keywords []string

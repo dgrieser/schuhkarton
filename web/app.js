@@ -795,7 +795,8 @@
       a.href = `#${routeBase()}|${it.id}`;
       a.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
       let html = `<img alt="" loading="lazy" decoding="async" src="${thumbURL(it)}">`;
-      if (it.k === 2) html += `<span class="badge br">${icon('play', 'fill')}${it.d ? fmtDur(it.d) : ''}</span>`; // length unknown: no "0:00"
+      if (it.k === 2) html += it.bad ? `<span class="badge br bad" title="${esc(t('Video beschädigt'))}">${icon('warn')}</span>`
+        : `<span class="badge br">${icon('play', 'fill')}${it.d ? fmtDur(it.d) : ''}</span>`; // length unknown: no "0:00"
       else if (it.lv) html += `<span class="badge tr live">${icon('live')}</span>`;
       if (it.f) html += `<span class="badge bl">${icon('heart', 'fill')}</span>`;
       html += `<span class="check">${icon('check')}</span>`;
@@ -1166,6 +1167,11 @@
   // ---------------------------------------------------------------------------
   // viewer
   // ---------------------------------------------------------------------------
+  // what is wrong with a damaged video (item bad, see internal/gallery/damaged.go)
+  const DAMAGE = {
+    truncated: 'Die Aufnahme wurde abgebrochen: das Ende der Datei fehlt und mit ihm das Inhaltsverzeichnis, das jeder Player braucht. Mit dem Werkzeug „untrunc“ und einem heilen Video vom selben Gerät lässt sie sich oft retten.',
+    noindex: 'Der Datei fehlt das Inhaltsverzeichnis, das jeder Player braucht. Mit dem Werkzeug „untrunc“ und einem heilen Video vom selben Gerät lässt sie sich oft retten.',
+  };
   function releaseVideo(v) {
     v.onerror = null;
     v.pause();
@@ -1250,7 +1256,11 @@
       const m = this.media;
       for (const v of m.querySelectorAll('video')) releaseVideo(v);
       m.innerHTML = '';
-      if (it.k === 2) {
+      if (it.k === 2 && it.bad) {
+        // a recording cut off: no player can show it, said instead of a broken player
+        m.insertAdjacentHTML('beforeend', `<div class="v-bad">${icon('warn')}<b>${esc(t('Video beschädigt'))}</b>
+          <p>${esc(t(DAMAGE[it.bad] || DAMAGE.truncated))}</p><p class="faint">${esc(t('Das Original bleibt, wie es ist; es lässt sich unter „Datei“ herunterladen.'))}</p></div>`);
+      } else if (it.k === 2) {
         const v = document.createElement('video');
         v.controls = true; v.autoplay = true; v.playsInline = true;
         v.loop = !!store.get('loop', false);
@@ -1261,6 +1271,20 @@
         videoSource(v, it.id, it.hevc);
         for (const ev of ['pause', 'play', 'seeked']) v.addEventListener(ev, () => { if (this.it === it) this.drawFaces(); });
         m.appendChild(v);
+        // a video made playable while it plays (no copy for the browser yet) grows as it comes: its
+        // player knows only that much of it; the length known from the file is said meanwhile
+        if (it.d > 0) {
+          const note = document.createElement('div');
+          note.className = 'v-grow';
+          note.hidden = true;
+          m.appendChild(note);
+          const check = () => {
+            const short = !Number.isFinite(v.duration) || v.duration < it.d - 1.5;
+            note.hidden = !short || !v.src || v.error;
+            if (short) note.textContent = t('Wird vorbereitet · Länge {d}', { d: fmtDur(it.d) });
+          };
+          for (const ev of ['loadedmetadata', 'durationchange', 'emptied', 'error']) v.addEventListener(ev, check);
+        }
       } else {
         const img = new Image();
         img.className = 'lo';
@@ -3368,6 +3392,13 @@
       Quick.into(view);
     },
 
+    // the damaged videos (cleanup page): kept apart to be looked at, saved elsewhere or deleted
+    beschaedigt(view) {
+      const items = S.items.filter((it) => it.bad);
+      galleryView(view, { title: t('Beschädigte Videos'), sub: (list) => `${pl(list.length, '{n} Video', '{n} Videos')} · ${t('kein Player kann sie zeigen')}`, items,
+        emptyText: t('Keine beschädigten Videos gefunden.') });
+    },
+
     videos(view) {
       const items = S.items.filter((it) => it.k === 2);
       galleryView(view, { title: t('Videos'), sub: (list) => `${pl(list.length, '{n} Video', '{n} Videos')} · ${t('Vorschau beim Darüberfahren')}`, items, autoplay: true });
@@ -4839,7 +4870,7 @@
   window.SK = {
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, tileLayer, galleryView,
-    Quiz, Quick, faceJobs, faceTodo, NAV_PARENT, route: () => route, render, rerender, refreshGallery, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
+    DAMAGE, Quiz, Quick, faceJobs, faceTodo, NAV_PARENT, route: () => route, render, rerender, refreshGallery, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
     fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
   };
 
