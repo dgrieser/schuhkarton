@@ -3,6 +3,7 @@ package gallery
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -12,24 +13,40 @@ import (
 	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
-// Faces in videos: a few frames spread over the video go to the face
-// backend. The same person seen in several frames counts once, with the
-// frame where the face looks best (detector score, size, sharpness). Each
-// face keeps the second it was seen at (Face.T), so the viewer can show it.
+// Faces in videos: frames spread over the video go to the face backend,
+// more of them the longer the video. Where a face was found but looks poor
+// (small, blurred by motion, the detector unsure), frames close before and
+// after it are looked at too: a moment later the same face is often sharp.
+// The same person seen in several frames counts once, with the frame where
+// the face looks best (detector score, size, sharpness). Each face keeps the
+// second it was seen at (Face.T), so the viewer can show it.
 
 const (
-	videoFaceFrames = 8  // frames looked at per video
-	maxVideoFaces   = 12 // a crowd: the best looks only
+	videoFaceFrames    = 8   // frames looked at in a video up to a minute
+	videoFaceFramesMax = 24  // and in a long one
+	videoRefineFrames  = 8   // frames at most looked at again around poor faces
+	videoRefineBelow   = 0.4 // a face looking worse than this gets a second look
+	maxVideoFaces      = 12  // a crowd: the best looks only
 )
 
-// videoFaceTimes spreads the frames over a video: about one per 1.5 s in
-// short clips, at most videoFaceFrames, never the very first or last frame
-// (fades, black frames).
+// videoFaceFrameCount is how many frames of a video are looked at: about one
+// per 1.5 s in short clips, 8 up to a minute, two more per further minute,
+// at most videoFaceFramesMax.
+func videoFaceFrameCount(dur float64) int {
+	most := videoFaceFrames
+	if dur > 60 {
+		most = min(videoFaceFramesMax, videoFaceFrames+2*int((dur-60)/60+1))
+	}
+	return min(most, max(1, int(dur/1.5)))
+}
+
+// videoFaceTimes spreads the frames over a video, never the very first or
+// last frame (fades, black frames).
 func videoFaceTimes(dur float64) []float64 {
 	if dur <= 0 {
 		return []float64{0}
 	}
-	n := min(videoFaceFrames, max(1, int(dur/1.5)))
+	n := videoFaceFrameCount(dur)
 	out := make([]float64, n)
 	for i := range out {
 		out[i] = dur * (float64(i) + 0.5) / float64(n)
@@ -76,18 +93,21 @@ func (l *Library) detectVideo(ctx context.Context, it *Item, prefix string, old 
 	}
 	var all []videoFace
 	var lastErr error
-	searched := 0
-	for fi, t := range videoFaceTimes(it.Duration) {
+	searched, frame := 0, 0
+	// search looks at the frame at second t; false: stop (the error is returned)
+	search := func(t float64) (bool, error) {
 		if err := background.Wait(ctx); err != nil {
-			return nil, err
+			return false, err
 		}
+		fi := frame
+		frame++
 		img, found, err := l.searchFrame(ctx, it, t)
 		if err != nil {
 			if ctx.Err() != nil || isTransient(err) {
-				return nil, err // the container is down: the whole video again later
+				return false, err // the container is down: the whole video again later
 			}
 			lastErr = err
-			continue
+			return true, nil
 		}
 		searched++
 		for _, f := range found {
@@ -104,6 +124,19 @@ func (l *Library) detectVideo(ctx context.Context, it *Item, prefix string, old 
 			f.T = float32(t)
 			all = append(all, videoFace{Face: f, frame: fi, q: faceQuality(f.Score, max(r.Dx(), r.Dy()), sharpness(tight)), crop: crop})
 		}
+		return true, nil
+	}
+	times := videoFaceTimes(it.Duration)
+	for _, t := range times {
+		if ok, err := search(t); !ok {
+			return nil, err
+		}
+	}
+	// a second look close to the faces that look poor, the worst first
+	for _, t := range refineTimes(all, times, it.Duration) {
+		if ok, err := search(t); !ok {
+			return nil, err
+		}
 	}
 	if searched == 0 && lastErr != nil {
 		return nil, lastErr
@@ -115,6 +148,72 @@ func (l *Library) detectVideo(ctx context.Context, it *Item, prefix string, old 
 		out = append(out, f.Face)
 	}
 	return out, nil
+}
+
+// refineTimes are the seconds looked at again: a third of the gap between two
+// frames before and after a frame whose best face looks poor (worse than
+// videoRefineBelow), the frames with the poorest faces first, at most
+// videoRefineFrames. A frame with a face that looks good needs no second look.
+func refineTimes(all []videoFace, times []float64, dur float64) []float64 {
+	if dur <= 0 || len(times) == 0 {
+		return nil
+	}
+	best := map[int]float64{} // frame -> its best face
+	for _, f := range all {
+		if f.frame < len(times) {
+			best[f.frame] = max(best[f.frame], f.q)
+		}
+	}
+	var poor []int
+	for fr, q := range best {
+		if q < videoRefineBelow {
+			poor = append(poor, fr)
+		}
+	}
+	sort.Slice(poor, func(a, b int) bool {
+		if best[poor[a]] != best[poor[b]] {
+			return best[poor[a]] < best[poor[b]]
+		}
+		return poor[a] < poor[b]
+	})
+	step := dur / float64(len(times)) / 3
+	var out []float64
+	for _, fr := range poor {
+		for _, t := range []float64{times[fr] - step, times[fr] + step} {
+			if len(out) < videoRefineFrames && t > 0.05 && t < dur-0.05 {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// FrameMS is the moment of a face of a video in whole milliseconds: the
+// quick rounds ask for its frame with it (FrameJPEG).
+func FrameMS(t float32) int { return int(math.Round(float64(t) * 1000)) }
+
+// FrameJPEG is the frame of a video at ms milliseconds, as a picture (the
+// quick rounds show a face found in a video on it). Only for the moments the
+// video's faces were found at (FrameMS); not kept here, the browser keeps it.
+func (l *Library) FrameJPEG(ctx context.Context, it *Item, ms int) ([]byte, error) {
+	if it.Kind != Video {
+		return nil, errors.New("not a video")
+	}
+	l.mu.RLock()
+	face := false
+	for _, f := range it.Faces {
+		face = face || FrameMS(f.T) == ms
+	}
+	l.mu.RUnlock()
+	if !face {
+		return nil, errors.New("no face at this moment of the video")
+	}
+	release, err := decodeSlot(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return l.videoFrame(ctx, it, float64(ms)/1000, 1600)
 }
 
 // searchFrame finds the faces in the frame of a video at second t.

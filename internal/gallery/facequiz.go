@@ -44,7 +44,10 @@ type QuizFace struct {
 	W      float32 `json:"w"`
 	H      float32 `json:"h"`
 	Aspect float64 `json:"aspect"`
-	V      string  `json:"v"` // version of the item's pictures
+	V      string  `json:"v"`               // version of the item's pictures
+	Video  bool    `json:"video,omitempty"` // found in a video: shown on its frame at T
+	T      float32 `json:"t,omitempty"`     // the second of the video it was found at
+	MS     int     `json:"ms,omitempty"`    // the same in whole milliseconds: its frame (FrameJPEG)
 	Person string  `json:"person,omitempty"`
 	Name   string  `json:"name,omitempty"`   // the name it has now (approving)
 	Alt    string  `json:"alt,omitempty"`    // the other named person most alike (approving)
@@ -91,7 +94,14 @@ func (l *Library) QuizFaces(mode string, n int, person string) ([]QuizFace, erro
 // quizFace fills in a face of an item; the caller holds l.mu.
 func quizFace(it *Item, idx int) QuizFace {
 	f := it.Faces[idx]
-	return QuizFace{Item: it.ID, Idx: idx, X: f.X, Y: f.Y, W: f.W, H: f.H, Aspect: it.Aspect, V: it.Key()[:8]}
+	return QuizFace{Item: it.ID, Idx: idx, X: f.X, Y: f.Y, W: f.W, H: f.H, Aspect: it.Aspect, V: it.Key()[:8], Video: it.Kind == Video, T: f.T, MS: FrameMS(f.T)}
+}
+
+// quizKind tells whether the faces of an item come into the quick rounds:
+// photos, and videos (shown on the frame the face was found in); not the
+// video of a live photo (its faces are those of the photo).
+func quizKind(it *Item) bool {
+	return it.Kind == Photo || (it.Kind == Video && it.LivePhoto == "")
 }
 
 // clarity is how easy a face is to recognise: the detector's certainty and
@@ -146,7 +156,7 @@ func (l *Library) quizName(n int) []QuizFace {
 		var bestIt *Item
 		for k, r := range g.refs {
 			it := l.byID[r.Item]
-			if it == nil || it.Kind != Photo || r.Idx >= len(it.Faces) || seen[it.ID] || labels[r.key()] != "" || it.Faces[r.Idx].Cut() {
+			if it == nil || !quizKind(it) || r.Idx >= len(it.Faces) || seen[it.ID] || labels[r.key()] != "" || it.Faces[r.Idx].Cut() {
 				continue
 			}
 			f := it.Faces[r.Idx]
@@ -178,7 +188,7 @@ func (l *Library) quizName(n int) []QuizFace {
 		}
 		var lones []lone
 		for _, it := range l.items {
-			if it.Kind != Photo || seen[it.ID] {
+			if !quizKind(it) || seen[it.ID] {
 				continue
 			}
 			for i, f := range it.Faces {
@@ -326,7 +336,7 @@ func (l *Library) quizRankNow(workers int, only string) ([]quizCand, map[string]
 			}
 			if !kept {
 				name := personOf[key]
-				if name == "" || (only != "" && name != only) || it.FacesOK || it.Kind != Photo || (f.Emb == nil && f.Emb2 == nil) {
+				if name == "" || (only != "" && name != only) || it.FacesOK || !quizKind(it) || (f.Emb == nil && f.Emb2 == nil) {
 					continue
 				}
 				cands = append(cands, quizCand{it: it, idx: i, name: name, label: label, emb: f.Emb, raw2: f.Emb2, clear: clarity(it, f)})
