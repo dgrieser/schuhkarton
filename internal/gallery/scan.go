@@ -488,7 +488,7 @@ func (l *Library) probeDurations(ctx context.Context, items []*Item) {
 	}
 	var todo []*Item
 	for _, it := range items {
-		if it.Kind == Video && it.Duration <= 0 && !it.DurProbed && l.unreadable(it) == nil {
+		if it.Kind == Video && it.Duration <= 0 && (!it.DurProbed || !it.DamageChecked) && l.unreadable(it) == nil {
 			todo = append(todo, it)
 		}
 	}
@@ -498,11 +498,19 @@ func (l *Library) probeDurations(ctx context.Context, items []*Item) {
 	l.phase.Store("Videolängen werden gelesen")
 	dur := make([]float64, len(todo))
 	done := make([]bool, len(todo)) // ffmpeg read no header (stopped, timed out, offline): asked again next time
+	damage := make([]string, len(todo))
 	for i, it := range todo {
 		if background.Wait(ctx) != nil {
 			break
 		}
 		dur[i], done[i] = l.probeDuration(ctx, l.Path(it))
+		if dur[i] <= 0 && ctx.Err() == nil {
+			// no length: cut off? ffmpeg cannot even read the header of such a file (no
+			// "Input #"); the boxes tell it, and it is not asked again then
+			if damage[i] = videoDamage(ctx, l.Path(it)); damage[i] != "" {
+				done[i] = true
+			}
+		}
 	}
 	// unchanged files are in l.items already: changed under its lock (a save copies them)
 	found, asked := 0, 0
@@ -512,7 +520,10 @@ func (l *Library) probeDurations(ctx context.Context, items []*Item) {
 			continue
 		}
 		asked++
-		it.DurProbed = true
+		it.DurProbed, it.DamageChecked, it.Damaged = true, true, damage[i]
+		if damage[i] != "" {
+			l.logf("scan: %s is damaged (%s): no player can show it", it.Rel, damage[i])
+		}
 		if dur[i] > 0 {
 			it.Duration = dur[i]
 			found++

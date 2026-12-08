@@ -31,6 +31,7 @@
       hint: 'Daten aus den Fotos mit den Nummern davor und danach: bestätigen oder verwerfen',
       empty: 'Keine ungefähren Daten zu prüfen', order: 64 },
   };
+  SK.NAV_PARENT.beschaedigt = 'aufraeumen';
   const TABS = [['dupes', 'duplikate', 'Duplikate', 'dupes'], ...Object.entries(KIND).map(([k, d]) => [k, d.route, d.title, d.icon])];
   for (const [, r] of TABS) SK.NAV_PARENT[r] = 'aufraeumen';
 
@@ -111,10 +112,16 @@
         ${Object.entries(KIND).map(([k, d]) => card(k, d.route, d.title, d.icon, st && k === 'small' ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : d.hint)).join('')}
         ${geoOn() ? `<div class="cl-card"><a class="cl-card-main" href="#/ortegps">${icon('pin')}<span class="qk-text"><b>${esc(t('Orte aus GPS'))}</b><small>${esc(t('Ortsnamen aus der GPS-Position übernehmen, vor allem für Fotos ohne Ort'))}</small></span>
           <em class="qk-n"></em>${icon('right')}</a></div>` : ''}
-        ${faceCards()}</div>`;
+        ${faceCards()}${badCard()}</div>`;
       for (const b of $$('[data-cround]', view)) b.onclick = () => (b.dataset.cround === 'dupes' ? SK.dupes?.round() : round(b.dataset.cround));
       for (const b of $$('[data-fround]', view)) b.onclick = () => SK.Quick.avail().find((q) => q.key === b.dataset.fround)?.run();
       for (const b of $$('[data-fjob]', view)) b.onclick = () => SK.faceJobs().find((j) => j.key === b.dataset.fjob)?.run();
+    };
+    // damaged videos (cut off recordings): only when there are any
+    const badCard = () => {
+      const n = S.items.filter((it) => it.bad).length;
+      return n ? `<div class="cl-card"><a class="cl-card-main" href="#/beschaedigt">${icon('warn')}<span class="qk-text"><b>${esc(t('Beschädigte Videos'))}</b><small>${esc(t('Abgebrochene Aufnahmen, die kein Player zeigen kann: retten, woanders sichern oder löschen'))}</small></span>
+          <em class="qk-n">${num(n)}</em>${icon('right')}</a></div>` : '';
     };
     // the faces: groups without a name and faces not approved, with their quick rounds; the face
     // jobs (matching names anew, looking again) on the second card

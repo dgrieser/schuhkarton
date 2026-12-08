@@ -1920,3 +1920,13 @@ a.bg-n { color: var(--accent); text-decoration: none; }
 .crop-box i[data-h=sw] { left: 0; top: 100%; cursor: nesw-resize; }
 .crop-box i[data-h=w] { left: 0; top: 50%; cursor: ew-resize; }
 @media (pointer: coarse) { .crop-box i { width: 34px; height: 34px; margin: -17px; } .crop-box i::after { inset: 11px; } }
+
+/* a damaged video in the viewer (cut off recording), and its mark on the tile */
+.v-bad { margin: auto; max-width: 440px; padding: 22px; display: grid; justify-items: center; gap: 8px; text-align: center; color: #eee; }
+.v-bad > svg.i { width: 40px; height: 40px; color: var(--danger); }
+.v-bad b { font-size: 18px; }
+.v-bad p { margin: 0; font-size: 14px; line-height: 1.5; }
+.v-bad p.faint { color: rgba(255, 255, 255, .6); font-size: 13px; }
+.badge.bad { color: var(--danger); }
+/* a video made playable while it plays: the length known from the file */
+.v-grow { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); padding: 4px 10px; border-radius: 8px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 13px; pointer-events: none; z-index: 2; }
