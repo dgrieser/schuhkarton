@@ -344,6 +344,8 @@
   const thumbURL = (it) => `/t/${it.id}/s.jpg?v=${it.v}`;
   const largeURL = (it) => `/t/${it.id}/m.jpg?v=${it.v}`;
   const previewURL = (it) => (it.k === 2 ? `/t/${it.id}/p.mp4?v=${it.v}` : it.lv ? `/t/${it.lv}/p.mp4?v=${it.lk}` : '');
+  // the frame of a video a face was found in (quick rounds): f a quiz face { item, ms, v }
+  const frameURL = (f) => `/fr/${f.item}/${f.ms || 0}?v=${f.v}`;
   const faceURL = (item, idx, v) => `/f/${item}/${idx}${v ? `?v=${encodeURIComponent(v)}` : ''}`; // v: the crop's version
 
   // Documents (items in folders like "Dokumente", library.documents) are a kind
@@ -4087,6 +4089,7 @@
 
     close(quiet = false) {
       if (!this.el) return;
+      this.stopVideo();
       this.el.remove();
       this.el = null;
       document.body.classList.remove('locked');
@@ -4117,14 +4120,17 @@
 
     show() {
       const f = this.list[this.i];
+      this.stopVideo(); // the face before played its video
       if (!f) { this.finish(); return; }
       $('.qz-prog', this.el).textContent = `${this.i + 1} / ${this.list.length}`;
       const body = $('.qz-body', this.el);
       const info = this.mode === 'name'
         ? `<div class="qz-q">${t('Wer ist das?')}</div><div class="qz-sub">${f.photos > 1 ? t('Gilt für die ganze Gruppe ({n}), noch nicht bestätigt', { n: pl(f.photos, '{n} Foto', '{n} Fotos') }) : ''}</div>`
         : `<div class="qz-q">${t('Ist das {name}?', { name: `<b>${esc(f.name)}</b>` })}</div>`;
-      const it = S.byId.get(f.item), when = it ? [fmtLong(it.t), it.ap ? '' : fmtTime(it.t), it.p].filter(Boolean).map(esc).join(' · ') : '';
+      const it = S.byId.get(f.item);
+      const when = [it && fmtLong(it.t), it && !it.ap && fmtTime(it.t), it?.p, f.video && `${t('Video')} ${fmtDur(f.t || 0)}`].filter(Boolean).map(esc).join(' · ');
       body.innerHTML = `<div class="qz-crop"><div class="qz-pan"><img alt="" draggable="false"><div class="qz-box"></div></div>${when ? `<div class="qz-when">${when}</div>` : ''}
+        ${f.video ? `<button type="button" class="qz-play" data-q="play" title="${t('Video ab hier abspielen')} (P)">${icon('play')}</button>` : ''}
         <button type="button" class="qz-zoom" data-q="zoom"></button></div>${info}<div class="qz-acts"></div>`;
       this.fz = null; // zoomed by hand: none yet
       this.zoomBtn();
@@ -4132,9 +4138,9 @@
       img.onload = () => {
         if (!img.isConnected) return;
         const next = this.list[this.i + 1];
-        if (next) { const im = new Image(); im.fetchPriority = 'low'; im.src = largeURL({ id: next.item, v: next.v }); }
+        if (next) { const im = new Image(); im.fetchPriority = 'low'; im.src = next.video ? frameURL(next) : largeURL({ id: next.item, v: next.v }); }
       };
-      img.src = largeURL({ id: f.item, v: f.v });
+      img.src = f.video ? frameURL(f) : largeURL({ id: f.item, v: f.v });
       this.place();
       this.bindSwipe($('.qz-crop', body));
       if (this.mode === 'name') {
@@ -4165,7 +4171,7 @@
       }
       const ih = iw / a;
       const img = $('img', crop), box = $('.qz-box', crop);
-      Object.assign(img.style, { width: `${iw}px`, height: `${ih}px`, left: `${left}px`, top: `${top}px` });
+      for (const m of [img, $('video', crop)].filter(Boolean)) Object.assign(m.style, { width: `${iw}px`, height: `${ih}px`, left: `${left}px`, top: `${top}px` });
       Object.assign(box.style, { width: `${f.w * iw}px`, height: `${f.h * ih}px`, left: `${left + f.x * iw}px`, top: `${top + f.y * ih}px` });
     },
 
@@ -4184,7 +4190,7 @@
 
     // admins: the photo turned clockwise, its faces looked for again (a face lying sideways)
     rotBtn() {
-      return Account.can('admin') ? `<button type="button" class="qz-rot" data-q="rotate" title="${t('Im Uhrzeigersinn drehen')} (R)">${icon('rotate')}</button>` : '';
+      return Account.can('admin') && !this.list[this.i]?.video ? `<button type="button" class="qz-rot" data-q="rotate" title="${t('Im Uhrzeigersinn drehen')} (R)">${icon('rotate')}</button>` : '';
     },
     async rotate(f) {
       if (this.busy || !f || !Account.can('admin')) return;
@@ -4275,6 +4281,39 @@
 
     // the whole photo or the face zoomed, for the rest of the round; zoomed by hand: back to
     // how it was placed
+    // a face of a video: the video played from a second before the face's frame, in place of the
+    // frame (zooming and moving it as the frame); again: the frame back
+    play(f) {
+      const crop = $('.qz-crop', this.el);
+      if (!f?.video || !crop) return;
+      if (this.stopVideo()) return;
+      const pan = $('.qz-pan', crop), img = $('img', pan), v = document.createElement('video');
+      v.className = 'qz-vid';
+      v.playsInline = true;
+      v.preload = 'auto';
+      v.style.cssText = img.style.cssText;
+      pan.insertBefore(v, img.nextSibling);
+      crop.classList.add('playing');
+      const b = $('.qz-play', crop);
+      b.innerHTML = icon('pause');
+      b.title = `${t('Zurück zum Bild')} (P)`;
+      v.onloadedmetadata = () => { v.currentTime = Math.max(0, (f.t || 0) - 1); };
+      v.onended = () => this.stopVideo();
+      videoSource(v, f.item, S.byId.get(f.item)?.hevc);
+      v.play().catch(() => {});
+    },
+    // the video of play() stopped, the frame shown again; false when none played
+    stopVideo() {
+      const crop = this.el && $('.qz-crop', this.el), v = crop && $('video.qz-vid', crop);
+      if (!v) return false;
+      releaseVideo(v);
+      v.remove();
+      crop.classList.remove('playing');
+      const b = $('.qz-play', crop);
+      if (b) { b.innerHTML = icon('play'); b.title = `${t('Video ab hier abspielen')} (P)`; }
+      return true;
+    },
+
     zoom() {
       if (this.fz) { this.freeZoom(null); return; }
       this.whole = !this.whole;
@@ -4322,6 +4361,7 @@
       else if (q === 'skip') { this.stats.skipped++; this.next(); }
       else if (q === 'back') this.back();
       else if (q === 'rotate') this.rotate(f);
+      else if (q === 'play') this.play(f);
       else if (q === 'noface') this.label(f, '-', false, 'named');
       else if (q === 'hide') this.label(f, '~', false, 'named');
       else if (q === 'nonenamed') this.noneNamed(f);
@@ -4337,6 +4377,7 @@
       const k = e.key.toLowerCase();
       e.stopPropagation(); // the viewer and the gallery below get no keys
       if (k === 'v' && f) { e.preventDefault(); this.zoom(); return; }
+      if (k === 'p' && f?.video) { e.preventDefault(); this.play(f); return; }
       if (this.busy) return;
       if (!f) { if (k === 'backspace' || k === 'z') { e.preventDefault(); this.back(); } return; } // the end: back to the last answer
       if (this.mode === 'approve' && $('.qz-yesno', this.el)) {
@@ -4622,7 +4663,7 @@
   // person not approved yet
   const faceTodo = {
     name: () => S.people.filter((p) => !p.name).length || null,
-    approve: () => S.items.filter((it) => it.k !== 2 && it.po?.some((id) => S.peopleById.get(id)?.name)).length,
+    approve: () => S.items.filter((it) => it.po?.some((id) => S.peopleById.get(id)?.name)).length,
   };
   const faceDet = () => !!(S.peopleInfo?.detection ?? S.status?.faceDetection);
   // background jobs over the faces not approved: asked how many first, then started
