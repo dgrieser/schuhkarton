@@ -29,6 +29,9 @@ func faceGenWant(fs FaceInfo, it *Item) uint8 {
 	if fs.Extra && fs.Aura && it.Kind == Photo { // the extra faces are of use only with the second system
 		g |= genExtra
 	}
+	if it.Kind == Video { // more frames, and a second look at poor faces: the videos looked at before are again
+		g |= genVideo2
+	}
 	return g
 }
 
@@ -37,8 +40,9 @@ func (l *Library) ExtraPath(it *Item, i int) string { return l.extraFile(it.key,
 
 // faceGen bits: what an item's faces were looked for with.
 const (
-	genAura  uint8 = 1 << iota // the second embedding
-	genExtra                   // the second search
+	genAura   uint8 = 1 << iota // the second embedding
+	genExtra                    // the second search
+	genVideo2                   // a video: more frames and a second look at poor faces (videoFaceFrameCount, refineTimes)
 )
 
 // quant2 keeps an embedding as signed bytes (its direction is what counts).

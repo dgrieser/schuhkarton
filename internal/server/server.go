@@ -97,6 +97,7 @@ func New(ctx context.Context, o Options) http.Handler {
 	mux.HandleFunc("POST /api/backup/run", s.requireAdmin(s.backupRun))
 	mux.HandleFunc("GET /t/{id}/{variant}", s.thumb)
 	mux.HandleFunc("GET /f/{id}/{idx}", s.face)
+	mux.HandleFunc("GET /fr/{id}/{ms}", s.frame)
 	mux.HandleFunc("GET /o/{id}", s.original)
 	mux.HandleFunc("GET /print/{id}", s.print)
 	mux.HandleFunc("GET /v/{id}", s.video)
@@ -991,6 +992,32 @@ func (s *Server) thumb(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, max-age=3600")
 	}
 	http.ServeFile(w, r, p)
+}
+
+// frame is a frame of a video at a moment (milliseconds): where a face was
+// found in it, for the quick rounds.
+func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
+	it := s.lib.Get(r.PathValue("id"))
+	ms, err := strconv.Atoi(strings.TrimSuffix(r.PathValue("ms"), ".jpg"))
+	if it == nil || err != nil || it.Kind != gallery.Video {
+		http.NotFound(w, r)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	data, err := s.lib.FrameJPEG(ctx, it, ms)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	// made anew for every request: kept by the browser (the version is the video's)
+	if r.URL.Query().Get("v") != "" {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Write(data)
 }
 
 func (s *Server) face(w http.ResponseWriter, r *http.Request) {

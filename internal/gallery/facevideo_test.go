@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,9 +21,15 @@ func TestVideoFaceTimes(t *testing.T) {
 	if got := videoFaceTimes(3); len(got) != 2 || got[0] != .75 || got[1] != 2.25 {
 		t.Errorf("3 s: %v", got)
 	}
+	if got := videoFaceTimes(60); len(got) != videoFaceFrames {
+		t.Errorf("60 s: %v", got)
+	}
 	got := videoFaceTimes(120)
-	if len(got) != videoFaceFrames || got[0] <= 0 || got[len(got)-1] >= 120 {
+	if len(got) != 12 || got[0] <= 0 || got[len(got)-1] >= 120 {
 		t.Errorf("120 s: %v", got)
+	}
+	if n := len(videoFaceTimes(20 * 60)); n != videoFaceFramesMax {
+		t.Errorf("20 min: %d frames", n)
 	}
 }
 
@@ -139,6 +146,19 @@ func TestVideoFaces(t *testing.T) {
 		t.Errorf("searched again: %v", todo)
 	}
 
+	// the faces of a video come into the quick rounds, shown on their frame
+	l.recluster()
+	q, err := l.QuizFaces("name", 5, "")
+	if err != nil || len(q) == 0 || !q[0].Video || q[0].T != faces[q[0].Idx].T {
+		t.Fatalf("quiz %+v %v", q, err)
+	}
+	if data, err := l.FrameJPEG(ctx, v, q[0].MS); err != nil || len(data) == 0 || q[0].MS != FrameMS(q[0].T) {
+		t.Fatalf("frame %d bytes, %v", len(data), err)
+	}
+	if _, err := l.FrameJPEG(ctx, v, q[0].MS+500); err == nil {
+		t.Error("a frame where no face was found")
+	}
+
 	// found before recognition ran and named: its frame is searched again for
 	// the embedding, it keeps its index, and the same person from another
 	// frame is not added twice
@@ -233,5 +253,31 @@ func TestVideoFrameAtEnd(t *testing.T) {
 		if err != nil || img.Bounds().Dx() != 640 {
 			t.Errorf("frame at %v: %v", at, err)
 		}
+	}
+}
+
+// TestRefineTimes: frames whose faces look poor get a second look before and
+// after them, the poorest first; good ones and frames without faces none.
+func TestRefineTimes(t *testing.T) {
+	times := []float64{3, 9, 15, 21}
+	all := []videoFace{
+		{frame: 0, q: .8},  // good: none
+		{frame: 1, q: .1},  // poorest
+		{frame: 2, q: .3},  // poor
+		{frame: 2, q: .2},  // the frame's best counts
+		{frame: 9, q: .05}, // a frame of the second look itself: none
+	}
+	got := refineTimes(all, times, 24)
+	want := []float64{7, 11, 13, 17}
+	if len(got) != len(want) {
+		t.Fatalf("%v, want %v", got, want)
+	}
+	for i := range want {
+		if math.Abs(got[i]-want[i]) > 1e-9 {
+			t.Fatalf("%v, want %v", got, want)
+		}
+	}
+	if got := refineTimes(nil, times, 24); len(got) != 0 {
+		t.Errorf("no faces: %v", got)
 	}
 }
