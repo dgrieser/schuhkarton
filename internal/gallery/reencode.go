@@ -218,8 +218,7 @@ func (l *Library) reencodeItem(ctx context.Context, it *Item) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		l.setReenc(it, rel, reencFailed)
-		l.reencJob.fail.Add(1)
+		l.failReenc(it, rel, src, size, mtime)
 		return err
 	}
 	// the MP4 must be whole: as long as the file, and smaller
@@ -233,8 +232,7 @@ func (l *Library) reencodeItem(ctx context.Context, it *Item) error {
 	}
 	ndur := parseFFDuration(nhead)
 	if !ok || !strings.Contains(nhead, "Video: h264") || (dur > 0 && (ndur <= 0 || ndur < dur-max(1, dur*0.02))) {
-		l.setReenc(it, rel, reencFailed)
-		l.reencJob.fail.Add(1)
+		l.failReenc(it, rel, src, size, mtime)
 		return fmt.Errorf("MP4 unvollständig (%.1f s statt %.1f s)", ndur, dur)
 	}
 	if st.Size() >= size {
@@ -243,8 +241,7 @@ func (l *Library) reencodeItem(ctx context.Context, it *Item) error {
 	}
 	// what the file says of the camera, the place and the time goes along, or the file stays
 	if err := l.copyVideoMeta(src, tmp); err != nil {
-		l.setReenc(it, rel, reencFailed)
-		l.reencJob.fail.Add(1)
+		l.failReenc(it, rel, src, size, mtime)
 		return err
 	}
 	if sst, err := os.Stat(src); err != nil {
@@ -383,6 +380,23 @@ func (l *Library) encodeH264(ctx context.Context, src, dst string, w, h int, fps
 		}
 	}
 	return run([]string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "23"})
+}
+
+// failReenc marks the file of an item as failed, when it is still there as
+// it was: a file moved, deleted or changed meanwhile (filing, the
+// duplicates page, a share away) is looked at again next round.
+func (l *Library) failReenc(it *Item, rel, src string, size, mtime int64) {
+	if st, err := os.Stat(src); err != nil || st.Size() != size || st.ModTime().Unix() != mtime {
+		return
+	}
+	l.mu.RLock()
+	same := it.Rel == rel
+	l.mu.RUnlock()
+	if !same {
+		return
+	}
+	l.setReenc(it, rel, reencFailed)
+	l.reencJob.fail.Add(1)
 }
 
 // setReenc keeps what came of an item's file, when it is still the same.

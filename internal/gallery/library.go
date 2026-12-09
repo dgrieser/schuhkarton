@@ -578,6 +578,7 @@ func Open(opt Options) (*Library, error) {
 	}
 	l.people = newPeopleStore(filepath.Join(opt.CacheDir, "people.json"), opt.Faces.ClusterThreshold, opt.Faces.NamedThreshold, opt.Faces.SamePhotoThreshold)
 	l.people.lazy = newLazyWrite("people.json", pageDelay, l.people.writeNow, l.logf)
+	l.copyHash.open(filepath.Join(opt.CacheDir, "copyhash.gob.gz"), l.logf)
 	l.importJob.wake = make(chan struct{}, 1)
 	l.reencJob.wake = make(chan struct{}, 1)
 	l.manualEmb = make(chan struct{}, 1)
@@ -627,6 +628,9 @@ func (l *Library) Close() {
 	}
 	if err := l.people.lazy.flushStop(); err != nil {
 		l.logf("people.json: %v", err)
+	}
+	if err := l.copyHash.close(); err != nil {
+		l.logf("copyhash: %v", err)
 	}
 	if l.opt.Import.Dir != "" {
 		l.importJob.dirty.Store(true) // filing may have moved imported files after the import loop stopped

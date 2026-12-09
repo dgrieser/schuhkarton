@@ -147,3 +147,22 @@ func TestReplaceStem(t *testing.T) {
 		t.Errorf("own sidecar: %q", got)
 	}
 }
+
+// A file gone or changed while it was encoded is not marked as failed: it
+// is looked at again next round.
+func TestFailReencOnlyWhenUnchanged(t *testing.T) {
+	l, root := testLib(t, "a.jpg")
+	it := byRel(l, "a.jpg")
+	p := filepath.Join(root, "a.jpg")
+	os.Remove(p)
+	l.failReenc(it, it.Rel, p, it.Size, it.MTime)
+	if it.Reenc != reencTodo || l.reencJob.fail.Load() != 0 {
+		t.Fatalf("gone file marked: %d", it.Reenc)
+	}
+	writeTestJPEG(t, p, 40, 30)
+	st, _ := os.Stat(p)
+	l.failReenc(it, it.Rel, p, st.Size(), st.ModTime().Unix())
+	if it.Reenc != reencFailed || l.reencJob.fail.Load() != 1 {
+		t.Fatalf("unchanged file not marked: %d", it.Reenc)
+	}
+}
