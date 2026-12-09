@@ -12,6 +12,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
 // TrashDir is the folder inside each root that holds deleted files until
@@ -32,6 +35,15 @@ type TrashEntry struct {
 	Key    string      `json:"key"` // cache key: the thumbnail stays until the trash is emptied
 	Item   *Item       `json:"item"`
 	Live   *TrashEntry `json:"live,omitempty"`
+	// Reason: why it is here when nobody deleted it; TrashImport: the import
+	// found it already in the library (Copy). Such files never were in the
+	// library: no Item, Rel is where the import would have put them, and a
+	// restore puts them there.
+	Reason    string `json:"reason,omitempty"`
+	Copy      string `json:"copy,omitempty"`      // the equal file: folder name and path
+	CopyID    string `json:"copyId,omitempty"`    // its id, when in the library (thumbnail)
+	CopyTrash bool   `json:"copyTrash,omitempty"` // the equal file is in the trash itself
+	Size      int64  `json:"size,omitempty"`      // without Item: the file's size
 }
 
 func (l *Library) loadTrash() {
@@ -202,10 +214,19 @@ func (l *Library) TrashEntryByID(id string) *TrashEntry {
 // TrashThumb returns the cached thumbnail of a trash entry ("" if none).
 func (l *Library) TrashThumb(id string) string {
 	e := l.TrashEntryByID(id)
-	if e == nil || len(e.Key) < 2 {
+	if e == nil {
 		return ""
 	}
-	p := l.cacheFile(e.Key, VarSmall)
+	key := e.Key
+	if len(key) < 2 && e.CopyID != "" { // a copy: the thumbnail of the equal file
+		if it := l.Get(e.CopyID); it != nil {
+			key = it.Key()
+		}
+	}
+	if len(key) < 2 {
+		return ""
+	}
+	p := l.cacheFile(key, VarSmall)
 	if !exists(p) {
 		return ""
 	}
@@ -241,6 +262,7 @@ func (l *Library) Restore(ids []string) (EditResult, error) {
 	entries := l.takeTrash(ids, nil)
 	var back []*TrashEntry // failed: stay in the trash
 	var restored []*Item
+	var unread []string // restored without an item: indexed by a scan
 	favs, idMap := map[string]string{}, map[string]string{}
 	refs := map[string]string{} // trash ref -> the restored id, for the changes kept
 	for _, e := range entries {
@@ -292,6 +314,18 @@ func (l *Library) Restore(ids []string) (EditResult, error) {
 			}
 			it := m.Item
 			if it == nil {
+				// a copy the import put here: the scan reads it
+				id := itemID(root.Name, rel)
+				unread = append(unread, id)
+				if i == 0 {
+					if res.IDs == nil {
+						res.IDs = map[string]string{}
+					}
+					res.IDs[e.ID] = id
+					if e.Reason == TrashImport {
+						l.importRestored(e.ID, id, s)
+					}
+				}
 				continue
 			}
 			it.Root, it.RootName = ri, root.Name
@@ -353,7 +387,49 @@ func (l *Library) Restore(ids []string) (EditResult, error) {
 		l.recluster()
 		l.bump()
 	}
+	if len(unread) > 0 {
+		l.indexRestored(unread)
+	}
 	return res, nil
+}
+
+// indexRestored scans for files restored without an item (copies the import
+// put into the trash) and files them by the rules, as the import would have.
+func (l *Library) indexRestored(ids []string) {
+	ctx := l.bgCtx
+	if ctx == nil || l.closing.Load() {
+		return
+	}
+	l.bg.Add(1)
+	go func() {
+		defer l.bg.Done()
+		for try := 0; try < 5; try++ {
+			for l.Scanning() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+			}
+			l.opMu.Lock()
+			err := l.Scan(background.WithoutVisitors(ctx))
+			l.opMu.Unlock()
+			if err != nil {
+				l.logf("restore: %v", err)
+				return
+			}
+			missing := false
+			for _, id := range ids {
+				missing = missing || l.Get(id) == nil
+			}
+			if !missing {
+				break
+			}
+		}
+		if c := l.rules.Load(); c != nil && len(c.List) > 0 {
+			l.queueRules(ids, "Import")
+		}
+	}()
 }
 
 // EmptyTrash deletes trash entries for good (all when ids is nil): the
@@ -415,7 +491,9 @@ func (l *Library) emptyTrash(entries []*TrashEntry) EditResult {
 			}
 			l.removeDerivatives(m.Key, faces)
 			id := itemID(m.Root, m.Rel)
-			if !live[id] {
+			// a copy the import put here never was at Rel: what is kept for
+			// that path is another file's
+			if !live[id] && m.Reason != TrashImport {
 				favs[m.Root+"/"+m.Rel] = ""
 				idMap[id] = ""
 			}

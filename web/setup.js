@@ -329,6 +329,11 @@
           <label class="check"><input type="checkbox" id="fimpre" ${C.library.import?.reencode ? 'checked' : ''} ${dis('library.import.reencode')}>
             <span><b>${t('Videos platzsparend neu kodieren')}</b><br><span class="muted">${t('Videos älterer Kameras und Handys, die jedes Bild einzeln speichern (Motion JPEG, oft .AVI), brauchen ein Vielfaches des Platzes. Sie werden im Hintergrund zu H.264-MP4 und ersetzen die Datei; Bearbeitetes, Gesichter und Beschreibungen bleiben. Gilt auch für schon importierte Videos.')}</span></span></label>
           ${lockNote('library.import.reencode')}
+          <label class="field"><span>${t('Schon vorhandene Dateien')}</span><select id="fimpdup" ${dis('library.import.duplicates')}>
+            <option value="trash" ${C.library.import?.duplicates !== 'delete' ? 'selected' : ''}>${t('in den Papierkorb legen')}</option>
+            <option value="delete" ${C.library.import?.duplicates === 'delete' ? 'selected' : ''}>${t('löschen')}</option></select></label>
+          <p class="muted small">${t('Fotos und Videos, die es in der Bibliothek oder im Papierkorb schon gibt (gleicher Inhalt), werden nicht noch einmal importiert. Im Papierkorb steht dazu, wo die gleiche Datei liegt; wiederhergestellt kommen sie doch in die Bibliothek.')}</p>
+          ${lockNote('library.import.duplicates')}
         </div>
         <details class="more"><summary>${t('Ordnernamen, Ausnahmen, Bearbeiten')}</summary>
           <label class="check"><input type="checkbox" id="fmeta" ${C.library.folder_meta ? 'checked' : ''} ${dis('library.folder_meta')}>
@@ -419,6 +424,7 @@
     $('#fimp', el).oninput = (e) => { C.library.import.dir = e.target.value.trim(); };
     $('#fimpb', el).onclick = () => pick($('#fimp', el).value, (p) => { C.library.import.dir = p; $('#fimp', el).value = p; });
     $('#fimpre', el).onchange = (e) => { C.library.import.reencode = e.target.checked; };
+    $('#fimpdup', el).onchange = (e) => { C.library.import.duplicates = e.target.value; };
     $('#fimpf', el).onchange = (e) => { impTarget = C.library.folders[+e.target.value] || null; drawImport(); };
     const ex = $('#fexcl', el);
     ex.oninput = () => { C.library.exclude = ex.value.split(',').map((s) => s.trim()).filter(Boolean); };

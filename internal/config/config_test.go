@@ -140,6 +140,17 @@ func TestImportFolder(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Errorf("import folder beside the library: %v", err)
 	}
+	for _, d := range []string{"", "trash", "delete"} {
+		c.Library.Import.Duplicates = d
+		if err := c.Validate(); err != nil {
+			t.Errorf("duplicates %q: %v", d, err)
+		}
+	}
+	c.Library.Import.Duplicates = "keep"
+	if c.Validate() == nil {
+		t.Error("duplicates keep must fail")
+	}
+	c.Library.Import.Duplicates = ""
 	c.Library.Import.Folder = "Fehlt"
 	if c.Validate() == nil {
 		t.Error("unknown library folder must fail")

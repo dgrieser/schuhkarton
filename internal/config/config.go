@@ -129,6 +129,10 @@ type Import struct {
 	// a fraction of the room; the file is replaced. Also for the videos
 	// imported before.
 	Reencode bool `yaml:"reencode" json:"reencode"`
+	// Duplicates: what happens to files already in the library or its trash
+	// (same content): "trash" (the default) puts them into the trash, with
+	// the equal file as reason; "delete" deletes them.
+	Duplicates string `yaml:"duplicates" json:"duplicates"`
 }
 
 // Rules file photos, videos and documents into folders by their metadata.
@@ -580,6 +584,7 @@ func (c *Config) normalize() {
 	c.Backup.Dir = ExpandHome(c.Backup.Dir)
 	c.Library.Import.Dir = ExpandHome(strings.TrimSpace(c.Library.Import.Dir))
 	c.Library.Import.Folder = strings.TrimSpace(c.Library.Import.Folder)
+	c.Library.Import.Duplicates = cmpOr(strings.ToLower(strings.TrimSpace(c.Library.Import.Duplicates)), "trash")
 	c.Server.Listen = cmpOr(c.Server.Listen, d.Server.Listen)
 	c.Server.Token = cmpOr(c.Server.Token, "auto")
 	c.Faces.Mode = cmpOr(strings.ToLower(c.Faces.Mode), "off")
@@ -863,6 +868,9 @@ func (c *Config) Validate() error {
 		}) {
 			errs = append(errs, fmt.Sprintf("Import: Fotoordner %q gibt es nicht", n))
 		}
+	}
+	if d := c.Library.Import.Duplicates; d != "" && d != "trash" && d != "delete" {
+		errs = append(errs, fmt.Sprintf("library.import.duplicates %q: trash oder delete", d))
 	}
 	if c.AI.RetryFailed != "" {
 		if d, err := time.ParseDuration(c.AI.RetryFailed); err != nil || d < time.Hour {
