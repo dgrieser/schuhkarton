@@ -36,6 +36,9 @@ type ImportOptions struct {
 	// Reencode: imported videos that store every frame on their own (Motion
 	// JPEG, DV, raw) become H.264 MP4s (reencode.go)
 	Reencode bool
+	// DeleteCopies: files already in the library are deleted instead of put
+	// into the trash (importdupes.go)
+	DeleteCopies bool
 }
 
 type importJob struct {
@@ -43,6 +46,7 @@ type importJob struct {
 	done    atomic.Int64 // files imported since start
 	waiting atomic.Int64 // files seen but still being written
 	other   atomic.Int64 // files in the folder that are no photos or videos
+	copies  atomic.Int64 // files already in the library, put into the trash (or deleted) since start
 	last    atomic.Int64 // unix time of the last import
 	lastErr atomic.Value // string
 	seen    map[string]fileSig
@@ -179,8 +183,11 @@ type ImportStatus struct {
 	Done    int64  `json:"done"`
 	Waiting int64  `json:"waiting"`
 	Other   int64  `json:"other"`
-	Last    int64  `json:"last,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Copies  int64  `json:"copies,omitempty"` // already in the library: put into the trash
+	// CopiesDeleted: those were deleted instead
+	CopiesDeleted bool   `json:"copiesDeleted,omitempty"`
+	Last          int64  `json:"last,omitempty"`
+	Error         string `json:"error,omitempty"`
 	// Reencode: the re-encoding of imported videos (nil: off)
 	Reencode *ReencodeStatus `json:"reencode,omitempty"`
 }
@@ -191,7 +198,7 @@ func (l *Library) ImportInfo() *ImportStatus {
 		return nil
 	}
 	j := &l.importJob
-	st := &ImportStatus{Dir: l.opt.Import.Dir, Done: j.done.Load(), Waiting: j.waiting.Load(), Other: j.other.Load(), Last: j.last.Load()}
+	st := &ImportStatus{Dir: l.opt.Import.Dir, Done: j.done.Load(), Waiting: j.waiting.Load(), Other: j.other.Load(), Copies: j.copies.Load(), CopiesDeleted: l.opt.Import.DeleteCopies, Last: j.last.Load()}
 	st.Error, _ = j.lastErr.Load().(string)
 	st.Reencode = l.reencodeInfo()
 	return st
@@ -342,6 +349,19 @@ func (l *Library) importOnce(ctx context.Context) error {
 	j.other.Store(other)
 	if err == nil {
 		err = walkErr
+	}
+	// files already in the library (or its trash) stay out of it
+	if len(ready) > 0 {
+		var cerr error
+		ready, sides, cerr = l.dropImportCopies(ctx, base, ready, sides, key)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil {
+			err = cerr
+		}
+	} else {
+		l.importWaiting.Store(map[int64]map[string]bool{}) // nothing waits for an equal file
 	}
 	// sidecars that came after their photo follow it into the library
 	var orphans []string
@@ -502,7 +522,8 @@ func (l *Library) importFiles(paths []string) ([]string, error) {
 	// a record lives as long as its file (a sidecar may come much later),
 	// at most a year
 	for k, c := range j.stems {
-		if time.Since(c.At) > 365*24*time.Hour || (time.Since(c.At) > time.Hour && l.Get(c.ID) == nil) {
+		copied := strings.HasPrefix(k, copyRecord) // no item: kept a year
+		if time.Since(c.At) > 365*24*time.Hour || (!copied && time.Since(c.At) > time.Hour && l.Get(c.ID) == nil) {
 			delete(j.stems, k)
 			j.dirty.Store(true)
 		}
@@ -663,6 +684,23 @@ func (l *Library) importSidecars(paths []string) ([]string, int, error) {
 		var it *Item
 		if ok {
 			it = l.Get(prev.ID)
+		}
+		// its photo went into the trash as a copy (after the one imported, if
+		// any, or the one imported has another extension: a.png.xmp of a copy
+		// a.png beside a.jpg): it follows, or is deleted with it
+		if c, ok := j.stems[copyRecord+dir+"\x00"+strings.ToLower(base)]; ok && (it == nil || c.At.After(prev.At) ||
+			(c.Stem != "" && mediaExt != "" && !strings.EqualFold(path.Ext(it.Rel), mediaExt))) {
+			if done, err := l.importCopySidecar(p, c.Stem, mediaExt); done {
+				if err != nil {
+					left++
+					if firstErr == nil {
+						firstErr = fmt.Errorf("Begleitdatei %s: %w", n, err)
+					}
+					continue
+				}
+				moved = append(moved, p)
+				continue
+			}
 		}
 		if it == nil {
 			left++

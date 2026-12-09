@@ -303,7 +303,8 @@ func geoUserAgent() string {
 
 // importOptions: the import folder and the library folder it fills.
 func importOptions(cfg *config.Config) gallery.ImportOptions {
-	o := gallery.ImportOptions{Dir: cfg.Library.Import.Dir, Reencode: cfg.Library.Import.Dir != "" && cfg.Library.Import.Reencode}
+	o := gallery.ImportOptions{Dir: cfg.Library.Import.Dir, Reencode: cfg.Library.Import.Dir != "" && cfg.Library.Import.Reencode,
+		DeleteCopies: cfg.Library.Import.Duplicates == "delete"}
 	for i, f := range cfg.Library.Folders {
 		if f.Name == cfg.Library.Import.Folder {
 			o.Root = i

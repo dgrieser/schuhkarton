@@ -116,6 +116,10 @@
     if (s.ops) rows.push(esc(pl(s.ops, '{n} Änderung wird ausgeführt', '{n} Änderungen werden ausgeführt')));
     if (s.import?.waiting) rows.push(`${tag('import')}${esc(pl(s.import.waiting, '{n} Datei wird noch geschrieben', '{n} Dateien werden noch geschrieben'))}`);
     if (s.import?.error) rows.push(`${tag('import')}<span class="bad">${esc(t(s.import.error))}</span>`);
+    // files already in the library (or its trash): not imported again
+    if (s.import?.copies) rows.push(`${tag('import')}<span title="${esc(t('Gleiche Dateien wie in der Bibliothek oder im Papierkorb werden nicht noch einmal importiert.'))}">${esc(s.import.copiesDeleted
+      ? pl(s.import.copies, '{n} Datei schon vorhanden: gelöscht', '{n} Dateien schon vorhanden: gelöscht')
+      : pl(s.import.copies, '{n} Datei schon vorhanden: in den Papierkorb gelegt', '{n} Dateien schon vorhanden: in den Papierkorb gelegt'))}</span>`);
     const re = s.import?.reencode;
     if (re && (re.cur || re.done || re.fail)) {
       const parts = [re.cur ? t('jetzt {name}', { name: re.cur }) : '', re.done ? t('{n} fertig, {size} gespart', { n: num(re.done), size: SK.fmtSize(re.saved) }) : '', re.todo ? t('{n} offen', { n: num(re.todo) }) : ''];

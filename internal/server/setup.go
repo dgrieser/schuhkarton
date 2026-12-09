@@ -535,6 +535,7 @@ func merge(cur, in *config.Config) *config.Config {
 	set("library.import.dir", func() { n.Library.Import.Dir = config.ExpandHome(strings.TrimSpace(in.Library.Import.Dir)) })
 	set("library.import.folder", func() { n.Library.Import.Folder = strings.TrimSpace(in.Library.Import.Folder) }) // name or path, see config
 	set("library.import.reencode", func() { n.Library.Import.Reencode = in.Library.Import.Reencode })
+	set("library.import.duplicates", func() { n.Library.Import.Duplicates = strings.TrimSpace(in.Library.Import.Duplicates) })
 	set("library.documents", func() {
 		if in.Library.Documents != nil {
 			n.Library.Documents = in.Library.Documents

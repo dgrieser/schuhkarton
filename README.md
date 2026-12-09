@@ -588,6 +588,20 @@ the library), emptied
 subfolders are removed, and files that are no photos or videos stay in the
 import folder. The import folder must not lie inside a library folder.
 
+Files equal to one already in the library or in the trash (same size and
+SHA-256: the same card copied again, a folder imported twice) are not
+imported: they go into the trash of the library folder imports go to, with
+their sidecars. The trash shows them with the reason, the path of the equal
+file; restored, they go into the library where the import would have put
+them (and the filing rules then move them). With
+`library.import.duplicates: delete` (*Einstellungen → Ordner → Schon
+vorhandene Dateien*) they are deleted instead. Of equal files put in at once,
+one is imported and the others are copies of it. A Live Photo whose photo is
+a copy but whose video is not is imported whole, also when the video comes
+later (the photo comes back out of the trash for it). An imported video that
+is equal to another file of the library is not re-encoded while both are
+there, so the duplicates page still shows them as equal.
+
 Schuhkarton keeps the day each file came into the library, through the
 import folder or found new by a scan (a file moved outside Schuhkarton keeps
 its day). The filter panel lists the latest import days under *Importiert*,
@@ -971,6 +985,7 @@ library:
   import:                     # import folder (see "Import folder")
     dir: ""                   # e.g. /home/me/Import; empty: none
     folder: ""                # library folder to import into; empty: the first
+    duplicates: trash         # files already in the library: trash (with the reason) or delete
   rules:                      # filing rules (see "Filing rules"); no list: nothing moves
     locale: de                # language of month and weekday names
     auto: true                # move files right after an admin edits date, place or category

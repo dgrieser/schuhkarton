@@ -867,6 +867,7 @@
         <span class="cv">${e.thumb ? `<img loading="lazy" alt="" src="/api/trash/${encodeURIComponent(e.id)}/thumb">` : icon(e.k === 2 ? 'video' : 'photos')}
           ${e.k === 2 ? `<span class="badge br">${icon('play', 'fill')}</span>` : e.live ? `<span class="badge tr live">${icon('live')}</span>` : ''}<span class="check">${icon('check')}</span></span>
         <b>${esc(name)}</b><small>${esc(`${e.root}${dir ? `/${dir}` : ''}`)}</small>
+        ${e.reason === 'import' ? `<small class="muted" title="${esc(e.copy || '')}">${esc(t(e.copyTrash ? 'Beim Import schon im Papierkorb: {p}' : 'Beim Import schon vorhanden: {p}', { p: e.copy || '?' }))}</small>` : ''}
         <small>${esc(ago(e.deleted))}${e.by && admin() ? ` · ${esc(e.by)}` : ''}${left !== null ? ` · ${esc(t('noch {n} Tage', { n: left }))}` : ''}</small></button>`;
     };
     const empty = `<div class="empty">${icon('trash')}<h2>${esc(t('Der Papierkorb ist leer'))}</h2><p>${esc(t('Gelöschte Fotos und Videos landen hier und lassen sich wiederherstellen.'))}</p></div>`;

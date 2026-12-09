@@ -128,6 +128,11 @@ func (l *Library) reencodeAll(ctx context.Context) {
 		if l.unreadable(it) != nil {
 			continue
 		}
+		// an equal copy in the library: the pair stays equal (duplicates page)
+		// until one goes; looked at again next round
+		if l.hasTwin(ctx, it) {
+			continue
+		}
 		l.reencJob.cur.Store(path.Base(it.Rel))
 		err := l.reencodeItem(ctx, it)
 		l.reencJob.cur.Store("")
@@ -399,6 +404,11 @@ func (l *Library) replaceFile(it *Item, rel string, size, mtime int64, tmp strin
 	defer l.opMu.Unlock()
 	if l.Get(it.ID) != it || it.Rel != rel || it.Size != size || it.MTime != mtime {
 		return nil // moved or changed meanwhile: looked at again next round
+	}
+	// an equal file came meanwhile (imported, restored): the pair stays
+	// equal (importdupes.go); the copies under opMu cannot change now
+	if l.hasTwin(context.Background(), it) {
+		return nil
 	}
 	src := l.Path(it)
 	if st, err := os.Stat(src); err != nil || st.Size() != size || st.ModTime().Unix() != mtime {

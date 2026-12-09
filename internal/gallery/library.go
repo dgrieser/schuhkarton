@@ -406,28 +406,30 @@ type Library struct {
 	checkJob  remoteJob     // the picture check: turned the wrong way, documents
 	kindWake  chan struct{} // guess what named people are (personinfo.go)
 
-	opMu         sync.Mutex // one admin operation (edit, rotate, move, trash) at a time
-	rules        atomic.Pointer[compiledRules]
-	rulesJob     rulesJob
-	importJob    importJob
-	reencJob     reencodeJob
-	manualEmb    chan struct{} // wakes manualEmbLoop: a face was marked by hand
-	freshEmb     sync.Map      // FaceRef keys of faces just marked: looked at outside the window too
-	cropsRedone  sync.Map      // FaceRef keys whose crop redoManualCrops made again in this run
-	suggestEmb   sync.Map      // drawn box -> suggestedEmb: the embedding the name suggestions found, for AddFace
-	promotedAt   atomic.Int64  // when promoteExtras last looked (unix seconds)
-	promoteNow   atomic.Bool   // a face was named: promoteExtras looks at once
-	extrasNew    atomic.Bool   // a scan found faces of the second search
-	rematching   atomic.Bool   // RematchNames runs
-	scannedOnce  atomic.Bool   // the first scan is through
-	firstScan    chan struct{} // closed when the first scan is through
-	firstOnce    sync.Once
-	formatsKnown atomic.Bool  // every item's format was checked by its content (format.go)
-	aiSoon       atomic.Bool  // descriptions start again shortly (video.go)
-	offline      atomic.Value // []string: library folders the last scan could not read
-	rootDev      rootDevices  // device each library folder had its files on
-	editGen      atomic.Int64 // counts metadata edits, so plans notice them
-	closing      atomic.Bool  // Close has begun: no new filing runs
+	opMu          sync.Mutex // one admin operation (edit, rotate, move, trash) at a time
+	rules         atomic.Pointer[compiledRules]
+	rulesJob      rulesJob
+	importJob     importJob
+	reencJob      reencodeJob
+	copyHash      copyHashes    // SHA-256 of files compared for equal copies (import, re-encode)
+	importWaiting atomic.Value  // map[int64]map[string]bool: size, SHA-256 of import files waiting for an equal one
+	manualEmb     chan struct{} // wakes manualEmbLoop: a face was marked by hand
+	freshEmb      sync.Map      // FaceRef keys of faces just marked: looked at outside the window too
+	cropsRedone   sync.Map      // FaceRef keys whose crop redoManualCrops made again in this run
+	suggestEmb    sync.Map      // drawn box -> suggestedEmb: the embedding the name suggestions found, for AddFace
+	promotedAt    atomic.Int64  // when promoteExtras last looked (unix seconds)
+	promoteNow    atomic.Bool   // a face was named: promoteExtras looks at once
+	extrasNew     atomic.Bool   // a scan found faces of the second search
+	rematching    atomic.Bool   // RematchNames runs
+	scannedOnce   atomic.Bool   // the first scan is through
+	firstScan     chan struct{} // closed when the first scan is through
+	firstOnce     sync.Once
+	formatsKnown  atomic.Bool  // every item's format was checked by its content (format.go)
+	aiSoon        atomic.Bool  // descriptions start again shortly (video.go)
+	offline       atomic.Value // []string: library folders the last scan could not read
+	rootDev       rootDevices  // device each library folder had its files on
+	editGen       atomic.Int64 // counts metadata edits, so plans notice them
+	closing       atomic.Bool  // Close has begun: no new filing runs
 	// rulesChunkHook runs before each chunk of a filing run (tests only)
 	rulesChunkHook func(start int)
 	editMu         sync.Mutex           // guards edits

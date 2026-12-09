@@ -45,14 +45,24 @@ func (s *Server) trashList(w http.ResponseWriter, r *http.Request) {
 		Aspect  float64 `json:"a"`
 		Live    bool    `json:"live,omitempty"`
 		Thumb   bool    `json:"thumb"`
+		// the import put it here: already in the library as Copy
+		Reason    string `json:"reason,omitempty"`
+		Copy      string `json:"copy,omitempty"`
+		CopyTrash bool   `json:"copyTrash,omitempty"`
 	}
 	list := s.lib.TrashFor(userName(r), isAdmin(r))
 	out := make([]entry, 0, len(list))
 	for _, e := range list {
 		x := entry{ID: e.ID, Root: e.Root, Rel: e.Rel, Deleted: e.Deleted, By: e.By, Live: e.Live != nil,
-			Thumb: s.lib.TrashThumb(e.ID) != ""}
-		if it := e.Item; it != nil {
+			Thumb: s.lib.TrashThumb(e.ID) != "", Reason: e.Reason, Copy: e.Copy, CopyTrash: e.CopyTrash}
+		it := e.Item
+		if it == nil && e.CopyID != "" {
+			it = s.lib.Get(e.CopyID) // a copy: as its equal file
+		}
+		if it != nil {
 			x.Kind, x.Taken, x.Aspect = uint8(it.Kind), it.Taken, round(it.Aspect, 3)
+		} else {
+			x.Kind = uint8(gallery.KindOf(e.Rel))
 		}
 		out = append(out, x)
 	}

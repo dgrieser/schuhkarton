@@ -21,10 +21,17 @@ func put(t *testing.T, dir, rel string) {
 	p := filepath.Join(dir, rel)
 	if filepath.Ext(rel) == ".jpg" || filepath.Ext(rel) == ".JPG" {
 		writeTestJPEG(t, p, 40, 30)
+		// files of their own: equal ones are copies, not imported
+		f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.WriteString(rel)
+		f.Close()
 		return
 	}
 	os.MkdirAll(filepath.Dir(p), 0o755)
-	if err := os.WriteFile(p, []byte("data"), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte("data "+rel), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
