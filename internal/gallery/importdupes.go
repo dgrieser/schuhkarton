@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/dgrieser/schuhkarton/internal/background"
@@ -35,44 +34,6 @@ import (
 // TrashImport is the reason of trash entries the import put there: files
 // already in the library.
 const TrashImport = "import"
-
-// copyHashes keeps the SHA-256 of files compared for equal copies, by path,
-// as long as their size and time stay.
-type copyHashes struct {
-	mu sync.Mutex
-	m  map[string]copyHash
-}
-
-type copyHash struct {
-	size, mtime int64
-	sha         string
-}
-
-// sha returns the SHA-256 of the file at p ("" when it cannot be read).
-func (c *copyHashes) sha(p string) string {
-	st, err := os.Stat(p)
-	if err != nil || !st.Mode().IsRegular() {
-		return ""
-	}
-	size, mtime := st.Size(), st.ModTime().UnixNano()
-	c.mu.Lock()
-	h, ok := c.m[p]
-	c.mu.Unlock()
-	if ok && h.size == size && h.mtime == mtime {
-		return h.sha
-	}
-	s, err := fileSHA(p)
-	if err != nil {
-		return ""
-	}
-	c.mu.Lock()
-	if c.m == nil || len(c.m) > 100000 {
-		c.m = map[string]copyHash{}
-	}
-	c.m[p] = copyHash{size, mtime, s}
-	c.mu.Unlock()
-	return s
-}
 
 // copiesBySize returns, for each of the given sizes, the paths of the
 // library's files (all but skip) and, with trash, of the files in the trash
@@ -118,15 +79,14 @@ func (l *Library) equalCopy(ctx context.Context, p string, cands []string) strin
 	if len(cands) == 0 {
 		return ""
 	}
-	sha := l.copyHash.sha(p)
-	if sha == "" {
+	if l.copyHash.quick(p) == "" {
 		return ""
 	}
 	for _, c := range cands {
 		if background.Wait(ctx) != nil {
 			return ""
 		}
-		if c != p && l.copyHash.sha(c) == sha {
+		if c != p && l.copyHash.equal(p, c) {
 			return c
 		}
 	}
@@ -139,9 +99,12 @@ func (l *Library) hasTwin(ctx context.Context, it *Item) bool {
 	size, p := it.Size, l.Path(it)
 	l.mu.RUnlock()
 	// equal to a file waiting in the import folder
+	// (by its quick hash, then by its SHA-256: see pending in dropImportCopies)
 	if w, _ := l.importWaiting.Load().(map[int64]map[string]bool); w[size] != nil {
-		if sha := l.copyHash.sha(p); sha != "" && w[size][sha] {
-			return true
+		if q := l.copyHash.quick(p); q != "" && w[size]["q:"+q] {
+			if sha := l.copyHash.sha(p); sha != "" && w[size]["f:"+sha] {
+				return true
+			}
 		}
 	}
 	return l.equalCopy(ctx, p, l.copiesBySize(map[int64]bool{size: true}, it, false)[size]) != ""
@@ -167,28 +130,35 @@ func (l *Library) dropImportCopies(ctx context.Context, base string, ready, side
 	}
 	known := l.copiesBySize(sizes, nil, true)
 	batch := map[int64][]string{} // files of this round met before, by size: one of equal ones imports
-	// the files of batch by size and SHA-256, hashed once when a second file
-	// of their size comes
-	bySHA := map[int64]map[string][]string{}
+	// the files of batch by size and quick hash, hashed once when a second
+	// file of their size comes; those with an equal quick hash are compared
+	// whole
+	byQuick := map[int64]map[string][]string{}
 	hashed := map[int64]int{}
 	batchEqual := func(p string, size int64) []string {
 		if len(batch[size]) == 0 {
 			return nil
 		}
-		if bySHA[size] == nil {
-			bySHA[size] = map[string][]string{}
+		if byQuick[size] == nil {
+			byQuick[size] = map[string][]string{}
 		}
 		for ; hashed[size] < len(batch[size]); hashed[size]++ {
 			q := batch[size][hashed[size]]
-			if sha := l.copyHash.sha(q); sha != "" {
-				bySHA[size][sha] = append(bySHA[size][sha], q)
+			if h := l.copyHash.quick(q); h != "" {
+				byQuick[size][h] = append(byQuick[size][h], q)
 			}
 		}
-		sha := l.copyHash.sha(p)
-		if sha == "" {
+		h := l.copyHash.quick(p)
+		if h == "" {
 			return nil
 		}
-		return bySHA[size][sha]
+		var out []string
+		for _, q := range byQuick[size][h] {
+			if l.copyHash.equal(p, q) {
+				out = append(out, q)
+			}
+		}
+		return out
 	}
 	// equal only to a file of this round: waits until that one is in the
 	// library (next round it is a copy of it), so that one of them gets there
@@ -274,15 +244,18 @@ func (l *Library) dropImportCopies(ctx context.Context, base string, ready, side
 		hold[k] = true
 	}
 	// files waiting for an equal one of this round: that one is not
-	// re-encoded meanwhile (it would no longer be equal)
+	// re-encoded meanwhile (it would no longer be equal). By size, their
+	// quick hashes ("q:…") and SHA-256 ("f:…"): hasTwin reads a file whole
+	// only when its quick hash is among them.
 	pending := map[int64]map[string]bool{}
 	for _, p := range ready {
 		if wait[key(p)] {
-			if sha := l.copyHash.sha(p); sha != "" {
+			if q, sha := l.copyHash.quick(p), l.copyHash.sha(p); q != "" && sha != "" {
 				if pending[sizeOf[p]] == nil {
 					pending[sizeOf[p]] = map[string]bool{}
 				}
-				pending[sizeOf[p]][sha] = true
+				pending[sizeOf[p]]["q:"+q] = true
+				pending[sizeOf[p]]["f:"+sha] = true
 			}
 		}
 	}
@@ -502,11 +475,7 @@ func (l *Library) stillCopies(files []string, same map[string]string) bool {
 			continue
 		}
 		c := same[p]
-		if c == "" {
-			return false
-		}
-		sha := l.copyHash.sha(p)
-		if sha == "" || l.copyHash.sha(c) != sha {
+		if c == "" || !l.copyHash.equal(p, c) {
 			return false
 		}
 	}
