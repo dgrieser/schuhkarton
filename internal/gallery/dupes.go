@@ -696,7 +696,7 @@ func (l *Library) findDupes(ctx context.Context) {
 				background.LowerThread()
 				defer wg.Done()
 				for it := range ch {
-					if background.Wait(ctx) != nil {
+					if l.waitTurn(ctx, rankOther) != nil {
 						return
 					}
 					p := l.CachePath(it, VarSmall)

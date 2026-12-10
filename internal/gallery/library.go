@@ -412,6 +412,7 @@ type Library struct {
 	importJob     importJob
 	reencJob      reencodeJob
 	copyHash      copyHashes    // SHA-256 of files compared for equal copies (import, re-encode)
+	prio          prioGate      // thumbnails first, then videos, then the rest (priority.go)
 	importWaiting atomic.Value  // map[int64]map[string]bool: size, SHA-256 of import files waiting for an equal one
 	manualEmb     chan struct{} // wakes manualEmbLoop: a face was marked by hand
 	freshEmb      sync.Map      // FaceRef keys of faces just marked: looked at outside the window too

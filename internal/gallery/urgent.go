@@ -109,6 +109,13 @@ func (l *Library) moveUrgent(idMap map[string]string) {
 	}
 }
 
+// isUrgent tells whether the file was asked for by hand.
+func (j *remoteJob) isUrgent(id string) bool {
+	j.urgent.mu.Lock()
+	defer j.urgent.mu.Unlock()
+	return j.urgent.ids[id]
+}
+
 func (j *remoteJob) hasUrgent() bool {
 	j.urgent.mu.Lock()
 	defer j.urgent.mu.Unlock()
@@ -125,6 +132,7 @@ func (j *remoteJob) urgentTask(t jobTask) jobTask {
 	j.urgent.mu.Unlock()
 	u := t
 	u.eligible = func(it *Item) bool { return want[it.ID] && t.eligible(it) }
+	u.urgent = true
 	return u
 }
 

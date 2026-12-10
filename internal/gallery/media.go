@@ -218,7 +218,14 @@ func (l *Library) makePhotoThumbs(ctx context.Context, it *Item, want string, ba
 	if !exists(sp) {
 		req.Outputs = append(req.Outputs, ConvertOutput{Path: sp, Short: l.smallShort(), MaxLong: l.smallLong(), Quality: q, FromPrev: both})
 	}
-	res, err := l.convert(ctx, req, background)
+	var res ConvertResult
+	err := errNoFFThumbs
+	if ffJPEGExt[ext] { // ffmpeg first: faster (ffthumbs.go)
+		res, err = l.ffmpegThumbs(ctx, req, background)
+	}
+	if err != nil && ctx.Err() == nil {
+		res, err = l.convert(ctx, req, background)
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err // nobody waits for it any more (the viewer left): no other decoder
 	}
@@ -387,51 +394,88 @@ func scale(img image.Image, s float64) image.Image {
 		return img
 	}
 	w, h := max(1, int(float64(b.Dx())*s+0.5)), max(1, int(float64(b.Dy())*s+0.5))
-	return areaResize(img, w, h)
+	return shrinkImage(img, w, h)
 }
 
-// orient applies an EXIF orientation (1..8).
+// orient applies an EXIF orientation (1..8). A YCbCr 4:4:4 or gray
+// picture (what shrinkImage makes) is turned plane by plane and stays
+// what it is; anything else becomes RGBA.
 func orient(img image.Image, o int) image.Image {
 	if o <= 1 || o > 8 {
 		return img
 	}
-	src, ok := img.(*image.RGBA)
-	if !ok {
-		b := img.Bounds()
-		src = image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-		draw.Draw(src, src.Bounds(), img, b.Min, draw.Src)
-	}
-	b := src.Bounds()
+	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	dw, dh := w, h
 	if o >= 5 {
 		dw, dh = h, w
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	r := image.Rect(0, 0, dw, dh)
+	switch src := img.(type) {
+	case *image.YCbCr:
+		if src.SubsampleRatio != image.YCbCrSubsampleRatio444 {
+			break
+		}
+		dst := image.NewYCbCr(r, image.YCbCrSubsampleRatio444)
+		off := src.YOffset(b.Min.X, b.Min.Y)
+		orientPlane(dst.Y, dst.YStride, src.Y[off:], src.YStride, w, h, 1, o)
+		off = src.COffset(b.Min.X, b.Min.Y)
+		orientPlane(dst.Cb, dst.CStride, src.Cb[off:], src.CStride, w, h, 1, o)
+		orientPlane(dst.Cr, dst.CStride, src.Cr[off:], src.CStride, w, h, 1, o)
+		return dst
+	case *image.Gray:
+		dst := image.NewGray(r)
+		orientPlane(dst.Pix, dst.Stride, src.Pix[src.PixOffset(b.Min.X, b.Min.Y):], src.Stride, w, h, 1, o)
+		return dst
+	}
+	src, ok := img.(*image.RGBA)
+	if !ok {
+		src = image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(src, src.Bounds(), img, b.Min, draw.Src)
+	}
+	dst := image.NewRGBA(r)
+	orientPlane(dst.Pix, dst.Stride, src.Pix[src.PixOffset(src.Rect.Min.X, src.Rect.Min.Y):], src.Stride, w, h, 4, o)
+	return dst
+}
+
+// orientPlane writes the w x h plane src (n bytes a pixel) turned by EXIF
+// orientation o into dst.
+func orientPlane(dst []byte, dstride int, src []byte, sstride, w, h, n, o int) {
+	// target offset of source pixel (x, y): start + x*sx + y*sy
+	var start, sx, sy int
+	switch o {
+	case 2: // (w-1-x, y)
+		start, sx, sy = (w-1)*n, -n, dstride
+	case 3: // (w-1-x, h-1-y)
+		start, sx, sy = (w-1)*n+(h-1)*dstride, -n, -dstride
+	case 4: // (x, h-1-y)
+		start, sx, sy = (h-1)*dstride, n, -dstride
+	case 5: // (y, x)
+		start, sx, sy = 0, dstride, n
+	case 6: // (h-1-y, x)
+		start, sx, sy = (h-1)*n, dstride, -n
+	case 7: // (h-1-y, w-1-x)
+		start, sx, sy = (h-1)*n+(w-1)*dstride, -dstride, -n
+	case 8: // (y, w-1-x)
+		start, sx, sy = (w-1)*dstride, -dstride, n
+	default:
+		return
+	}
 	for y := 0; y < h; y++ {
-		row := src.Pix[(y)*src.Stride:]
-		for x := 0; x < w; x++ {
-			var dx, dy int
-			switch o {
-			case 2:
-				dx, dy = w-1-x, y
-			case 3:
-				dx, dy = w-1-x, h-1-y
-			case 4:
-				dx, dy = x, h-1-y
-			case 5:
-				dx, dy = y, x
-			case 6:
-				dx, dy = h-1-y, x
-			case 7:
-				dx, dy = h-1-y, w-1-x
-			case 8:
-				dx, dy = y, w-1-x
+		row := src[y*sstride : y*sstride+w*n]
+		d := start + y*sy
+		if n == 1 {
+			for _, v := range row {
+				dst[d] = v
+				d += sx
 			}
-			copy(dst.Pix[dy*dst.Stride+dx*4:dy*dst.Stride+dx*4+4], row[x*4:x*4+4])
+			continue
+		}
+		for x := 0; x < w; x++ {
+			copy(dst[d:d+n], row[x*n:x*n+n])
+			d += sx
 		}
 	}
-	return dst
 }
 
 // --- videos -------------------------------------------------------------------

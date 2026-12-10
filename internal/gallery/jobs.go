@@ -208,24 +208,38 @@ func (l *Library) generate(ctx context.Context, jobs ...string) {
 	}
 
 	var wg sync.WaitGroup
-	run := func(list []*Item, workers int, fn func(*Item)) {
+	// run works through list with workers at rank: each item waits for its
+	// turn (priority.go); a list of rank thumbnails or videos holds back the
+	// ranks below it until its workers are done.
+	run := func(list []*Item, workers, rank int, fn func(*Item)) {
 		if len(list) == 0 {
 			return
 		}
+		release := func() {}
+		if rank < rankOther {
+			release = l.prio.hold(rank)
+		}
+		var mine sync.WaitGroup
 		ch := make(chan *Item)
 		for range min(workers, len(list)) {
 			wg.Add(1)
+			mine.Add(1)
 			go func() {
 				background.LowerThread()
 				defer wg.Done()
+				defer mine.Done()
 				for it := range ch {
-					if background.Wait(ctx) != nil {
+					if l.waitTurn(ctx, rank) != nil {
 						return
 					}
 					fn(it)
 				}
 			}()
 		}
+		go func() {
+			mine.Wait()
+			release()
+		}()
 		go func() {
 			defer close(ch)
 			for _, it := range list {
@@ -242,10 +256,12 @@ func (l *Library) generate(ctx context.Context, jobs ...string) {
 	// Finish and publish those jobs independently of the video backlog.
 	var preparation sync.WaitGroup
 	if len(compatible) != 0 {
+		release := l.prio.hold(rankVideo)
 		preparation.Go(func() {
 			background.LowerThread()
+			defer release()
 			for _, it := range compatible {
-				if background.Wait(ctx) != nil {
+				if l.waitTurn(ctx, rankVideo) != nil {
 					return
 				}
 				if err := l.prepareH264(ctx, it); err != nil {
@@ -261,7 +277,7 @@ func (l *Library) generate(ctx context.Context, jobs ...string) {
 		})
 	}
 	w := l.opt.Workers
-	run(thumbs, w, func(it *Item) {
+	run(thumbs, w, rankThumbs, func(it *Item) {
 		if _, err := l.ensureBG(ctx, it, VarSmall); err != nil {
 			if ctx.Err() != nil {
 				return // the window closed or Schuhkarton stops
@@ -279,7 +295,7 @@ func (l *Library) generate(ctx context.Context, jobs ...string) {
 			l.cnt.posters.Add(1)
 		}
 	})
-	run(previews, max(1, w/3), func(it *Item) {
+	run(previews, max(1, w/3), rankVideo, func(it *Item) {
 		if _, err := l.ensureBG(ctx, it, VarPreview); err != nil {
 			if ctx.Err() != nil {
 				return
@@ -292,7 +308,7 @@ func (l *Library) generate(ctx context.Context, jobs ...string) {
 	})
 	var faceMu sync.Mutex
 	lastCluster := time.Now()
-	run(faces, l.opt.Faces.Workers, func(it *Item) {
+	run(faces, l.opt.Faces.Workers, rankOther, func(it *Item) {
 		if !l.scanFaces(ctx, it) {
 			return // the window closed or Schuhkarton stops
 		}
