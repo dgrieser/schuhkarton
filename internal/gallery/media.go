@@ -11,6 +11,7 @@ import (
 	_ "image/png"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -40,6 +41,44 @@ const (
 func (it *Item) HEVC() bool {
 	codec := strings.ToLower(it.Codec)
 	return strings.Contains(codec, "hev") || strings.Contains(codec, "hvc") || strings.Contains(codec, "h265") || strings.Contains(codec, "h.265")
+}
+
+// PlaysEverywhere reports whether a video plays as it is on nearly every
+// device: H.264 in an MP4 or QuickTime file. Others (WMV, AVI, MPEG,
+// HEVC …) can be downloaded as the MP4 made for browsers.
+func (it *Item) PlaysEverywhere() bool {
+	switch strings.ToLower(path.Ext(it.Rel)) {
+	case ".mp4", ".m4v", ".mov":
+	default:
+		return false
+	}
+	codec := strings.ToLower(it.Codec)
+	return strings.Contains(codec, "avc") || strings.Contains(codec, "h264") || strings.Contains(codec, "h.264")
+}
+
+// NeedsPlayableCopy reports whether a video gets the H.264 copy made in
+// the background: HEVC, a container browsers do not play (WMV, AVI, MPEG,
+// 3GP, MKV …), or a codec they do not play (Motion JPEG, MPEG-4 Part 2 …)
+// in an MP4 or QuickTime file. A codec not known keeps an MP4 as it is.
+func (it *Item) NeedsPlayableCopy() bool {
+	if it.HEVC() {
+		return true
+	}
+	switch strings.ToLower(path.Ext(it.Rel)) {
+	case ".mp4", ".m4v", ".mov", ".webm":
+	default:
+		return true
+	}
+	codec := strings.ToLower(it.Codec)
+	if codec == "" {
+		return false
+	}
+	for _, ok := range []string{"avc", "h264", "h.264", "vp8", "vp9", "vp08", "vp09", "av01", "av1"} {
+		if strings.Contains(codec, ok) {
+			return false
+		}
+	}
+	return true
 }
 
 // thumbnail sizes from the options

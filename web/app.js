@@ -1469,7 +1469,7 @@
         <h3>${t('Datei')}</h3>
         <div class="kv">${icon('file')}<div>${esc(d.name)}<div class="muted">${[fmtSize(d.size), mp, d.duration ? fmtDur(d.duration) : '', d.codec].filter(Boolean).map(esc).join(' · ')}</div></div></div>
         <div class="kv">${icon('folder')}<div><a class="link" href="#/alben/${encodeURIComponent(d.album)}">${esc(d.album)}</a><div><code>${esc(d.path)}</code></div></div></div>
-        <div class="kv">${icon('download')}<div><a class="link" href="/o/${it.id}?dl=1">${t('Original herunterladen')}</a> · <a class="link" href="/o/${it.id}" target="_blank" rel="noopener">${t('öffnen')}</a>${it.k === 2 ? '' : ` · <a class="link" href="/print/${it.id}?v=${it.v}" data-print>${t('drucken')}</a>`}</div></div>`;
+        <div class="kv">${icon('download')}<div><a class="link" href="/o/${it.id}?dl=1">${t('Original herunterladen')}</a>${d.mp4 ? ` · <a class="link" href="/v/${it.id}?h264=1&dl=1" title="${t('Für Geräte, die das Original nicht abspielen')}">${t('als MP4')}</a>` : ''} · <a class="link" href="/o/${it.id}" target="_blank" rel="noopener">${t('öffnen')}</a>${it.k === 2 ? '' : ` · <a class="link" href="/print/${it.id}?v=${it.v}" data-print>${t('drucken')}</a>`}</div></div>`;
       // the map: closed at first, the link next to "Ort" opens and closes it (kept for the next photos);
       // drawn only once open, Leaflet needs a visible box
       const mapBox = $('#vMap', p);
@@ -1724,6 +1724,7 @@
         { icon: 'chat', label: t('Per WhatsApp senden'), run: () => window.open(`https://wa.me/?text=${encodeURIComponent(url)}`, '_blank', 'noopener') },
         { icon: 'link', label: t('Link kopieren'), run: () => copyText(url, t('Link kopiert')) },
         { icon: 'download', label: t('Original herunterladen'), run: () => { location.href = `/o/${it.id}?dl=1`; } },
+        ...(d?.mp4 ? [{ icon: 'download', label: t('Als MP4 herunterladen'), run: () => { location.href = `/v/${it.id}?h264=1&dl=1`; } }] : []),
         ...(it.k === 2 ? [] : [{ icon: 'print', label: t('Drucken'), run: () => printItem(it, d) }]),
       ]);
     },

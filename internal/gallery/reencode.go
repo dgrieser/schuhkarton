@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -44,6 +45,7 @@ type reencodeJob struct {
 	saved atomic.Int64 // bytes saved by them
 	fail  atomic.Int64
 	cur   atomic.Value // string: the name of the file being encoded
+	twins sync.Map     // item IDs left as they are while an equal copy exists: they get a playable copy
 }
 
 // ReencodeStatus is shown with the import (sidebar, background page).
@@ -70,6 +72,30 @@ func (l *Library) reencodeInfo() *ReencodeStatus {
 	}
 	l.mu.RUnlock()
 	return st
+}
+
+// reencodeComing tells whether the re-encoding of imports will likely turn
+// the video into an MP4: it runs, the file waits for it, and its codec is
+// one it converts (Motion JPEG, DV, raw; the header decides in the end).
+func (l *Library) reencodeComing(it *Item) bool {
+	if !l.opt.Import.Reencode || l.opt.ExifTool == "" {
+		return false
+	}
+	if _, twin := l.reencJob.twins.Load(it.ID); twin { // waits for its copy to go: may take long
+		return false
+	}
+	l.mu.RLock()
+	waiting, c := reencodeCandidate(it), strings.ToLower(it.Codec)
+	l.mu.RUnlock()
+	if !waiting {
+		return false
+	}
+	for _, k := range []string{"mjp", "jpeg", "dv", "raw", "huff", "ffvh", "utvd", "ulrg", "uly", "v210"} {
+		if strings.Contains(c, k) {
+			return true
+		}
+	}
+	return false
 }
 
 // reencodeCandidate: an imported video not looked at yet. The caller holds
@@ -106,6 +132,13 @@ func (l *Library) reencodeLoop(ctx context.Context) {
 // reencodeAll works through the imported videos not looked at yet, one at a
 // time, while the import's time window is open.
 func (l *Library) reencodeAll(ctx context.Context) {
+	// videos this round left as they were (an equal copy, nothing to gain,
+	// failed) get their playable copy now instead (reencodeComing)
+	defer func() {
+		if l.media != nil {
+			l.media.kickJob(schedule.JobVideo)
+		}
+	}()
 	tried := map[string]bool{} // left as they were this round (moved meanwhile, share away)
 	for {
 		if !l.window(schedule.JobImport).Open(time.Now()) || l.waitTurn(ctx, rankOther) != nil {
@@ -130,8 +163,10 @@ func (l *Library) reencodeAll(ctx context.Context) {
 		// an equal copy in the library: the pair stays equal (duplicates page)
 		// until one goes; looked at again next round
 		if l.hasTwin(ctx, it) {
+			l.reencJob.twins.Store(it.ID, true)
 			continue
 		}
+		l.reencJob.twins.Delete(it.ID)
 		l.reencJob.cur.Store(path.Base(it.Rel))
 		err := l.reencodeItem(ctx, it)
 		l.reencJob.cur.Store("")
