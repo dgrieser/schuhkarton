@@ -49,6 +49,9 @@ type jobTask struct {
 	reads func(*Item) []*Item
 	// avoid, when set, tells instead of reads whether the work is left out
 	avoid func(*Item) bool
+	// urgent: files asked for by hand, which do not wait for the
+	// thumbnails and videos (priority.go)
+	urgent bool
 }
 
 // blocked tells whether a file the work reads is left out (the share hangs
@@ -118,13 +121,16 @@ func (l *Library) jobLoop(ctx context.Context, j *remoteJob, t jobTask) {
 		}
 	}()
 	j.rate.begin(time.Now())
+	var turn <-chan struct{} // after a pass that yielded: closed when it is this job's turn again
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-j.wake:
 		case <-timer.C:
+		case <-turn:
 		}
+		turn = nil
 		if background.Wait(ctx) != nil {
 			return
 		}
@@ -196,6 +202,8 @@ func (l *Library) jobLoop(ctx context.Context, j *remoteJob, t jobTask) {
 		switch {
 		case closed:
 			wait = time.Second // waits for the next window
+		case errors.Is(err, errYielded):
+			turn = l.prio.turn(ctx, rankOther)
 		case err == nil:
 			backoff = time.Minute
 		case errors.As(err, &ae) && ae.fatal:
@@ -248,6 +256,7 @@ func (l *Library) jobPass(ctx context.Context, j *remoteJob, t jobTask) error {
 	var wg sync.WaitGroup
 	var once sync.Once
 	var stopErr error
+	var yielded atomic.Bool
 	for range min(len(todo), max(1, t.workers)) {
 		wg.Add(1)
 		go func() {
@@ -256,6 +265,12 @@ func (l *Library) jobPass(ctx context.Context, j *remoteJob, t jobTask) error {
 			for it := range ch {
 				if background.Wait(ctx) != nil {
 					return
+				}
+				// thumbnails or videos being made go first: the pass leaves
+				// the rest for later, but what was asked for by hand is done
+				if !t.urgent && background.Bulk(ctx) && l.prio.ahead(rankOther) && !j.isUrgent(it.ID) {
+					yielded.Store(true)
+					continue
 				}
 				if l.blocked(t, it) { // left out since the list was made
 					j.handled(true, 0)
@@ -281,8 +296,14 @@ func (l *Library) jobPass(ctx context.Context, j *remoteJob, t jobTask) error {
 	if stopErr != nil && errors.Is(stopErr, context.Canceled) {
 		stopErr = nil
 	}
+	if stopErr == nil && yielded.Load() {
+		return errYielded
+	}
 	return stopErr
 }
+
+// errYielded: a pass left files for later, thumbnails or videos went first.
+var errYielded = errors.New("left for thumbnails and videos")
 
 // jobTodo returns the files a job has still to work on and stores the
 // counts for the UI.

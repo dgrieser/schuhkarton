@@ -289,7 +289,7 @@ func (l *Library) importOnce(ctx context.Context) error {
 			}
 			return nil
 		}
-		if err := background.Wait(ctx); err != nil {
+		if err := l.waitTurn(ctx, rankOther); err != nil {
 			return err
 		}
 		name := d.Name()

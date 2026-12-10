@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
 
@@ -109,7 +108,7 @@ func (l *Library) reencodeLoop(ctx context.Context) {
 func (l *Library) reencodeAll(ctx context.Context) {
 	tried := map[string]bool{} // left as they were this round (moved meanwhile, share away)
 	for {
-		if !l.window(schedule.JobImport).Open(time.Now()) || background.Wait(ctx) != nil {
+		if !l.window(schedule.JobImport).Open(time.Now()) || l.waitTurn(ctx, rankOther) != nil {
 			return
 		}
 		var it *Item

@@ -484,7 +484,7 @@ func (s *Store) ClaimAdmin(name, password string) error {
 	s.mu.Lock()
 	s.refresh()
 	u := s.users[fold(name)]
-	hash := dummyHash
+	hash := dummyHash()
 	if u != nil {
 		hash = u.Hash
 	}
@@ -517,7 +517,7 @@ func (s *Store) Login(name, password, client string) (string, *User, error) {
 	s.mu.Lock()
 	s.refresh()
 	u := s.users[fold(name)]
-	hash := dummyHash
+	hash := dummyHash()
 	if u != nil {
 		hash = u.Hash
 	}
@@ -701,10 +701,14 @@ func VerifyPassword(hash, pw string) bool {
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
-var dummyHash = func() string {
+// dummyHash is checked against for an unknown name, so that it takes as
+// long as a wrong password. Made on first use: at start it cost every run
+// of the program (each "schuhkarton convert" of a photo, too) 0.4 s on a
+// Raspberry Pi.
+var dummyHash = sync.OnceValue(func() string {
 	h, _ := HashPassword("schuhkarton-timing")
 	return h
-}()
+})
 
 // --- rate limit -----------------------------------------------------------------
 
