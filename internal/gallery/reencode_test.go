@@ -166,3 +166,34 @@ func TestFailReencOnlyWhenUnchanged(t *testing.T) {
 		t.Fatalf("unchanged file not marked: %d", it.Reenc)
 	}
 }
+
+// Only a Motion JPEG (or similar) import still waiting for the re-encoding
+// skips the playable copy; DivX and Xvid AVIs get one.
+func TestReencodeComing(t *testing.T) {
+	l := &Library{opt: Options{ExifTool: "exiftool"}}
+	l.opt.Import.Reencode = true
+	mjpg := &Item{ID: "m", Rel: "a.avi", Kind: Video, Imported: true, Codec: "mjpg"}
+	for _, c := range []struct {
+		it   *Item
+		want bool
+	}{
+		{mjpg, true},
+		{&Item{Rel: "b.avi", Kind: Video, Imported: true, Codec: "divx"}, false},
+		{&Item{Rel: "c.avi", Kind: Video, Imported: true, Codec: "xvid"}, false},
+		{&Item{Rel: "d.avi", Kind: Video, Codec: "mjpg"}, false}, // not imported
+		{&Item{Rel: "e.avi", Kind: Video, Imported: true, Codec: "mjpg", Reenc: reencDone}, false},
+	} {
+		if got := l.reencodeComing(c.it); got != c.want {
+			t.Errorf("%s %s: %v, want %v", c.it.Rel, c.it.Codec, got, c.want)
+		}
+	}
+	l.reencJob.twins.Store(mjpg.ID, true) // left as it is: an equal copy exists
+	if l.reencodeComing(mjpg) {
+		t.Error("an import with an equal copy waits for the re-encoding")
+	}
+	l.reencJob.twins.Delete(mjpg.ID)
+	l.opt.ExifTool = "" // the re-encoding does not run
+	if l.reencodeComing(mjpg) {
+		t.Error("without exiftool: still waits for the re-encoding")
+	}
+}

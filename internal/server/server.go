@@ -403,6 +403,9 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 	if s.lib.SpeechApplies(it) {
 		res["speechOn"] = true
 	}
+	if it.Kind == gallery.Video && s.cfg.Media.Transcode && !it.PlaysEverywhere() {
+		res["mp4"] = true // can be downloaded as the MP4 made for browsers (/v/{id}?h264=1&dl=1)
+	}
 	if it.LiveVideo != "" {
 		if lv := s.lib.Get(it.LiveVideo); lv != nil {
 			res["liveV"] = lv.Key()[:8]
@@ -1131,6 +1134,10 @@ func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.Media.Transcode {
 		http.Error(w, "Umwandeln ist ausgeschaltet", http.StatusNotFound)
 		return
+	}
+	if r.URL.Query().Get("dl") != "" { // a download: named like the original, as MP4
+		name := strings.TrimSuffix(path.Base(it.Rel), path.Ext(it.Rel)) + ".mp4"
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	}
 	cached, err := s.lib.CachedPath(it, gallery.VarH264)
 	if errors.Is(err, gallery.ErrTier2Away) {

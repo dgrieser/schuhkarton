@@ -367,7 +367,11 @@ func (l *Library) mediaTodo(ctx context.Context, jobs ...string) (thumbs, previe
 		} else {
 			nPoster++
 		}
-		if l.opt.PrepareH264 && l.opt.Transcode && it.Kind == Video && it.HEVC() && l.media.ffmpeg != "" {
+		// a playable copy for every video browsers and most devices do not
+		// play (HEVC, WMV, AVI …), but not for one the re-encoding of
+		// imports is about to turn into an MP4 anyway
+		if l.opt.PrepareH264 && l.opt.Transcode && it.Kind == Video && it.NeedsPlayableCopy() && l.media.ffmpeg != "" &&
+			!l.reencodeComing(it) {
 			switch {
 			case has(it, VarH264):
 				prepared++

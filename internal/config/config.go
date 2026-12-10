@@ -326,7 +326,7 @@ type Media struct {
 	JPEGQuality      int  `yaml:"jpeg_quality" json:"jpeg_quality"`
 	VideoPreviews    bool `yaml:"video_previews" json:"video_previews"`
 	VideoPreviewSize int  `yaml:"video_preview_size" json:"video_preview_size"` // short edge
-	PrepareH264      bool `yaml:"prepare_h264" json:"prepare_h264"`             // prepare HEVC playback copies in the video window
+	PrepareH264      bool `yaml:"prepare_h264" json:"prepare_h264"`             // prepare playback copies (HEVC, WMV, AVI …) in the video window
 	Transcode        bool `yaml:"transcode" json:"transcode"`                   // H.264 for browsers without HEVC
 	// SlowDecodes is how many HEIC/AVIF photos are decoded at the same time
 	// where the built-in decoder is slow (32-bit ARM, minutes and some
