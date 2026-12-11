@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -96,10 +97,11 @@ type opQueue struct {
 	byID   map[string]*Op
 	path   string
 	wake   chan struct{}
-	done   map[string]chan struct{} // closed when the op ends
-	replay bool                     // work left from before the start
-	moved  map[string]movedTo       // old id -> where a move put the item (any move: the queue, the rules, undo)
-	seq    int64                    // counts the moves since the start
+	done   map[string]chan struct{}   // closed when the op ends
+	replay bool                       // work left from before the start
+	moved  map[string]movedTo         // old id -> where a move put the item (any move: the queue, the rules, undo)
+	into   map[string]map[string]bool // new id -> the old ids in moved that lead to it
+	seq    int64                      // counts the moves since the start
 }
 
 type movedTo struct {
@@ -123,7 +125,7 @@ type opEvent struct {
 
 func newOpQueue(dir string) *opQueue {
 	q := &opQueue{byID: map[string]*Op{}, path: filepath.Join(dir, "ops.jsonl"), wake: make(chan struct{}, 1),
-		done: map[string]chan struct{}{}, moved: map[string]movedTo{}}
+		done: map[string]chan struct{}{}, moved: map[string]movedTo{}, into: map[string]map[string]bool{}}
 	q.load()
 	return q
 }
@@ -173,6 +175,20 @@ func (q *opQueue) load() {
 		}
 	}
 	f.Close()
+	if err := sc.Err(); err != nil {
+		// the rest of the file was not read (a read error, a record over the
+		// limit): what was read is only a prefix. Neither run it nor write it
+		// back over the file; the file is set aside whole, to be looked at
+		// by hand, and the queue starts empty.
+		aside := q.path + ".broken-" + time.Now().Format("20060102-150405")
+		if rerr := os.Rename(q.path, aside); rerr != nil {
+			log.Printf("Warteschlange %s nicht ganz lesbar (%v), beiseitelegen ging nicht: %v", q.path, err, rerr)
+		} else {
+			log.Printf("Warteschlange %s nicht ganz lesbar (%v): beiseitegelegt als %s, offene Arbeit daraus wird nicht ausgeführt", q.path, err, aside)
+		}
+		q.list, q.byID, q.moved, q.into, q.replay = nil, map[string]*Op{}, map[string]movedTo{}, map[string]map[string]bool{}, false
+		return
+	}
 	// what was not finished goes on; what ended long ago is forgotten
 	keep := q.list[:0]
 	for _, op := range q.list {
@@ -205,7 +221,7 @@ func (q *opQueue) pruneMoved() {
 	}
 	for id, m := range q.moved {
 		if time.Since(time.Unix(m.At, 0)) > opKeep {
-			delete(q.moved, id)
+			q.delMoved(id)
 		}
 	}
 }
@@ -256,17 +272,42 @@ func (q *opQueue) applyMove(from, to string, at, seq int64) {
 	if from == to {
 		return
 	}
-	for old, m := range q.moved {
-		if m.To == from {
-			if old == to {
-				delete(q.moved, old) // back where it was once
-			} else {
-				q.moved[old] = movedTo{to, at, seq}
-			}
+	// only the ways that led to from change (looked up, not searched: a
+	// filing run notes thousands of moves while the status waits for mu)
+	for old := range q.into[from] {
+		if old == to {
+			q.delMoved(old) // back where it was once
+		} else {
+			q.setMoved(old, movedTo{to, at, seq})
 		}
 	}
-	delete(q.moved, to)
-	q.moved[from] = movedTo{to, at, seq}
+	q.delMoved(to)
+	q.setMoved(from, movedTo{to, at, seq})
+}
+
+// setMoved and delMoved change moved and keep into in step; the caller
+// holds mu.
+func (q *opQueue) setMoved(old string, m movedTo) {
+	q.delMoved(old)
+	q.moved[old] = m
+	if q.into[m.To] == nil {
+		q.into[m.To] = map[string]bool{}
+	}
+	q.into[m.To][old] = true
+}
+
+func (q *opQueue) delMoved(old string) {
+	m, ok := q.moved[old]
+	if !ok {
+		return
+	}
+	delete(q.moved, old)
+	if set := q.into[m.To]; set != nil {
+		delete(set, old)
+		if len(set) == 0 {
+			delete(q.into, m.To)
+		}
+	}
 }
 
 // noteMoves keeps where moves put items (every move calls it), so work

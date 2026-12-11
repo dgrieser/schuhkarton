@@ -571,6 +571,7 @@
     const r = await call('/api/admin/describe', { ids });
     if (!r) return;
     toast(r.changed === 1 ? t('Wird neu beschrieben') : t('{n} Elemente werden neu beschrieben', { n: num(r.changed) }));
+    if (r.changed && V.open_ && ids.includes(V.it?.id)) V.watchDetail(); // the open info panel shows the result
     if (ids.length > 1) SK.endSelection();
   }
   SK.redescribe = redescribe;
@@ -583,6 +584,7 @@
     const r = await call('/api/admin/ocr', { ids });
     if (!r) return;
     toast(!r.changed ? t('Liegt außerhalb der Texterkennung (nur Dokumente)') : r.changed === 1 ? t('Text wird neu erkannt') : t('Text von {n} Elementen wird neu erkannt', { n: num(r.changed) }));
+    if (r.changed && V.open_ && ids.includes(V.it?.id)) V.watchDetail(); // the open info panel shows the result
     if (ids.length > 1) SK.endSelection();
   }
   SK.rerecognize = rerecognize;
@@ -595,6 +597,7 @@
     const r = await call('/api/admin/speech', { ids });
     if (!r) return;
     toast(!r.changed ? t('Nur Videos und Live Photos haben Ton') : r.changed === 1 ? t('Sprache wird neu erkannt') : t('Sprache von {n} Elementen wird neu erkannt', { n: num(r.changed) }));
+    if (r.changed && V.open_ && ids.includes(V.it?.id)) V.watchDetail(); // the open info panel shows the result
     if (ids.length > 1) SK.endSelection();
   }
   SK.retranscribe = retranscribe;
@@ -637,9 +640,11 @@
       if (!ok) return;
     }
     SK.endSelection();
+    for (const id of ids) S.leaving.add(id); // a reload before the queue got to it does not bring them back
     dropLocal(ids);
     showTrashCount(trashN + ids.length);
-    const pending = call('/api/trash/delete', { ids }).then((r) => {
+    const settled = () => { for (const id of ids) S.leaving.delete(id); };
+    const pending = call('/api/trash/delete', { ids }).finally(settled).then((r) => {
       if (!r) { refreshAfter(); trashCount(); return null; } // they come back
       if (r.warnings?.length) report(r, t('Teilweise gelöscht'));
       // some not deleted: they come back with the page drawn anew; else the page keeps its place
@@ -948,7 +953,11 @@
       if (!r) { back(); return; }
       report(r, t('{n} wiederhergestellt', { n: num(r.changed) }));
       if (Object.keys(r.ids || {}).length < ids.length) back(); // some stay in the trash: shown again
-      SK.loadItems().then(() => SK.updateCounts?.()).catch(() => {});
+      SK.loadItems().then(() => {
+        SK.updateCounts?.();
+        // gone to another page meanwhile: it shows the restored items (the trash keeps what it dropped)
+        if (SK.route().view !== 'papierkorb' && !V.open_ && !SK.refreshGallery() && !S.sel.size && SK.galleryPage()) SK.rerender();
+      }).catch(() => {});
     };
     // emptying hides: gone from this trash, deleted for good only after the days kept
     const hide = async (ids) => {

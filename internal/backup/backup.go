@@ -137,7 +137,9 @@ func (r *Runner) Loop(ctx context.Context) {
 	// a run that was cancelled (Schuhkarton stopped) or failed goes on
 	// shortly after the start; only a complete one waits for the interval
 	next := time.Now().Add(2 * time.Minute)
-	if !r.st.Finished.IsZero() && r.opt.Every > 0 && r.st.Complete {
+	if r.opt.Every <= 0 {
+		next = time.Now().Add(100 * 365 * 24 * time.Hour) // only on demand: waits for Trigger
+	} else if !r.st.Finished.IsZero() && r.st.Complete {
 		next = r.st.Finished.Add(r.opt.Every)
 		if time.Until(next) < 2*time.Minute {
 			next = time.Now().Add(2 * time.Minute)
@@ -282,6 +284,17 @@ func (r *Runner) backup(ctx context.Context) error {
 	if r.opt.Originals {
 		for _, src := range r.opt.Sources {
 			r.set(func(s *Status) { s.Phase = "Fotos: " + src.Name })
+			// a photo folder that cannot be read (share not mounted) is a
+			// failure, not an empty folder: the run stays incomplete and is
+			// tried again soon; the other folders are still copied
+			if _, err := os.Stat(src.Path); err != nil {
+				log.Printf("Sicherung: Fotos %s: %v", src.Name, err)
+				r.set(func(s *Status) {
+					s.Failed++
+					s.Error = fmt.Sprintf("Fotos %s nicht lesbar: %v", src.Name, err)
+				})
+				continue
+			}
 			if err := r.mirror(ctx, src.Path, filepath.Join(r.opt.Dir, "originals", src.Name), r.excluded); err != nil {
 				return err
 			}
@@ -310,7 +323,9 @@ func transient(name string) bool {
 	return strings.HasSuffix(name, "_exiftool_tmp") || strings.HasSuffix(name, ".xmp_") || strings.HasSuffix(name, ".sk-tmp")
 }
 
-// mirror copies new and changed files from src into dst.
+// mirror copies new and changed files from src into dst. A missing src
+// (a cache folder not made yet) is nothing to copy; callers check folders
+// that must exist first.
 func (r *Runner) mirror(ctx context.Context, src, dst string, skip func(string) bool) error {
 	if _, err := os.Stat(src); err != nil {
 		return nil

@@ -264,3 +264,43 @@ func TestTransientSkipped(t *testing.T) {
 		}
 	}
 }
+
+// With backups only on demand, a start never arms a run of its own, also
+// when the last run was incomplete or there was none yet.
+func TestLoopOnDemandWaitsForTrigger(t *testing.T) {
+	for _, last := range []*Status{nil, {Finished: time.Now().Add(-time.Hour), Complete: true}, {Finished: time.Now().Add(-time.Hour)}} {
+		dir := t.TempDir()
+		if last != nil {
+			b, _ := json.Marshal(last)
+			os.WriteFile(filepath.Join(dir, "schuhkarton-backup.json"), b, 0o600)
+		}
+		r := New(Options{Dir: dir})
+		ctx, cancel := context.WithCancel(context.Background())
+		go r.Loop(ctx)
+		var next time.Time
+		for range 100 {
+			if next = r.Status().Next; !next.IsZero() {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+		if time.Until(next) < 365*24*time.Hour {
+			t.Errorf("last %+v: next run in %v", last, time.Until(next).Round(time.Minute))
+		}
+	}
+}
+
+// A photo folder that cannot be read (share not mounted) leaves the run
+// incomplete; the other folders are still copied.
+func TestBackupMissingSourceIncomplete(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(src, "a.jpg"), []byte("aaa"), 0o644)
+	r := New(Options{Dir: dst, Originals: true,
+		Sources: []Source{{"Weg", filepath.Join(src, "gone")}, {"Bilder", src}}})
+	r.run(context.Background())
+	st := r.Status()
+	if st.Complete || st.Failed != 1 || st.Copied != 1 || st.Error == "" {
+		t.Fatalf("run with a missing photo folder: %+v", st)
+	}
+}

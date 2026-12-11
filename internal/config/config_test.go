@@ -471,3 +471,26 @@ func TestLogo(t *testing.T) {
 		t.Errorf("one colour written as %s", b)
 	}
 }
+
+func TestBackupFolderLinkIntoLibrary(t *testing.T) {
+	lib := t.TempDir()
+	os.MkdirAll(filepath.Join(lib, "Sicherung"), 0o755)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(lib, "Sicherung"), link); err != nil {
+		t.Skip(err)
+	}
+	c := Defaults()
+	c.Library.Folders = []Folder{{Name: "Bilder", Path: lib}}
+	c.Backup.Dir = link
+	if c.Validate() == nil {
+		t.Error("backup folder in the library through a link must fail")
+	}
+	c.Backup.Dir = filepath.Join(link, "neu") // not made yet
+	if c.Validate() == nil {
+		t.Error("new backup folder below a link into the library must fail")
+	}
+	c.Backup.Dir = filepath.Join(t.TempDir(), "Sicherung")
+	if err := c.Validate(); err != nil {
+		t.Errorf("separate backup folder refused: %v", err)
+	}
+}

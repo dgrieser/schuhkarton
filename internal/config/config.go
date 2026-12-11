@@ -901,11 +901,11 @@ func (c *Config) Validate() error {
 			errs = append(errs, "Sicherungsordner: Pfad muss absolut sein")
 		}
 		for _, f := range c.Library.Folders {
-			if inside(c.Backup.Dir, f.Path) || inside(f.Path, c.Backup.Dir) {
+			if overlaps(c.Backup.Dir, f.Path) {
 				errs = append(errs, fmt.Sprintf("Sicherungsordner und Fotoordner %q dürfen nicht ineinander liegen", f.Path))
 			}
 		}
-		if inside(c.Backup.Dir, c.Cache.Dir) || inside(c.Cache.Dir, c.Backup.Dir) {
+		if overlaps(c.Backup.Dir, c.Cache.Dir) {
 			errs = append(errs, "Sicherungsordner und Cache dürfen nicht ineinander liegen")
 		}
 		if c.Backup.Interval != "" && c.Backup.Interval != "0" {
@@ -944,6 +944,20 @@ func RealPath(p string) string {
 		rest = filepath.Join(filepath.Base(p), rest)
 		p = parent
 	}
+}
+
+// overlaps reports whether a and b lie inside one another, as written or
+// after resolving symbolic links: a backup folder reached through a link
+// into a photo folder would otherwise copy itself into itself.
+func overlaps(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if inside(a, b) || inside(b, a) {
+		return true
+	}
+	ra, rb := RealPath(a), RealPath(b)
+	return inside(ra, rb) || inside(rb, ra)
 }
 
 // inside reports whether path is inside (or equal to) dir.
