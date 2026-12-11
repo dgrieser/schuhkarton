@@ -1558,6 +1558,7 @@ window.I18N.en = {
   "Keine kleinen Bilder gefunden": "No small pictures found",
   "Dokumente erkennen": "Find documents",
   "Dokumente zwischen den Fotos: zu den Dokumenten verschieben": "Documents among the photos: move them to the documents",
+  "Vorschläge: Dokumente zwischen den Fotos, zu den Dokumenten verschieben": "Suggestions: documents among the photos, to move to the documents",
   "Keine Dokumente zwischen den Fotos gefunden": "No documents among the photos found",
   "Doppelte Fotos und Videos: die beste Kopie behalten": "Duplicate photos and videos: keep the best copy",
   "Gesichter ohne Namen benennen: wer ist das?": "Name faces without a name: who is that?",
@@ -1633,7 +1634,7 @@ window.I18N.en = {
   "Keine Ordner für Dokumente eingestellt.": "No documents folders are set.",
   "keine Ordner für Dokumente eingestellt": "no documents folders are set",
   "die Bildprüfung ist aus (KI-Beschreibungen)": "the picture check is off (AI descriptions)",
-  "Die Bildprüfung sieht sich alle Fotos noch einmal an und schlägt Dokumente unter Aufräumen vor": "The picture check looks at all photos again and suggests documents under Cleanup",
+  "Neu nach Dokumenten suchen: die Bildprüfung sieht sich alle Fotos noch einmal an und schlägt Dokumente unter Aufräumen vor": "Search for documents again: the picture check looks at all photos again and suggests documents under Cleanup",
   "Neu nach Dokumenten suchen": "Search for documents again",
   "Die Bildprüfung sieht sich alle bereits geprüften Fotos noch einmal an (eine KI-Anfrage je Foto, im Zeitfenster der Bildprüfung). Gefundene Dokumente erscheinen unter Aufräumen → Dokumente.": "The picture check looks at every photo it checked before once more (one AI request per photo, in the picture check's time window). Documents found show under Cleanup → Documents.",
   "{n} Foto wird neu geprüft": "{n} photo is checked again",
@@ -1648,4 +1649,5 @@ window.I18N.en = {
   "{n} Elemente als Dokumente abgelegt": "{n} items filed as documents",
   "Dokumente: so sicher muss die Bildprüfung sein (0.05–1)": "Documents: this sure the picture check must be (0.05–1)",
   "Höher: weniger, aber sicherere Vorschläge unter Aufräumen → Dokumente.": "Higher: fewer but surer suggestions under Cleanup → Documents.",
+  "Suche und Filter verlassen: alle Fotos rund um dieses zeigen": "Leave the search and filters: show all photos around this one",
 };

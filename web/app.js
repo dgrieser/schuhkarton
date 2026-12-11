@@ -1241,6 +1241,40 @@
         if (route.view === 'person') rerender();
       }
       if (this.it) S.gallery?.scrollToItem(this.it.id);
+      this.toPage = this.toCtx = this.ctxFrom = null;
+      // shown in context (its own history entry, not the viewer's layer): the address loses the photo
+      if (this.inCtx) {
+        this.inCtx = false;
+        if (/\||%7C/i.test(location.hash)) history.replaceState(null, '', `#${routeBase()}`);
+      }
+    },
+
+    // leaves the search, filters or the page the photo was found on: the photos page behind,
+    // swiping goes through all photos from here, closing shows them scrolled to this one
+    context() {
+      const it = this.it;
+      if (!it) return;
+      // a document (or video) with its kind switched off: switched on, so the page shows it too
+      if (!shown(it)) { S.kinds.add(kindOf(it)); store.set('kinds', [...S.kinds]); updateCounts(); }
+      this.toCtx = it.id;
+      this.ctxFrom = { base: routeBase(), list: this.list }; // Back there takes this list again (the map has no page gallery)
+      location.hash = `#/fotos|${it.id}`; // onRoute draws the page behind and calls followPage
+    },
+    // the viewer takes the list of the page now shown, at photo id: after "All photos" (ctx), or
+    // back from there to the page it came from (whose list may come later: a search's results)
+    followPage(id, ctx) {
+      this.toCtx = null;
+      const from = !ctx && this.ctxFrom?.base === routeBase() ? this.ctxFrom.list : null;
+      let list = from || (S.gallery?.el.isConnected ? S.gallery.items : []);
+      let i = list.findIndex((x) => x.id === id);
+      if (i >= 0) this.toPage = null;
+      if (i < 0) { list = S.items; i = list.findIndex((x) => x.id === id); } // hidden by a kind switch, or the page not drawn yet
+      if (i < 0) return;
+      this.list = list;
+      this.i = i;
+      this.inCtx = ctx;
+      if (ctx) history.replaceState({ ...history.state, ctx: true }, ''); // kept over a reload
+      this.show();
     },
 
     step(d) {
@@ -1319,7 +1353,11 @@
       $('#vFav').innerHTML = icon('heart', it.f ? 'fill' : '');
       $('#vPrev').hidden = this.i === 0;
       $('#vNext').hidden = this.i >= this.list.length - 1;
-      $('#vTitle').innerHTML = `<b>${fmtLong(it.t)}</b><span>${[it.ap ? t('ungefähr') : fmtTime(it.t), it.p, t('{i} von {n}', { i: num(this.i + 1), n: num(this.list.length) })].filter(Boolean).map(esc).join(' · ')}</span>`;
+      // found by a search, a filter or on a page of its own: one tap shows all photos around it
+      const ctx = route.view !== 'fotos' && S.byId.has(it.id) && !this.slideT;
+      $('#vTitle').innerHTML = `<b>${fmtLong(it.t)}</b><div class="v-sub"><span>${[it.ap ? t('ungefähr') : fmtTime(it.t), it.p, t('{i} von {n}', { i: num(this.i + 1), n: num(this.list.length) })].filter(Boolean).map(esc).join(' · ')}</span>${ctx
+        ? `<button type="button" class="v-ctx" data-ctx title="${t('Suche und Filter verlassen: alle Fotos rund um dieses zeigen')}">${icon('photos')}<span>${t('Alle Fotos')}</span></button>` : ''}</div>`;
+      $('[data-ctx]', $('#vTitle'))?.addEventListener('click', () => this.context());
       this.strip();
       this.detail = null;
       const d = await api(`/api/item/${it.id}`).catch(() => null);
@@ -2886,11 +2924,20 @@
     route = r;
     if (!r.item && Viewer.open_) Viewer.close(true);
     if (!same) render();
+    // the viewer open while the page behind changes ("All photos", Back or Forward from there): it
+    // takes that page's list; an entry that is not the viewer's own layer loses the photo on closing
+    if (r.item && Viewer.open_ && (Viewer.toCtx === r.item || !same)) {
+      Viewer.toPage = r.item;
+      Viewer.followPage(r.item, !history.state?.layer);
+    }
     if (r.item && !Viewer.open_) {
       const list = S.gallery?.items || S.items;
       const i = list.findIndex((it) => it.id === r.item);
       if (i >= 0) Viewer.open(list, i, false);
       else if (S.byId.has(r.item)) Viewer.open([S.byId.get(r.item)], 0, false);
+      if (Viewer.open_ && history.state?.ctx) Viewer.inCtx = true; // an "All photos" entry, reloaded
+      // the page's list not there yet (a search still asking): taken once it is
+      if (Viewer.open_ && !(S.gallery?.el.isConnected && S.gallery.items.some((x) => x.id === r.item))) Viewer.toPage = r.item;
     }
   }
   addEventListener('hashchange', () => { Back.stamp(); onRoute(); });
@@ -3249,7 +3296,7 @@
     let stack = []; // open layers, lowest first: { key, id, n, close, url (the viewer: it has an address) }
     // every entry gets its place, also the ones the page adds or replaces itself
     H.pushState = (st, title, u) => { push0({ ...st, n: ++n }, title, u); url = location.href; };
-    H.replaceState = (st, title, u) => { replace0({ ...st, n, layer: H.state?.layer, lv: H.state?.lv }, title, u); url = location.href; };
+    H.replaceState = (st, title, u) => { replace0({ ...st, n, layer: H.state?.layer, lv: H.state?.lv, ctx: st?.ctx ?? H.state?.ctx }, title, u); url = location.href; };
     const fixed = [
       { key: 'viewer', url: true, open: () => Viewer.open_, close: () => Viewer.close(true) },
       { key: 'side', open: () => $('#side').classList.contains('open'), close: () => $('#side').classList.remove('open') },
@@ -3291,6 +3338,7 @@
       }
       for (const [key, d] of now) {
         if (stack.some((l) => l.key === key)) continue;
+        if (d.url && H.state?.ctx) continue; // "All photos": an entry of the page, closing the viewer stays on it
         const id = ++seq;
         if (d.url) replace0({ ...H.state, n, layer: id, lv: 1 }, ''); // the viewer has its entry already (its address)
         else push0({ n: ++n, layer: id }, '');
@@ -3352,6 +3400,7 @@
         } });
       S.gallery = g;
       g.setItems(list);
+      if (Viewer.open_ && Viewer.toPage && Viewer.it) Viewer.followPage(Viewer.it.id, Viewer.inCtx); // the page's list came later, at the photo shown now
       bindTools(view, g, make);
     };
     make();
@@ -3446,10 +3495,10 @@
       galleryView(view, { title: t('Dokumente'), sub: (list) => pl(list.length, '{n} Dokument', '{n} Dokumente'), items: fresh(), fresh,
         emptyText: S.config.docs ? t('Noch keine Dokumente. Fotos werden in der Ansicht mit „Als Dokument ablegen“ zu Dokumenten.') : t('Keine Ordner für Dokumente eingestellt.') });
       if (Account.can('admin') && S.config.docs) {
-        $('.head .tools', view).insertAdjacentHTML('afterbegin', `<a class="btn" href="#/dokumentepruefen" title="${t('Dokumente zwischen den Fotos: zu den Dokumenten verschieben')}">${icon('file')}<span>${t('Vorschläge')}</span></a>`);
+        $('.head .tools', view).insertAdjacentHTML('afterbegin', `<a class="btn icon" href="#/dokumentepruefen" title="${t('Vorschläge: Dokumente zwischen den Fotos, zu den Dokumenten verschieben')}" aria-label="${t('Vorschläge')}">${icon('file')}</a>`);
       }
       if (Account.can('admin') && S.config.docs && S.config.check) {
-        $('.head .tools', view).insertAdjacentHTML('afterbegin', `<button class="btn" data-recheck title="${t('Die Bildprüfung sieht sich alle Fotos noch einmal an und schlägt Dokumente unter Aufräumen vor')}">${icon('refresh')}<span>${t('Neu nach Dokumenten suchen')}</span></button>`);
+        $('.head .tools', view).insertAdjacentHTML('afterbegin', `<button class="btn icon" data-recheck title="${t('Neu nach Dokumenten suchen: die Bildprüfung sieht sich alle Fotos noch einmal an und schlägt Dokumente unter Aufräumen vor')}" aria-label="${t('Neu nach Dokumenten suchen')}">${icon('refresh')}</button>`);
         $('[data-recheck]', view).onclick = () => SK.recheckDocs?.();
       }
     },
