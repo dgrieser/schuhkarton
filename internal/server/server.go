@@ -261,6 +261,7 @@ type compactItem struct {
 	C      string   `json:"c,omitempty"`
 	D      float64  `json:"d,omitempty"`
 	HEVC   bool     `json:"hevc,omitempty"` // the video, or the video paired with this photo
+	Cv     bool     `json:"cv,omitempty"`   // no browser plays it (Motion JPEG, WMV, AVI …): play the H.264 copy
 	Lv     string   `json:"lv,omitempty"`
 	Lk     string   `json:"lk,omitempty"`
 	F      bool     `json:"f,omitempty"`
@@ -291,10 +292,12 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		}
 		if it.Kind == gallery.Video {
 			c.HEVC, c.Bad = it.HEVC(), it.Damaged
+			c.Cv = !c.HEVC && it.NeedsPlayableCopy()
 		}
 		if it.LiveVideo != "" && !it.Crop.On() { // cropped: a still (the video would show all of it)
 			if lv := s.lib.Get(it.LiveVideo); lv != nil {
 				c.Lv, c.Lk, c.HEVC = lv.ID, lv.Key()[:8], lv.HEVC()
+				c.Cv = !c.HEVC && lv.NeedsPlayableCopy()
 			}
 		}
 		approved, whole := approvalOf(it)
