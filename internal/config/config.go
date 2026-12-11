@@ -441,6 +441,9 @@ type Cleanup struct {
 	// than SmallHeight pixels is likely a thumbnail.
 	SmallWidth  int `yaml:"small_width" json:"small_width"`
 	SmallHeight int `yaml:"small_height" json:"small_height"`
+	// DocSure: how sure the picture check must be that a photo is a
+	// document (0.05..1) for Aufräumen → Dokumente to suggest it.
+	DocSure float64 `yaml:"doc_sure" json:"doc_sure"`
 }
 
 // NominatimURL is the public Nominatim service of OpenStreetMap.
@@ -519,7 +522,7 @@ func Defaults() *Config {
 			Speech: "off", SpeechModel: "whisper-large-v3-turbo", SpeechFallback: "cohere-transcribe-03-2026", SpeechWorkers: 2},
 		Geo:     Geo{Mode: "off", URL: NominatimURL, Level: "town"},
 		Dupes:   Dupes{Mode: "on", Sensitivity: "normal", SimilarMinutes: 10},
-		Cleanup: Cleanup{SmallWidth: 500, SmallHeight: 500},
+		Cleanup: Cleanup{SmallWidth: 500, SmallHeight: 500, DocSure: 0.7},
 		UI: UI{Title: "Schuhkarton", Theme: "system", Logo: LogoList{Logos[0]}, LogoChange: "daily", Language: "auto",
 			MapTiles: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", MapAttribution: "© OpenStreetMap"},
 		Backup: Backup{Interval: "24h", Originals: true, Cache: true, Config: true},
@@ -618,6 +621,9 @@ func (c *Config) normalize() {
 	}
 	if c.Cleanup.SmallHeight <= 0 {
 		c.Cleanup.SmallHeight = d.Cleanup.SmallHeight
+	}
+	if c.Cleanup.DocSure == 0 {
+		c.Cleanup.DocSure = d.Cleanup.DocSure
 	}
 	c.AI.Instructions = strings.TrimSpace(c.AI.Instructions)
 	c.AI.URL = strings.TrimRight(cmpOr(strings.TrimSpace(c.AI.URL), d.AI.URL), "/")
@@ -815,6 +821,9 @@ func (c *Config) Validate() error {
 		if r.v != 0 && (r.v < r.min || r.v > r.max) { // 0: the default
 			errs = append(errs, fmt.Sprintf("%s %d: zwischen %d und %d", r.key, r.v, r.min, r.max))
 		}
+	}
+	if v := c.Cleanup.DocSure; v != 0 && (v < 0.05 || v > 1) {
+		errs = append(errs, fmt.Sprintf("cleanup.doc_sure %g: zwischen 0.05 und 1", v))
 	}
 	errs = append(errs, c.UI.logoErrors()...)
 	if (c.Server.TLSCert == "") != (c.Server.TLSKey == "") {

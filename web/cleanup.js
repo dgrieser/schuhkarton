@@ -21,7 +21,7 @@
     small: { route: 'kleinbilder', title: 'Kleine Bilder', icon: 'small', quick: 'Kleine Bilder prüfen',
       hint: 'Sehr kleine Bilder, meist Vorschaubilder: löschen oder behalten',
       empty: 'Keine kleinen Bilder gefunden', order: 50 },
-    docs: { route: 'dokumente', title: 'Dokumente', icon: 'file', quick: 'Dokumente erkennen',
+    docs: { route: 'dokumentepruefen', title: 'Dokumente', icon: 'file', quick: 'Dokumente erkennen',
       hint: 'Dokumente zwischen den Fotos: zu den Dokumenten verschieben',
       empty: 'Keine Dokumente zwischen den Fotos gefunden', order: 60 },
     place: { route: 'ortepruefen', title: 'Ungefähre Orte', icon: 'pin', quick: 'Orte prüfen',

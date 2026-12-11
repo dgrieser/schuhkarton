@@ -486,8 +486,9 @@
   }
 
   function updateCounts() {
-    const c = { all: S.items.filter(shown).length, videos: 0, favs: 0, gps: 0, places: new Set(), people: S.people.filter((p) => p.name).length || S.people.length };
+    const c = { all: S.items.filter(shown).length, videos: 0, favs: 0, gps: 0, places: new Set(), people: S.people.filter((p) => p.name).length || S.people.length, docs: 0 };
     for (const it of S.items) {
+      if (it.dc) c.docs++; // the documents page shows them whatever the kind switches say
       if (!shown(it)) continue;
       if (it.k === 2) c.videos++;
       if (it.f) c.favs++;
@@ -3403,6 +3404,21 @@
         emptyText: t('Keine beschädigten Videos gefunden.') });
     },
 
+    // the documents (files in the documents folders) on a page of their own; Fotos shows them
+    // too with the kind switch. Admins have the photos searched for documents anew.
+    dokumente(view) {
+      const items = S.items.filter((it) => it.dc);
+      galleryView(view, { title: t('Dokumente'), sub: (list) => pl(list.length, '{n} Dokument', '{n} Dokumente'), items,
+        emptyText: S.config.docs ? t('Noch keine Dokumente. Fotos werden in der Ansicht mit „Als Dokument ablegen“ zu Dokumenten.') : t('Keine Ordner für Dokumente eingestellt.') });
+      if (Account.can('admin') && S.config.docs) {
+        $('.head .tools', view).insertAdjacentHTML('afterbegin', `<a class="btn" href="#/dokumentepruefen" title="${t('Dokumente zwischen den Fotos: zu den Dokumenten verschieben')}">${icon('file')}<span>${t('Vorschläge')}</span></a>`);
+      }
+      if (Account.can('admin') && S.config.docs && S.config.check) {
+        $('.head .tools', view).insertAdjacentHTML('afterbegin', `<button class="btn" data-recheck title="${t('Die Bildprüfung sieht sich alle Fotos noch einmal an und schlägt Dokumente unter Aufräumen vor')}">${icon('refresh')}<span>${t('Neu nach Dokumenten suchen')}</span></button>`);
+        $('[data-recheck]', view).onclick = () => SK.recheckDocs?.();
+      }
+    },
+
     videos(view) {
       const items = S.items.filter((it) => it.k === 2);
       galleryView(view, { title: t('Videos'), sub: (list) => `${pl(list.length, '{n} Video', '{n} Videos')} · ${t('Vorschau beim Darüberfahren')}`, items, autoplay: true });
@@ -4908,6 +4924,7 @@
 
   (async () => {
     S.config = await api('/api/config').catch(() => ({}));
+    if ($('#navDocs')) $('#navDocs').hidden = !S.config.docs;
     if (S.config.title) {
       document.title = S.config.title;
       $('.brand span').textContent = S.config.title;

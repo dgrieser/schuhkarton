@@ -13,6 +13,8 @@ func (s *Server) cleanupRoutes(mux *http.ServeMux, admin func(http.HandlerFunc) 
 	mux.HandleFunc("GET /api/admin/cleanup/{kind}", admin(s.adminCleanupList))
 	mux.HandleFunc("POST /api/admin/cleanup/{kind}/keep", admin(s.adminCleanupKeep))
 	mux.HandleFunc("POST /api/admin/cleanup/docs/file", admin(s.adminFileDocs))
+	mux.HandleFunc("POST /api/admin/documents/targets", admin(s.adminDocTargets))
+	mux.HandleFunc("POST /api/admin/documents/recheck", admin(s.adminRecheckDocs))
 	mux.HandleFunc("POST /api/people/info", s.requireUser(s.personInfo))
 	mux.HandleFunc("GET /api/admin/jobs/{kind}/failures", admin(s.adminJobFailures))
 	mux.HandleFunc("POST /api/admin/jobs/{kind}/retry", admin(s.adminJobRetry))
@@ -90,6 +92,37 @@ func (s *Server) adminFileDocs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, r, map[string]any{"ok": true, "queued": s.lib.FileDocuments(req.IDs, userName(r))})
+}
+
+// adminDocTargets tells where files go to become documents, grouped by
+// folder (files that are documents already are left out).
+func (s *Server) adminDocTargets(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !s.lib.DocsOn() {
+		writeJSON(w, r, map[string]any{"ok": false, "error": "keine Ordner für Dokumente eingestellt"})
+		return
+	}
+	moves := s.lib.DocTargets(req.IDs)
+	if moves == nil {
+		moves = []gallery.DocMove{}
+	}
+	writeJSON(w, r, map[string]any{"ok": true, "moves": moves})
+}
+
+// adminRecheckDocs has the picture check search the photos for documents
+// anew.
+func (s *Server) adminRecheckDocs(w http.ResponseWriter, r *http.Request) {
+	if !s.lib.CheckOn() {
+		writeJSON(w, r, map[string]any{"ok": false, "error": "die Bildprüfung ist aus (KI-Beschreibungen)"})
+		return
+	}
+	writeJSON(w, r, map[string]any{"ok": true, "changed": s.lib.RecheckDocs()})
 }
 
 // personInfo sets the nickname and the kind of a named person (a field

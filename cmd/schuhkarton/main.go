@@ -279,7 +279,7 @@ func libOptions(cfg *config.Config) gallery.Options {
 		Geo:         geoOptions(cfg),
 		Dupes: gallery.DupeOptions{Off: cfg.Dupes.Mode == "off", Sensitivity: cfg.Dupes.Sensitivity,
 			SimilarWindow: time.Duration(cfg.Dupes.SimilarMinutes) * time.Minute},
-		Cleanup: gallery.CleanupOptions{SmallWidth: cfg.Cleanup.SmallWidth, SmallHeight: cfg.Cleanup.SmallHeight},
+		Cleanup: gallery.CleanupOptions{SmallWidth: cfg.Cleanup.SmallWidth, SmallHeight: cfg.Cleanup.SmallHeight, DocSure: cfg.Cleanup.DocSure},
 	}
 }
 

@@ -54,6 +54,19 @@ const (
 // CleanupOptions configure what counts as small.
 type CleanupOptions struct {
 	SmallWidth, SmallHeight int // a photo narrower and lower than this is small (0: the defaults)
+	// DocSure: a document the picture check is less sure of is not
+	// suggested (0..1; 0: DefaultDocSure)
+	DocSure float64
+}
+
+// DefaultDocSure is how sure the picture check must be of a document.
+const DefaultDocSure = 0.7
+
+func (o CleanupOptions) docSure() float64 {
+	if o.DocSure <= 0 || o.DocSure > 1 {
+		return DefaultDocSure
+	}
+	return o.DocSure
 }
 
 func (o CleanupOptions) small() (w, h int) {
@@ -73,6 +86,9 @@ type checkInfo struct {
 	// asked; checks made before count when the photo has no faces.
 	DocSure  float64 `json:"docSure,omitempty"`
 	DocAsked bool    `json:"docAsked,omitempty"`
+	// Again: asked to look again (search for documents anew); the answer
+	// stays until the new one replaces it
+	Again bool `json:"again,omitempty"`
 	// TurnChecked: a turn suggested was looked at a second time, the photo
 	// as it is beside it turned; Turn is what holds up (0 when it did not,
 	// First then the turn first suggested). Only turns looked at twice are
@@ -314,9 +330,6 @@ const (
 	docOCRSome  = 80
 )
 
-// docSure: a document the model is less sure of is not suggested.
-const docSure = 0.7
-
 // weakDocWords are tags that alone say little (a drawing on paper, a page
 // of a picture book); they count only along with another kind.
 var weakDocWords = map[string]bool{"paper": true, "page": true, "scan": true, "form": true}
@@ -330,7 +343,7 @@ func (l *Library) docWhy(it *Item, ci *checkInfo) string {
 	}
 	faces := l.realFaces(it)
 	if ci != nil && ci.Err == "" { // the model looked at it: its answer counts, besides much text
-		if ci.Doc && (ci.DocAsked && ci.DocSure >= docSure || !ci.DocAsked && faces == 0) {
+		if ci.Doc && (ci.DocAsked && ci.DocSure >= l.opt.Cleanup.docSure() || !ci.DocAsked && faces == 0) {
 			return cmpStr(ci.Kind, "document")
 		}
 		return l.docText(it, faces)
@@ -439,6 +452,12 @@ func (l *Library) FileDocuments(ids []string, by string) int {
 // docsOn tells whether documents can be told apart at all (documents
 // folders exist).
 func (l *Library) docsOn() bool { return l.opt.DocFolders == nil || len(l.opt.DocFolders) > 0 }
+
+// DocsOn tells whether documents folders exist.
+func (l *Library) DocsOn() bool { return l.docsOn() }
+
+// CheckOn tells whether the picture check runs (it finds documents).
+func (l *Library) CheckOn() bool { return l.checkJob.client != nil }
 
 // CleanupList returns the files of one kind of cleanup, newest first.
 func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
@@ -613,6 +632,9 @@ func (l *Library) kickCheck() { l.checkJob.kick() }
 // not looked at twice yet (unless turned or decided meanwhile), or a
 // document found before the model was asked how sure it is.
 func (l *Library) checkAgain(it *Item, ci *checkInfo) bool {
+	if ci.Again {
+		return true
+	}
 	if ci.Turn != 0 && !ci.TurnChecked && ci.Shown == shownOrient(it) && !l.kept(CleanOrient, it) {
 		return true
 	}
@@ -627,7 +649,7 @@ func (l *Library) checkOne(ctx context.Context, it *Item) error {
 	shown := shownOrient(it) // what the model sees; turned meanwhile, the answer is dropped
 	crop := l.cropNow(it)    // cropped meanwhile: dropped too
 	var ci *checkInfo
-	if old := l.checkOf(it); old != nil && old.Err == "" && !(old.Doc && !old.DocAsked) && old.Shown == shown {
+	if old := l.checkOf(it); old != nil && old.Err == "" && !(old.Doc && !old.DocAsked) && !old.Again && old.Shown == shown {
 		cp := *old // replaced, not changed: readers keep the copy they took
 		ci = &cp
 	}

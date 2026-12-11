@@ -359,6 +359,7 @@
             ${numField('cleanup.small_height', t('und niedriger als (Pixel)'), 16, 4000, 1, defaultNote('cleanup.small_height'))}
           </div>
           <p class="muted small">${t('Solche Fotos sind meist Vorschaubilder; Admins finden sie unter Aufräumen → Kleine Bilder.')}</p>
+          ${numField('cleanup.doc_sure', t('Dokumente: so sicher muss die Bildprüfung sein (0.05–1)'), 0.05, 1, 0.05, t('Höher: weniger, aber sicherere Vorschläge unter Aufräumen → Dokumente.') + ' ' + defaultNote('cleanup.doc_sure'))}
           <label class="field"><span>${t('Ordner mit Dokumenten (Scans, Belege; standardmäßig ausgeblendet, kommagetrennt)')}</span>
           <input id="fdocs" value="${esc((C.library.documents || []).join(', '))}" ${dis('library.documents')}>${lockNote('library.documents')}</label>
           <label class="field"><span>${t('Diese Datei- und Ordnernamen auslassen (Muster, kommagetrennt)')}</span>
