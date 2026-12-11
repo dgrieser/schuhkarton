@@ -603,6 +603,7 @@ func merge(cur, in *config.Config) *config.Config {
 	set("ai.instructions", func() { n.AI.Instructions = strings.TrimSpace(in.AI.Instructions) })
 	set("cleanup.small_width", func() { n.Cleanup.SmallWidth = cmp.Or(in.Cleanup.SmallWidth, n.Cleanup.SmallWidth) })
 	set("cleanup.small_height", func() { n.Cleanup.SmallHeight = cmp.Or(in.Cleanup.SmallHeight, n.Cleanup.SmallHeight) })
+	set("cleanup.doc_sure", func() { n.Cleanup.DocSure = cmp.Or(in.Cleanup.DocSure, n.Cleanup.DocSure) })
 	set("ai.ocr", func() {
 		if in.AI.OCR != "" {
 			n.AI.OCR = in.AI.OCR

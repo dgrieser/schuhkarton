@@ -199,6 +199,7 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 		"faces": c.Faces.Mode, "videoPreviews": c.Media.VideoPreviews, "transcode": c.Media.Transcode, "ai": c.AI.Mode, "ocr": c.AI.OCR, "speech": c.AI.Speech, "geo": c.Geo.Mode,
 		"version": version.String(), "folders": len(c.Library.Folders),
 		"writeFiles": c.Library.WriteFiles, "writeMetadata": c.Library.WriteMetadata, "trashDays": c.Library.TrashDays,
+		"docs": s.lib.DocsOn(), "check": s.lib.CheckOn(),
 	})
 }
 

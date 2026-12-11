@@ -344,6 +344,15 @@ mix, remembered per device. A search that hits hidden documents says so and
 offers to show them; `typ:dokument` (`type:document`), `kategorie:` and
 `album:Dokumente` always include them. *Alben* shows everything.
 
+*Dokumente* (after *Personen* in the menu) shows only the documents. In
+the viewer, admins file a photo as a document with *Als Dokument ablegen*:
+it moves into the first documents folder, below the folder it was in, as
+*Aufräumen → Dokumente* does. *Neu nach Dokumenten suchen* on the
+*Dokumente* page has the picture check look at every photo it checked
+before once more (one AI request per photo, in its time window); what it
+finds shows under *Aufräumen → Dokumente*. `cleanup.doc_sure` sets how sure
+the check must be (0.7 by default).
+
 ## Duplicates (admins)
 
 Schuhkarton compares the thumbnails in the background (a few milliseconds
@@ -424,7 +433,7 @@ and undoes the last decision. What is left as it is (*So lassen*,
 - **Dokumente:** documents among the photos (outside the documents
   folders): the picture check asks the model whether a photo is a document
   (a letter, receipt, form, ticket …) and how sure it is; fairly sure
-  answers (0.7) count. Without an answer of the check, the tags of its
+  answers count (`cleanup.doc_sure`, 0.7 by default). Without an answer of the check, the tags of its
   description count when they name a kind of paper more than "paper" or
   "page" along with a second kind or some recognized text (80 characters),
   and much recognized text (300 characters) counts alone. A photo with faces is a
@@ -1051,6 +1060,7 @@ geo:                          # place names from GPS positions (optional)
 cleanup:
   small_width: 500            # Aufräumen → Kleine Bilder: photos narrower than this
   small_height: 500           # and lower than this (pixels)
+  doc_sure: 0.7               # Aufräumen → Dokumente: how sure the picture check must be (0.05..1)
 backup:
   dir: ""                     # e.g. /media/usb/schuhkarton; empty: no backup
   interval: 24h               # 0: only with "Jetzt sichern"

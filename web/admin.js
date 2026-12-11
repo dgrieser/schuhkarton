@@ -741,6 +741,43 @@
     filt.focus();
   }
 
+  // a photo becomes a document: into the first documents folder, below the folder it was in
+  // (as Aufräumen → Dokumente does); the filing rules then take it where documents belong
+  async function makeDocument(ids) {
+    if (!admin() || !ids.length) return;
+    const r = await call('/api/admin/documents/targets', { ids });
+    if (!r) return;
+    if (!r.moves.length) { toast(t('Schon ein Dokument')); return; }
+    SK.endSelection();
+    toast(t('Wird als Dokument abgelegt …'));
+    const moved = {};
+    let last = null, n = 0;
+    for (const m of r.moves) {
+      const res = await call('/api/admin/move', { ids: m.ids, root: m.root, dir: m.dir });
+      if (!res) continue;
+      last = res;
+      n += res.changed || 0;
+      Object.assign(moved, res.ids || {});
+    }
+    if (Object.keys(moved).length) await call('/api/admin/cleanup/docs/file', { ids: Object.values(moved) });
+    if (last) {
+      const m = r.moves[0];
+      report(last, n === 1 ? t('Als Dokument abgelegt in {p}', { p: [m.root, m.dir].filter(Boolean).join('/') }) : t('{n} Elemente als Dokumente abgelegt', { n: num(n) }));
+    }
+    refreshAfter(moved);
+  }
+  SK.makeDocument = makeDocument;
+
+  // the picture check looks at the photos again for documents (asks the model once more per photo)
+  async function recheckDocs() {
+    if (!admin()) return;
+    if (!await confirmDlg(t('Neu nach Dokumenten suchen'), t('Die Bildprüfung sieht sich alle bereits geprüften Fotos noch einmal an (eine KI-Anfrage je Foto, im Zeitfenster der Bildprüfung). Gefundene Dokumente erscheinen unter Aufräumen → Dokumente.'), t('Neu suchen'))) return;
+    const r = await call('/api/admin/documents/recheck', {});
+    if (!r) return;
+    toast(r.changed ? `${t(r.changed === 1 ? '{n} Foto wird neu geprüft' : '{n} Fotos werden neu geprüft', { n: num(r.changed) })} · ${t('Vorschläge unter Aufräumen → Dokumente')}` : t('Alle Fotos werden schon geprüft'));
+  }
+  SK.recheckDocs = recheckDocs;
+
   // ---------------------------------------------------------------------------
   // viewer buttons
   // ---------------------------------------------------------------------------
@@ -755,6 +792,7 @@
       { icon: 'crop', label: t('Zuschneiden'), run: () => cropDialog(V.it?.id) },
     ] : []),
     { icon: 'move', label: t('Verschieben'), run: () => moveDialog(cur()) },
+    ...(S.config.docs && V.it && !V.it.dc ? [{ icon: 'file', label: t('Als Dokument ablegen'), run: () => makeDocument(cur()) }] : []),
     ...(aiOn() ? [{ icon: 'spark', label: t('Neu beschreiben (KI)'), run: () => redescribe(cur()) }] : []),
     ...(ocrOn() && V.it?.k === 1 ? [{ icon: 'file', label: t('Text neu erkennen'), run: () => rerecognize(cur()) }] : []),
     ...(speechOn() && (V.it?.k === 2 || V.it?.lv) ? [{ icon: 'spark', label: t('Sprache neu erkennen'), run: () => retranscribe(cur()) }] : []),
