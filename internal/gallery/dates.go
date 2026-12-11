@@ -115,6 +115,8 @@ func (l *Library) datesFromNumbers(items []*Item) int {
 func (l *Library) redateNumbers() {
 	l.opMu.Lock()
 	defer l.opMu.Unlock()
+	l.listMu.Lock()
+	defer l.listMu.Unlock()
 	l.mu.Lock()
 	l.datesFromNumbers(l.items)
 	all := append([]*Item(nil), l.items...)
