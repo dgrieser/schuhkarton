@@ -565,6 +565,11 @@ func (l *Library) writeXMPOne(ctx context.Context, it *Item) error {
 		return nil
 	}
 	if side {
+		// the file itself gone (put in the trash, moved): no sidecar of
+		// its own next to nothing; the next scan drops the item
+		if _, err := os.Stat(l.Path(it)); os.IsNotExist(err) {
+			return nil
+		}
 		// an empty XMP packet to write into when there is no sidecar (newer
 		// exiftool would create the file itself, older ones may not); one
 		// that is there but out of reach is never replaced

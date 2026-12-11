@@ -171,6 +171,8 @@ func trashRef(entry string, i int) string {
 
 // removeItems drops items from the index.
 func (l *Library) removeItems(gone map[string]bool) {
+	l.listMu.Lock()
+	defer l.listMu.Unlock()
 	l.mu.Lock()
 	keep := make([]*Item, 0, len(l.items))
 	for _, it := range l.items {
@@ -375,6 +377,7 @@ func (l *Library) Restore(ids []string) (EditResult, error) {
 	l.people.renameLabelItemsExcept(idMap, stay)
 	l.hist.rename(refs) // the changes kept come back with the files
 	if len(restored) > 0 {
+		l.listMu.Lock()
 		l.mu.Lock()
 		all := append(append([]*Item(nil), l.items...), restored...)
 		for _, it := range restored {
@@ -383,6 +386,7 @@ func (l *Library) Restore(ids []string) (EditResult, error) {
 		l.mu.Unlock()
 		pairLive(all)
 		l.setItems(all)
+		l.listMu.Unlock()
 		l.saveSoon()
 		l.recluster()
 		l.bump()

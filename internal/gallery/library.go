@@ -367,6 +367,10 @@ type Library struct {
 
 	version  atomic.Int64
 	scanning atomic.Bool
+	scanDiff *itemDiff // changes to the list while a scan runs (scandiff.go); under mu
+	// listMu: held from reading the list to setting the changed one, so two
+	// such changes (a scan's end among them) do not undo each other
+	listMu sync.Mutex
 	// faceScans: one face search per photo at a time (item id -> chan struct{}, size 1)
 	faceScans sync.Map
 	scans     atomic.Int64 // scans started, so work running beside one can tell
@@ -935,27 +939,39 @@ func (l *Library) loadIndex() {
 	l.logf("index cache: %d items", len(items))
 }
 
-func (l *Library) setItems(items []*Item) {
+func (l *Library) setItems(items []*Item) { l.setItemsAs(items, false) }
+
+// setItemsAs sets the list; scan: it is a scan's, which takes over what
+// changed meanwhile (scandiff.go).
+func (l *Library) setItemsAs(items []*Item, scan bool) {
 	for _, it := range items {
 		it.key = l.keyOf(it)
 	}
-	sort.SliceStable(items, func(a, b int) bool {
-		if items[a].Taken != items[b].Taken {
-			return items[a].Taken > items[b].Taken
-		}
-		return items[a].Rel > items[b].Rel
-	})
+	sortItems(items)
 	m := make(map[string]*Item, len(items))
-	var photos, videos int
 	for _, it := range items {
 		m[it.ID] = it
+	}
+	l.mu.Lock()
+	if d := l.scanDiff; d != nil {
+		if scan {
+			var changed bool
+			if items, changed = d.apply(items, m); changed {
+				pairLive(items) // a photo restored meanwhile and its video found by the scan
+			}
+			l.scanDiff = nil
+		} else {
+			d.record(l.byID, items, m)
+		}
+	}
+	var photos, videos int
+	for _, it := range items {
 		if it.Kind != Video {
 			photos++
 		} else if it.LivePhoto == "" {
 			videos++
 		}
 	}
-	l.mu.Lock()
 	// faces put aside automatically (found twice) that go now (the photo is
 	// gone, replaced, in the trash): their no face goes with them, under the
 	// same lock as grouping puts faces aside, so a photo coming at that place

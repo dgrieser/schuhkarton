@@ -450,6 +450,8 @@ func (l *Library) EditItems(ids []string, e Edit) (EditResult, error) {
 // refresh recomputes derived fields of changed items and republishes the
 // index (new slice: the search index and the UI notice the change).
 func (l *Library) refresh(changed []*Item) {
+	l.listMu.Lock()
+	defer l.listMu.Unlock()
 	l.mu.Lock()
 	for _, it := range changed {
 		l.finishItem(it)

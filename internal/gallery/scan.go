@@ -31,6 +31,15 @@ func (l *Library) Scan(ctx context.Context) error {
 	}
 	l.scans.Add(1)
 	defer l.scanning.Store(false)
+	// what changes the list from now on is taken over by the scan's list
+	l.mu.Lock()
+	l.scanDiff = newItemDiff()
+	l.mu.Unlock()
+	defer func() {
+		l.mu.Lock()
+		l.scanDiff = nil
+		l.mu.Unlock()
+	}()
 
 	l.phase.Store("Ordner werden gelesen")
 	l.cnt.scanned.Store(0)
@@ -351,7 +360,9 @@ func (l *Library) Scan(ctx context.Context) error {
 		l.copyFaceCrops(p[0], p[1]) // after finishItem (a rotation changes the key)
 	}
 	pairLive(items)
-	l.setItems(items)
+	l.listMu.Lock()
+	l.setItemsAs(items, true)
+	l.listMu.Unlock()
 	if formatsDone && ctx.Err() == nil && len(offline) == 0 { // files and folders not read are checked next time
 		l.formatsKnown.Store(true)
 	}
