@@ -1618,4 +1618,13 @@ window.I18N.en = {
   "das Netzlaufwerk hängt beim Lesen der Datei": "the network drive hangs when the file is read",
   "gedreht": "turned",
   "Antippen: gedreht oder unverändert zeigen": "Tap: show turned or as it is",
+  "ausgeschlossen": "excluded",
+  "Ausgeschlossen": "Excluded",
+  "Nichts verschoben": "Nothing moved",
+  "Ausschließen: nicht mehr als Problem zeigen, weiter auslassen": "Exclude: no longer show as a problem, keep leaving it out",
+  "In den Reparatur-Ordner verschieben (aus der Bibliothek)": "Move to the repair folder (out of the library)",
+  "Wieder aufnehmen und erneut versuchen": "Take back in and try again",
+  "{n} Datei ausgeschlossen": "{n} file excluded",
+  "{n} Dateien ausgeschlossen": "{n} files excluded",
+  "In den Reparatur-Ordner verschoben: {dir}": "Moved to the repair folder: {dir}",
 };

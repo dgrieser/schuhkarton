@@ -1672,6 +1672,8 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 .qz-play { position: absolute; right: 58px; bottom: 10px; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .55); color: #fff; cursor: pointer; }
 .qz-play:hover { background: rgba(0, 0, 0, .75); }
 .qz-play .i { width: 20px; height: 20px; }
+.qz-crop video.qz-still { position: absolute; max-width: none; pointer-events: none; background: #000; }
+.qz-crop.playing video.qz-still { display: none; }
 .qz-crop video.qz-vid { position: absolute; max-width: none; pointer-events: none; background: #000; }
 .qz-crop.playing .qz-box { opacity: 0; } /* the face moves: the box stays with the frame */
 .qz-zoom .i { width: 20px; height: 20px; }

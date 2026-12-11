@@ -147,15 +147,21 @@
         ${x.stuck ? '' : `<button type="button" class="btn icon" data-retry title="${esc(t('Erneut versuchen'))}">${icon('refresh')}</button>`}</div>`;
     }).join('')}${f.total > f.items.length ? `<p class="faint">${esc(t('… und {n} weitere', { n: num(f.total - f.items.length) }))}</p>` : ''}</div>`;
   };
+  const unreadRow = (f, excluded) => `<div class="bg-row"><div class="bg-txt"><b>${esc(f.name)}</b><span class="bad">${esc(t(f.err || ''))}</span><small>${esc([f.at && t('zuletzt {t}', { t: when(f.at) }), excluded ? t('ausgeschlossen') : f.aside ? t('ausgelassen') : t('wird später noch einmal versucht')].filter(Boolean).join(' · '))}</small></div>
+        ${excluded ? '' : `<button type="button" class="btn icon" data-unread-exclude="${esc(f.path || '')}" title="${esc(t('Ausschließen: nicht mehr als Problem zeigen, weiter auslassen'))}">${icon('eye-off')}</button>
+        <button type="button" class="btn icon" data-unread-repair="${esc(f.path || '')}" title="${esc(t('In den Reparatur-Ordner verschieben (aus der Bibliothek)'))}">${icon('folder')}</button>`}
+        <button type="button" class="btn icon" data-unread="${esc(f.path || '')}" title="${esc(t(excluded ? 'Wieder aufnehmen und erneut versuchen' : 'Erneut versuchen'))}">${icon('refresh')}</button></div>`;
   const unreadCard = (s) => {
-    const u = s.unreadable || [];
-    if (!u.length) return '';
+    const all = s.unreadable || [], u = all.filter((f) => !f.excluded), ex = all.filter((f) => f.excluded);
+    if (!all.length) return '';
+    const exFold = ex.length ? `<div class="bg-fail"><button type="button" class="link" data-fold="unreadex" aria-expanded="${open.has('unreadex')}">${icon('down', 'chev')}<span>${esc(pl(ex.length, '{n} Datei ausgeschlossen', '{n} Dateien ausgeschlossen'))}</span></button></div>
+      ${open.has('unreadex') ? `<div class="bg-list">${ex.map((f) => unreadRow(f, true)).join('')}</div>` : ''}` : '';
+    if (!u.length) return `<section class="bg-job wide"><div class="bg-top">${icon('info')}<b>${esc(t('Nicht lesbar'))}</b></div>${exFold}</section>`;
     return `<section class="bg-job wide"><div class="bg-top">${icon('warn', 'bad')}<b>${esc(t('Nicht lesbar'))}</b><span class="bg-n">${esc(pl(u.length, '{n} Datei', '{n} Dateien'))}</span></div>
       <div class="bg-state"><span class="note">${esc(t('Das Netzlaufwerk hängt beim Lesen dieser Dateien. Sie werden ausgelassen, bis sie sich ändern. Jeder Versuch kann das Netzlaufwerk für einige Minuten anhalten.'))}</span></div>
       <div class="bg-fail"><button type="button" class="link" data-fold="unread" aria-expanded="${open.has('unread')}">${icon('down', 'chev')}<span>${esc(pl(u.length, '{n} Datei', '{n} Dateien'))}</span></button>
         <button type="button" class="btn sm" data-unread="" data-all>${icon('refresh')}<span>${esc(t(unreadArmed > Date.now() ? 'Wirklich? Noch einmal klicken' : 'Alle erneut versuchen'))}</span></button></div>
-      ${open.has('unread') ? `<div class="bg-list">${u.map((f) => `<div class="bg-row"><div class="bg-txt"><b>${esc(f.name)}</b><span class="bad">${esc(t(f.err || ''))}</span><small>${esc([f.at && t('zuletzt {t}', { t: when(f.at) }), f.aside ? t('ausgelassen') : t('wird später noch einmal versucht')].filter(Boolean).join(' · '))}</small></div>
-        <button type="button" class="btn icon" data-unread="${esc(f.path || '')}" title="${esc(t('Erneut versuchen'))}">${icon('refresh')}</button></div>`).join('')}</div>` : ''}</section>`;
+      ${open.has('unread') ? `<div class="bg-list">${u.map((f) => unreadRow(f, false)).join('')}</div>` : ''}${exFold}</section>`;
   };
 
   let timer = 0, gen = 0, unreadArmed = 0;
@@ -203,7 +209,7 @@
       const job = b.closest('[data-job]')?.dataset.job;
       if (b.dataset.fold) {
         const p = b.dataset.fold;
-        if (open.has(p)) open.delete(p); else { open.add(p); draw(); if (p !== 'unread') await fetchFails(p); }
+        if (open.has(p)) open.delete(p); else { open.add(p); draw(); if (p !== 'unread' && p !== 'unreadex') await fetchFails(p); }
         draw(); // nothing when another page is shown meanwhile
       } else if (b.dataset.retryAll || b.hasAttribute('data-retry')) {
         const p = b.dataset.retryAll || job;
@@ -220,6 +226,21 @@
         const id = b.closest('[data-id]').dataset.id, list = (fails[job]?.items || []).map((x) => S.byId.get(x.id)).filter(Boolean);
         const i = list.findIndex((it) => it.id === id);
         if (i >= 0) SK.Viewer.open(list, i);
+      } else if (b.dataset.unreadExclude !== undefined || b.dataset.unreadRepair !== undefined) {
+        const repair = b.dataset.unreadRepair !== undefined, path = repair ? b.dataset.unreadRepair : b.dataset.unreadExclude;
+        b.disabled = true;
+        try {
+          if (repair) {
+            const r = await post('/api/admin/unreadable/repair', { paths: [path] });
+            const w = (r.warnings || [])[0];
+            toast(r.moved ? t('In den Reparatur-Ordner verschoben: {dir}', { dir: r.dir }) + (w ? ` · ${w}` : '') : w || t('Nichts verschoben'));
+          } else {
+            await post('/api/admin/unreadable/exclude', { paths: [path] });
+            toast(t('Ausgeschlossen'));
+          }
+        } catch (err) { toast(t('Fehler: {e}', { e: String(err.message).replace(/^\d{3} /, '') })); }
+        await SK.pollStatus?.();
+        draw();
       } else if (b.dataset.unread !== undefined) {
         if (b.hasAttribute('data-all') && Date.now() >= unreadArmed) {
           unreadArmed = Date.now() + 5000;
@@ -230,7 +251,9 @@
         unreadArmed = 0;
         b.disabled = true;
         try {
-          await post('/api/admin/unreadable/retry', { paths: b.dataset.unread ? [b.dataset.unread] : [] });
+          // all: the ones listed as problems, not the ones excluded on purpose
+          const paths = b.dataset.unread ? [b.dataset.unread] : (S.status?.unreadable || []).filter((f) => !f.excluded).map((f) => f.path);
+          if (paths.length) await post('/api/admin/unreadable/retry', { paths });
           toast(t('Wird noch einmal versucht'));
         } catch (err) { toast(err.message); }
         await SK.pollStatus?.();

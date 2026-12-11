@@ -253,3 +253,29 @@ func TestAvoidedStaleSignature(t *testing.T) {
 		t.Fatalf("pause over: avoided %v, due %v", Avoided(p, 100, 7), Due(p, 100, 7))
 	}
 }
+
+// An excluded file stays left out for good, even with one strike, and is
+// kept as excluded in the list file; Forget takes it back.
+func TestExclude(t *testing.T) {
+	defer func(l func(string, ...any)) { Logf = l; LoadUnreadable("") }(Logf)
+	Logf = func(string, ...any) {}
+	file := filepath.Join(t.TempDir(), "unreadable.json")
+	LoadUnreadable(file)
+	const p = "/mnt/nas/a/c.mov"
+	strike(p, 100, 7, false, syscall.EIO)
+	if Unreadable()[0].Aside() {
+		t.Fatal("aside after one strike")
+	}
+	Exclude(p, "/not/listed")
+	if l := Unreadable(); len(l) != 1 || !l[0].Excluded || !l[0].Aside() {
+		t.Fatalf("not excluded: %+v", l)
+	}
+	LoadUnreadable(file)
+	if l := Unreadable(); len(l) != 1 || !l[0].Excluded {
+		t.Fatalf("exclusion not kept: %+v", l)
+	}
+	Forget(p)
+	if len(Unreadable()) != 0 {
+		t.Fatal("still listed")
+	}
+}

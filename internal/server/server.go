@@ -1011,6 +1011,9 @@ func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	data, err := s.lib.FrameJPEG(ctx, it, ms)
 	if err != nil {
+		if r.Context().Err() == nil {
+			log.Printf("frame %s at %d ms: %v", it.Rel, ms, err)
+		}
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}

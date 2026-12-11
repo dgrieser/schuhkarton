@@ -1179,13 +1179,14 @@
     v.load(); // abort the media request even if the detached element still has listeners
   }
 
-  function videoSource(v, id, hevc) {
+  // play: false for a video that only stands (shows one moment)
+  function videoSource(v, id, hevc, play = true) {
     const original = `/v/${id}`, compatible = original + '?h264=1';
     const convert = S.config?.transcode && hevc && !canHevc;
     v.onerror = () => {
       if (!S.config?.transcode || v.src.endsWith(compatible) || ![3, 4].includes(v.error?.code)) return;
       v.src = compatible;
-      v.play().catch(() => {});
+      if (play) v.play().catch(() => {});
     };
     v.src = convert ? compatible : original;
   }
@@ -3990,16 +3991,17 @@
       const bk = res.backup;
       if (bk?.running) { busy = true; rows.push(`<div class="row"><span>${t('Sicherung')}: ${esc(t(bk.phase || ''))} · ${t('{n} kopiert', { n: num(bk.copied) })}</span></div>`); }
       if (!rows.length) rows.push(`<div class="row"><span>${pl(s.photos, '{n} Foto', '{n} Fotos')} · ${pl(s.videos, '{n} Video', '{n} Videos')}${s.people ? ` · ${pl(s.people, '{n} Person', '{n} Personen')}` : ''}</span>${missing ? `<span class="faint" title="${t('Diese Dateien lassen sich nicht lesen')}">${num(missing)} ${t('ohne Vorschau')}</span>` : ''}${noAI ? `<span class="faint" title="${esc(t('Diese Dateien ließen sich nicht lesen; sie werden später noch einmal versucht.'))}">${num(noAI)} ${t('ohne Beschreibung')}</span>` : ''}${noOCR ? `<span class="faint" title="${esc(t('Diese Dateien ließen sich nicht lesen; sie werden später noch einmal versucht.'))}">${num(noOCR)} ${t('ohne Texterkennung')}</span>` : ''}</div>`);
-      if (s.unreadable?.length && Account.can('admin')) {
+      const unread = (s.unreadable || []).filter((f) => !f.excluded);
+      if (unread.length && Account.can('admin')) {
         // files the share hangs on: left out until they change or are tried again here (below the summary, which stays)
-        const list = s.unreadable.map((f) => f.name + (f.aside ? '' : ` (${t('wird später noch einmal versucht')})`)).join('\n');
-        rows.push(`<div class="row"><span class="bad" title="${esc(t('Das Netzlaufwerk hängt beim Lesen dieser Dateien. Sie werden ausgelassen, bis sie sich ändern.') + '\n\n' + list)}">${t('Nicht lesbar')}: ${pl(s.unreadable.length, '{n} Datei', '{n} Dateien')}</span></div>`);
+        const list = unread.map((f) => f.name + (f.aside ? '' : ` (${t('wird später noch einmal versucht')})`)).join('\n');
+        rows.push(`<div class="row"><span class="bad" title="${esc(t('Das Netzlaufwerk hängt beim Lesen dieser Dateien. Sie werden ausgelassen, bis sie sich ändern.') + '\n\n' + list)}">${t('Nicht lesbar')}: ${pl(unread.length, '{n} Datei', '{n} Dateien')}</span></div>`);
       }
       for (let i = 0; i < rows.length; i++) if (typeof rows[i] !== 'string') rows[i] = groupRow(rows[i]);
       // folded while work runs (one line, a bar for all of it); idle, the summary shows as it is
       statusView = { rows, head, frac: jobs ? fracSum / jobs : null, bad: rows.filter((r) => r.includes('class="bad"')).length,
         // the link to the details: failures of any job, a job stopped, files the share hangs on
-        fails: ['ai', 'ocr', 'speech', 'check', 'xmp'].reduce((n, p) => n + (s[`${p}Fail`] || 0) + (s[`${p}Error`] ? 1 : 0), 0) + (s.unreadable?.length || 0) };
+        fails: ['ai', 'ocr', 'speech', 'check', 'xmp'].reduce((n, p) => n + (s[`${p}Fail`] || 0) + (s[`${p}Error`] ? 1 : 0), 0) + (s.unreadable || []).filter((f) => !f.excluded).length };
       drawStatus();
       const mini = $('#statusMini');
       mini.hidden = first === null;
@@ -4202,6 +4204,7 @@
     close(quiet = false) {
       if (!this.el) return;
       this.stopVideo();
+      for (const v of $$('video.qz-still', this.el)) releaseVideo(v);
       this.el.remove();
       this.el = null;
       document.body.classList.remove('locked');
@@ -4233,6 +4236,7 @@
     show() {
       const f = this.list[this.i];
       this.stopVideo(); // the face before played its video
+      for (const v of $$('video.qz-still', this.el)) releaseVideo(v);
       if (!f) { this.finish(); return; }
       $('.qz-prog', this.el).textContent = `${this.i + 1} / ${this.list.length}`;
       const body = $('.qz-body', this.el);
@@ -4252,6 +4256,9 @@
         const next = this.list[this.i + 1];
         if (next) { const im = new Image(); im.fetchPriority = 'low'; im.src = next.video ? frameURL(next) : largeURL({ id: next.item, v: next.v }); }
       };
+      // the frame not made (the video's file out of reach for the moment, ffmpeg failed): the
+      // video itself, standing at the face's moment
+      if (f.video) img.onerror = () => { if (img.isConnected) this.still(f); };
       img.src = f.video ? frameURL(f) : largeURL({ id: f.item, v: f.v });
       this.place();
       this.bindSwipe($('.qz-crop', body));
@@ -4283,7 +4290,7 @@
       }
       const ih = iw / a;
       const img = $('img', crop), box = $('.qz-box', crop);
-      for (const m of [img, $('video', crop)].filter(Boolean)) Object.assign(m.style, { width: `${iw}px`, height: `${ih}px`, left: `${left}px`, top: `${top}px` });
+      for (const m of [img, ...$$('video', crop)]) Object.assign(m.style, { width: `${iw}px`, height: `${ih}px`, left: `${left}px`, top: `${top}px` });
       Object.assign(box.style, { width: `${f.w * iw}px`, height: `${f.h * ih}px`, left: `${left + f.x * iw}px`, top: `${top + f.y * ih}px` });
     },
 
@@ -4413,6 +4420,20 @@
       v.onended = () => this.stopVideo();
       videoSource(v, f.item, S.byId.get(f.item)?.hevc);
       v.play().catch(() => {});
+    },
+    // in place of a frame that did not come: the video, standing at the face's moment
+    still(f) {
+      const crop = $('.qz-crop', this.el), pan = crop && $('.qz-pan', crop);
+      if (!pan || $('video.qz-still', pan)) return;
+      const img = $('img', pan), v = document.createElement('video');
+      v.className = 'qz-still';
+      v.playsInline = true;
+      v.muted = true;
+      v.preload = 'auto';
+      v.style.cssText = img.style.cssText;
+      pan.insertBefore(v, img.nextSibling);
+      v.onloadedmetadata = () => { v.currentTime = Math.min(f.t || 0, Math.max(0, (v.duration || 0) - 0.1)); };
+      videoSource(v, f.item, S.byId.get(f.item)?.hevc, false);
     },
     // the video of play() stopped, the frame shown again; false when none played
     stopVideo() {

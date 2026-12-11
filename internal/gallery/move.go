@@ -33,7 +33,7 @@ func (l *Library) Folders() []FolderTree {
 			if !d.IsDir() || p == r.Path {
 				return nil
 			}
-			if l.excluded(d.Name()) || d.Name() == TrashDir {
+			if l.excluded(d.Name()) || d.Name() == TrashDir || d.Name() == RepairDir {
 				return fs.SkipDir
 			}
 			rel, _ := filepath.Rel(r.Path, p)
@@ -64,7 +64,7 @@ func (l *Library) cleanDir(root, dir string) (int, string, error) {
 	}
 	clean := path.Clean(dir)
 	for _, part := range strings.Split(clean, "/") {
-		if part == ".." || part == "." || part == "" || part == TrashDir || strings.ContainsAny(part, "\x00") {
+		if part == ".." || part == "." || part == "" || part == TrashDir || part == RepairDir || strings.ContainsAny(part, "\x00") {
 			return 0, "", fmt.Errorf("ungültiger Ordner %q", dir)
 		}
 	}
