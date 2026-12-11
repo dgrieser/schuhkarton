@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dgrieser/schuhkarton/internal/auth"
@@ -35,6 +36,10 @@ func TestVideoDownloadAsMP4(t *testing.T) {
 	}
 	if m := decode(t, f.do("GET", "/api/item/"+it.ID, "", "").Body.String()); m["mp4"] != true {
 		t.Errorf("item: mp4 = %v, want true", m["mp4"])
+	}
+	// the player goes to the MP4 at once: phones play such files as sound only
+	if body := f.do("GET", "/api/items", "", "").Body.String(); !strings.Contains(body, `"cv":true`) {
+		t.Errorf("items: no cv flag in %s", body)
 	}
 	mp4 := lib.CachePath(it, gallery.VarH264)
 	os.MkdirAll(filepath.Dir(mp4), 0o755)

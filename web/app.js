@@ -1179,10 +1179,12 @@
     v.load(); // abort the media request even if the detached element still has listeners
   }
 
+  // f: the item's flags (hevc, cv: no browser plays it, e.g. Motion JPEG,
+  // which phones play as sound only, without an error to fall back on).
   // play: false for a video that only stands (shows one moment)
-  function videoSource(v, id, hevc, play = true) {
+  function videoSource(v, id, f, play = true) {
     const original = `/v/${id}`, compatible = original + '?h264=1';
-    const convert = S.config?.transcode && hevc && !canHevc;
+    const convert = S.config?.transcode && (f?.cv || (f?.hevc && !canHevc));
     v.onerror = () => {
       if (!S.config?.transcode || v.src.endsWith(compatible) || ![3, 4].includes(v.error?.code)) return;
       v.src = compatible;
@@ -1269,7 +1271,7 @@
         // its aspect ratio sizes it to the stage (app.css); the file's own once it is known
         if (it.a > 0) v.style.setProperty('--ar', it.a);
         v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) v.style.setProperty('--ar', v.videoWidth / v.videoHeight); });
-        videoSource(v, it.id, it.hevc);
+        videoSource(v, it.id, it);
         for (const ev of ['pause', 'play', 'seeked']) v.addEventListener(ev, () => { if (this.it === it) this.drawFaces(); });
         m.appendChild(v);
         // a video made playable while it plays (no copy for the browser yet) grows as it comes: its
@@ -1367,7 +1369,7 @@
         v = document.createElement('video');
         v.className = 'live-v';
         v.muted = once; v.playsInline = true;
-        videoSource(v, it.lv, it.hevc);
+        videoSource(v, it.lv, it);
         v.onended = () => v.classList.remove('on');
         v.oncanplay = () => { v.classList.add('on'); };
         this.media.appendChild(v);
@@ -4418,7 +4420,7 @@
       b.title = `${t('Zurück zum Bild')} (P)`;
       v.onloadedmetadata = () => { v.currentTime = Math.max(0, (f.t || 0) - 1); };
       v.onended = () => this.stopVideo();
-      videoSource(v, f.item, S.byId.get(f.item)?.hevc);
+      videoSource(v, f.item, S.byId.get(f.item));
       v.play().catch(() => {});
     },
     // in place of a frame that did not come: the video, standing at the face's moment
@@ -4433,7 +4435,7 @@
       v.style.cssText = img.style.cssText;
       pan.insertBefore(v, img.nextSibling);
       v.onloadedmetadata = () => { v.currentTime = Math.min(f.t || 0, Math.max(0, (v.duration || 0) - 0.1)); };
-      videoSource(v, f.item, S.byId.get(f.item)?.hevc, false);
+      videoSource(v, f.item, S.byId.get(f.item), false);
     },
     // the video of play() stopped, the frame shown again; false when none played
     stopVideo() {
