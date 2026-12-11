@@ -166,6 +166,7 @@
   // ---------------------------------------------------------------------------
   const S = {
     items: [], byId: new Map(), version: -1, loadedAt: 0,
+    leaving: new Set(), // ids deleted here, kept out of item reloads until the server has done it
     people: [], peopleById: new Map(), peopleInfo: {},
     pending: new Map(), // names given that no person has yet (grouping catches up behind): name -> face {item, idx} or null
     status: null,
@@ -363,8 +364,10 @@
   async function loadItems(quiet) {
     const res = await api('/api/items', { quiet });
     for (const it of res.items) it.dc = !!it.dc; // the server knows the document folders
-    S.items = res.items;
-    S.byId = new Map(res.items.map((it) => [it.id, it]));
+    // items deleted here whose deletion still waits in the queue stay away until it settled
+    const items = S.leaving.size ? res.items.filter((it) => !S.leaving.has(it.id)) : res.items;
+    S.items = items;
+    S.byId = new Map(items.map((it) => [it.id, it]));
     S.version = res.version;
     S.loadedAt = Date.now();
     updateCounts();
@@ -1393,6 +1396,32 @@
       const f = clamp(+store.get(`sheet-${devClass()}`, 0.5) || 0.5, 0.18, 0.92);
       this.setSheet(innerHeight * f);
     },
+    // after a description, text or speech was asked for again: the open info panel follows the
+    // result when the background job has it (without touching playback or the place in the viewer)
+    watchDetail() {
+      const it = this.it;
+      if (!it) return;
+      clearTimeout(this.watchT);
+      const key = (d) => JSON.stringify([d.desc, d.ai, d.keywords, d.category, d.ocr, d.ocrDe, d.ocrEn, d.speech]);
+      // base: what is there once the old result was forgotten; shown: what the panel shows. After the
+      // result came, a few more looks: a translation of recognised text follows it
+      let base = null, shown = null, n = 0, after = -1;
+      const tick = async () => {
+        if (!this.open_ || this.it !== it || ++n > 180 || after === 0) return; // half an hour at most
+        const d = await api(`/api/item/${it.id}`, { quiet: true }).catch(() => null);
+        if (!this.open_ || this.it !== it) return;
+        if (d) {
+          const k = key(d);
+          if (base === null) base = k;
+          if (k !== shown) { shown = k; this.detail = d; this.renderInfo(); }
+          if (k !== base && after < 0) after = 12;
+        }
+        if (after > 0) after--;
+        this.watchT = setTimeout(tick, 10000);
+      };
+      this.watchT = setTimeout(tick, 1000);
+    },
+
     renderInfo() {
       const p = $('#vInfoPanel');
       p.hidden = !this.showInfo;
@@ -2895,16 +2924,20 @@
   // the items of the page's galleries taken anew from S.items: what is gone leaves, what changed
   // shows as it is now, the place on the page stays. New items come with the next page drawn.
   // false when the page has no gallery to do so (then it is drawn anew)
+  // whether the page shown is made by galleryView (an empty one too)
+  const galleryPage = () => !!$('#view [data-g]');
   function refreshGallery() {
     const g = S.gallery;
     if (!g || !g.el.isConnected) return false;
     // a page with more galleries (memories, the list beside the map) keeps no single place: drawn anew
     const same = (x) => x.items.every((it) => S.byId.get(it.id) === it);
     if (extraGalleries.some((x) => x.el.isConnected && !same(x))) return false;
-    const list = g.items.map((it) => S.byId.get(it.id)).filter(Boolean);
-    if (!list.length) return false;
+    // a page that knows its items takes them anew (new ones come in); else the items on it are kept
+    const src = g.opts.fresh ? g.opts.fresh() : g.opts.source?.().map((it) => S.byId.get(it.id)).filter(Boolean);
+    const list = g.opts.fresh ? (g.opts.kinds ? byKind(src) : src) : g.items.map((it) => S.byId.get(it.id)).filter(Boolean);
+    if (!list.length) return false; // the empty page is drawn anew
     // the page's own list too: a kind switched on later must not bring gone items back
-    g.opts.setSource?.(g.opts.source().map((it) => S.byId.get(it.id)).filter(Boolean));
+    if (src) g.opts.setSource?.(src);
     const changed = list.length !== g.items.length || list.some((it, i) => it !== g.items[i]);
     if (changed) {
       const a = g.anchor();
@@ -3298,7 +3331,9 @@
     Viewer.startSlides();
   }
 
-  function galleryView(view, { title, sub = '', items, group = S.group, kinds = false, before = '', snips = null, autoplay = false, scrub = true, emptyText = t('Keine Fotos gefunden.'), tools = {} }) {
+  // fresh, when given, returns the page's items anew from S.items: background work that adds
+  // items to the page (a photo filed as document) then shows them without drawing the page anew
+  function galleryView(view, { title, sub = '', items, fresh = null, group = S.group, kinds = false, before = '', snips = null, autoplay = false, scrub = true, emptyText = t('Keine Fotos gefunden.'), tools = {} }) {
     // sub may be a function of the shown items, so it follows the kind switches
     const subOf = (list) => (typeof sub === 'function' ? sub(list) : sub);
     view.innerHTML = `<div class="head"><div><h1>${title}</h1><div class="sub">${subOf(kinds ? byKind(items) : items)}</div></div><div class="tools">${galleryTools({ kinds, ...tools })}</div></div>${before}<div data-g></div>`;
@@ -3311,7 +3346,7 @@
       host.innerHTML = '';
       S.gallery?.destroy();
       const g = new Gallery(host, { group, snips, autoplay, onLayout: (gg) => scrub && group !== 'none' && Scrub.attach(gg),
-        source: () => src, setSource: (l) => {
+        kinds, fresh, source: () => src, setSource: (l) => {
           src = l;
           if (typeof sub === 'function') $('.head .sub', view).innerHTML = subOf(kinds ? byKind(src) : src);
         } });
@@ -3391,7 +3426,7 @@
       }).join('')}</div>` : '';
       galleryView(view, {
         title: t('Fotos'), sub: (list) => (list.length ? `${pl(list.length, '{n} Element', '{n} Elemente')} · ${years(list[list.length - 1].t, list[0].t)}` : S.items.length ? '' : t('Wird eingelesen …')),
-        items: S.items, kinds: true, before: strip, emptyText: t('Die Ordner werden noch eingelesen.'),
+        items: S.items, fresh: () => S.items, kinds: true, before: strip, emptyText: t('Die Ordner werden noch eingelesen.'),
       });
       for (const a of $$('.memory', view)) a.onclick = (e) => { e.preventDefault(); const m = mem.find((x) => x.yr === +a.dataset.yr); const list = m.items.map((it) => S.byId.get(it.id)).filter(Boolean); if (list.length) Viewer.open(list, 0); };
       Quick.into(view);
@@ -3399,16 +3434,16 @@
 
     // the damaged videos (cleanup page): kept apart to be looked at, saved elsewhere or deleted
     beschaedigt(view) {
-      const items = S.items.filter((it) => it.bad);
-      galleryView(view, { title: t('Beschädigte Videos'), sub: (list) => `${pl(list.length, '{n} Video', '{n} Videos')} · ${t('kein Player kann sie zeigen')}`, items,
+      const fresh = () => S.items.filter((it) => it.bad);
+      galleryView(view, { title: t('Beschädigte Videos'), sub: (list) => `${pl(list.length, '{n} Video', '{n} Videos')} · ${t('kein Player kann sie zeigen')}`, items: fresh(), fresh,
         emptyText: t('Keine beschädigten Videos gefunden.') });
     },
 
     // the documents (files in the documents folders) on a page of their own; Fotos shows them
     // too with the kind switch. Admins have the photos searched for documents anew.
     dokumente(view) {
-      const items = S.items.filter((it) => it.dc);
-      galleryView(view, { title: t('Dokumente'), sub: (list) => pl(list.length, '{n} Dokument', '{n} Dokumente'), items,
+      const fresh = () => S.items.filter((it) => it.dc);
+      galleryView(view, { title: t('Dokumente'), sub: (list) => pl(list.length, '{n} Dokument', '{n} Dokumente'), items: fresh(), fresh,
         emptyText: S.config.docs ? t('Noch keine Dokumente. Fotos werden in der Ansicht mit „Als Dokument ablegen“ zu Dokumenten.') : t('Keine Ordner für Dokumente eingestellt.') });
       if (Account.can('admin') && S.config.docs) {
         $('.head .tools', view).insertAdjacentHTML('afterbegin', `<a class="btn" href="#/dokumentepruefen" title="${t('Dokumente zwischen den Fotos: zu den Dokumenten verschieben')}">${icon('file')}<span>${t('Vorschläge')}</span></a>`);
@@ -3420,8 +3455,8 @@
     },
 
     videos(view) {
-      const items = S.items.filter((it) => it.k === 2);
-      galleryView(view, { title: t('Videos'), sub: (list) => `${pl(list.length, '{n} Video', '{n} Videos')} · ${t('Vorschau beim Darüberfahren')}`, items, autoplay: true });
+      const fresh = () => S.items.filter((it) => it.k === 2);
+      galleryView(view, { title: t('Videos'), sub: (list) => `${pl(list.length, '{n} Video', '{n} Videos')} · ${t('Vorschau beim Darüberfahren')}`, items: fresh(), fresh, autoplay: true });
     },
 
     favoriten(view) {
@@ -4033,7 +4068,9 @@
           const first = !S.items.length;
           await loadItems();
           if (first || (!Viewer.open_ && !S.sel.size && ['fotos', 'videos', 'favoriten', 'orte', 'karte', 'alben'].includes(route.view) && scrollY < 200)) rerender();
-          else if (!Viewer.open_) refreshGallery();
+          // a gallery page that cannot follow (it was empty, its last item went): drawn anew, unless
+          // items are selected; other pages (settings, rules being edited) are left alone
+          else if (!Viewer.open_ && !refreshGallery() && !S.sel.size && galleryPage()) rerender();
         }
       }
     } catch { busy = true; }
@@ -4910,7 +4947,7 @@
   window.SK = {
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, tileLayer, galleryView,
-    DAMAGE, Quiz, Quick, faceJobs, faceTodo, NAV_PARENT, route: () => route, render, rerender, refreshGallery, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
+    DAMAGE, Quiz, Quick, faceJobs, faceTodo, NAV_PARENT, route: () => route, render, rerender, refreshGallery, galleryPage, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
     fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
   };
 

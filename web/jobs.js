@@ -121,7 +121,7 @@
       ? pl(s.import.copies, '{n} Datei schon vorhanden: gelöscht', '{n} Dateien schon vorhanden: gelöscht')
       : pl(s.import.copies, '{n} Datei schon vorhanden: in den Papierkorb gelegt', '{n} Dateien schon vorhanden: in den Papierkorb gelegt'))}</span>`);
     const re = s.import?.reencode;
-    if (re && (re.cur || re.done || re.fail)) {
+    if (re && (re.cur || re.done || re.fail || re.todo)) { // also all still waiting (before the import window)
       const parts = [re.cur ? t('jetzt {name}', { name: re.cur }) : '', re.done ? t('{n} fertig, {size} gespart', { n: num(re.done), size: SK.fmtSize(re.saved) }) : '', re.todo ? t('{n} offen', { n: num(re.todo) }) : ''];
       rows.push(`${tag('import')}${esc(t('Videos neu kodieren'))}: ${esc(parts.filter(Boolean).join(' · '))}${re.fail ? ` · <span class="bad">${esc(pl(re.fail, '{n} fehlgeschlagen', '{n} fehlgeschlagen'))}</span>` : ''}`);
     }

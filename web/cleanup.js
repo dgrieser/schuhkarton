@@ -207,23 +207,49 @@
         return;
       }
       if (SK.route().view !== d.route || !view.isConnected) return;
-      const st = C.status;
-      const hint = kind === 'small' && st ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : t(d.hint);
-      view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
-          <div class="tools">${items.length ? `<button class="btn" data-steps title="${esc(t('Alle der Reihe nach entscheiden'))}">${icon('right')}<span>${esc(t('Schritt für Schritt'))}</span></button>
-            <button class="btn primary" data-round title="${esc(t('Ein Dutzend auf einmal'))}">${icon('bolt')}<span>${esc(t('Schnell prüfen'))}</span></button>` : ''}</div></div>
-        ${kind === 'orient' || kind === 'docs' ? checkLine(st) : ''}
-        ${kind === 'docs' && st && !st.docs ? `<p class="cl-note">${icon('info')}<span>${esc(t('Es sind keine Dokumenten-Ordner eingestellt.'))}</span></p>` : ''}
-        ${items.length ? `<div class="cl-grid">${items.map((c, i) => `<button type="button" class="cl-th" data-i="${i}" title="${esc(c.name)}">
-            <span class="cl-pic"><img loading="lazy" alt="" src="${thumb(c)}"${kind === 'orient' ? ` style="--turn:${c.turn}deg" class="turned"` : ''}></span>
-            <span class="cl-line">${cardLine(kind, c)}</span></button>`).join('')}</div>`
-          : `<div class="empty">${icon(d.icon)}<h2>${esc(t('Alles aufgeräumt'))}</h2><p>${esc(t(d.empty))}</p></div>`}`;
-      $('[data-steps]', view)?.addEventListener('click', () => review(kind, items, 0));
-      $('[data-round]', view)?.addEventListener('click', () => round(kind));
-      $('.cl-grid', view)?.addEventListener('click', (e) => {
-        const b = e.target.closest('[data-i]');
-        if (b) review(kind, items, +b.dataset.i);
-      });
+      const paint = (items, st) => {
+        const hint = kind === 'small' && st ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : t(d.hint);
+        view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
+            <div class="tools">${items.length ? `<button class="btn" data-steps title="${esc(t('Alle der Reihe nach entscheiden'))}">${icon('right')}<span>${esc(t('Schritt für Schritt'))}</span></button>
+              <button class="btn primary" data-round title="${esc(t('Ein Dutzend auf einmal'))}">${icon('bolt')}<span>${esc(t('Schnell prüfen'))}</span></button>` : ''}</div></div>
+          ${kind === 'orient' || kind === 'docs' ? checkLine(st) : ''}
+          ${kind === 'docs' && st && !st.docs ? `<p class="cl-note">${icon('info')}<span>${esc(t('Es sind keine Dokumenten-Ordner eingestellt.'))}</span></p>` : ''}
+          ${items.length ? `<div class="cl-grid">${items.map((c, i) => `<button type="button" class="cl-th" data-i="${i}" title="${esc(c.name)}">
+              <span class="cl-pic"><img loading="lazy" alt="" src="${thumb(c)}"${kind === 'orient' ? ` style="--turn:${c.turn}deg" class="turned"` : ''}></span>
+              <span class="cl-line">${cardLine(kind, c)}</span></button>`).join('')}</div>`
+            : `<div class="empty">${icon(d.icon)}<h2>${esc(t('Alles aufgeräumt'))}</h2><p>${esc(t(d.empty))}</p></div>`}`;
+        $('[data-steps]', view)?.addEventListener('click', () => review(kind, items, 0));
+        $('[data-round]', view)?.addEventListener('click', () => round(kind));
+        $('.cl-grid', view)?.addEventListener('click', (e) => {
+          const b = e.target.closest('[data-i]');
+          if (b) review(kind, items, +b.dataset.i);
+        });
+      };
+      paint(items, C.status);
+      // while the picture check works (a rescan for documents), what it finds comes into the list;
+      // decisions on their way stay out (list), a decision open in front is not disturbed
+      const checking = (st) => (kind === 'orient' || kind === 'docs') && st?.on && st.todo > 0 && st.done < st.todo;
+      if (!checking(C.status)) return;
+      const gen = (view.clGen = (view.clGen || 0) + 1); // this page drawn anew: the older watch ends
+      const here = () => SK.route().view === d.route && view.isConnected && view.clGen === gen;
+      const keyOf = (l, st) => JSON.stringify([l.map((c) => c.id), st?.done, st?.todo, st?.error]);
+      let shown = keyOf(items, C.status);
+      const tick = async () => {
+        if (!here()) return;
+        if (document.hidden || document.querySelector('.cl-full')) { setTimeout(tick, 20000); return; }
+        let l;
+        try { [l] = await Promise.all([list(kind), loadStatus(true)]); } catch { setTimeout(tick, 20000); return; }
+        if (!here()) return;
+        const k = keyOf(l, C.status);
+        if (k !== shown) {
+          shown = k;
+          const y = window.scrollY;
+          paint(l, C.status);
+          window.scrollTo(0, y);
+        }
+        if (checking(C.status)) setTimeout(tick, 20000);
+      };
+      setTimeout(tick, 20000);
     };
   }
 

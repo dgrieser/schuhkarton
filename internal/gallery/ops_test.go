@@ -563,12 +563,21 @@ func TestUrgentWaiterWakes(t *testing.T) {
 	j.wake, j.urgentWake = make(chan struct{}, 1), make(chan struct{}, 1)
 	ctx, stop := context.WithCancel(context.Background())
 	waiting := make(chan struct{})
-	go l.urgentWaiter(ctx, j, waiting, stop)
+	due := false // work queued while waiting (a rescan) shows up in the counts
+	task := jobTask{eligible: func(*Item) bool { return true },
+		state: func(*Item, time.Time) (bool, bool) { return !due, false }}
+	j.todo.Store(1)
+	j.done.Store(1)
+	due = true
+	go l.urgentWaiter(ctx, j, task, waiting, stop)
 	j.wake <- struct{}{}
 	select {
 	case <-ctx.Done():
 		t.Fatal("a wake-up without urgent work ended the wait")
 	case <-time.After(100 * time.Millisecond):
+	}
+	if d := j.done.Load(); d != 0 {
+		t.Errorf("after a wake-up with new work: %d of %d done", d, j.todo.Load())
 	}
 	j.urgent.mu.Lock()
 	j.urgent.ids = map[string]bool{"x": true}
@@ -652,5 +661,57 @@ func TestOpsEditFiled(t *testing.T) {
 	json.Unmarshal(op.Args, &args)
 	if args.IDs[0] != aID {
 		t.Errorf("done again: %v", args.IDs)
+	}
+}
+
+// Moves chain: every old id leads to the newest place, a move back home
+// forgets the way, and the index of ways stays in step with the map.
+func TestApplyMoveChains(t *testing.T) {
+	q := newOpQueue(t.TempDir())
+	q.applyMove("a", "b", 1, 1)
+	q.applyMove("x", "y", 1, 1)
+	q.applyMove("b", "c", 2, 2)
+	if q.moved["a"].To != "c" || q.moved["b"].To != "c" || q.moved["x"].To != "y" {
+		t.Fatalf("after a->b->c: %+v", q.moved)
+	}
+	q.applyMove("c", "a", 3, 3) // back where it started
+	if _, ok := q.moved["a"]; ok {
+		t.Errorf("a is home again, still moved: %+v", q.moved)
+	}
+	if q.moved["b"].To != "a" || q.moved["c"].To != "a" {
+		t.Errorf("after c->a: %+v", q.moved)
+	}
+	n := 0
+	for to, olds := range q.into {
+		for old := range olds {
+			n++
+			if q.moved[old].To != to {
+				t.Errorf("index says %s->%s, map says %+v", old, to, q.moved[old])
+			}
+		}
+	}
+	if n != len(q.moved) {
+		t.Errorf("index holds %d ways, map %d", n, len(q.moved))
+	}
+}
+
+// A journal that cannot be read to its end is set aside whole, and none of
+// the work in the part that was read runs.
+func TestOpsJournalUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ops.jsonl")
+	if err := os.Mkdir(path, 0o755); err != nil { // reading a folder fails
+		t.Fatal(err)
+	}
+	q := newOpQueue(dir)
+	if len(q.list) != 0 || q.replay {
+		t.Fatalf("queue from an unreadable journal: %d ops, replay %v", len(q.list), q.replay)
+	}
+	aside, _ := filepath.Glob(path + ".broken-*")
+	if len(aside) != 1 {
+		t.Fatalf("journal not set aside: %v", aside)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("journal still in place: %v", err)
 	}
 }

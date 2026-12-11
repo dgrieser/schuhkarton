@@ -190,7 +190,7 @@ func (l *Library) jobLoop(ctx context.Context, j *remoteJob, t jobTask) {
 		waitCtx, stopWait := context.WithCancel(ctx)
 		waiting := make(chan struct{}) // closed when the wait ends: wake-ups are the loop's again
 		if !win.Open(time.Now()) {
-			go l.urgentWaiter(waitCtx, j, waiting, stopWait)
+			go l.urgentWaiter(waitCtx, j, t, waiting, stopWait)
 		}
 		wctx, cancel, ok := win.Wait(waitCtx)
 		close(waiting)
@@ -403,8 +403,9 @@ func (r *jobRate) perHour(now time.Time) float64 {
 // urgentWaiter ends the wait for the window (stop) when urgent work comes, or
 // on a wake-up while urgent work waits (a video for its words); it returns
 // when the wait ends (waiting closed). Other wake-ups need no pass before
-// the window opens.
-func (l *Library) urgentWaiter(waitCtx context.Context, j *remoteJob, waiting <-chan struct{}, stop func()) {
+// the window opens, but new counts: work just queued (a rescan) shows as
+// waiting, not as finished.
+func (l *Library) urgentWaiter(waitCtx context.Context, j *remoteJob, t jobTask, waiting <-chan struct{}, stop func()) {
 	for {
 		select {
 		case <-waiting:
@@ -417,6 +418,7 @@ func (l *Library) urgentWaiter(waitCtx context.Context, j *remoteJob, waiting <-
 				stop()
 				return
 			}
+			l.jobTodo(j, t)
 		case <-waitCtx.Done():
 			return
 		}

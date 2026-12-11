@@ -213,7 +213,12 @@ func (s *Server) backupStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, r, backup.Status{})
 		return
 	}
-	writeJSON(w, r, s.backup.Status())
+	b := s.backup.Status()
+	if !isAdmin(r) {
+		// the folder and raw file errors are for admins only, as in /api/status
+		b.Dir, b.Error = "", ""
+	}
+	writeJSON(w, r, b)
 }
 
 func (s *Server) backupRun(w http.ResponseWriter, r *http.Request) {
@@ -277,6 +282,9 @@ type compactItem struct {
 
 func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	user := userName(r)
+	// the version first: a change landing while the list is built then
+	// shows up as a newer version at the next poll, never the other way round
+	version := s.lib.Version()
 	items := s.lib.Items()
 	approvalOf := s.lib.FaceApprovals()
 	out := make([]compactItem, 0, len(items))
@@ -319,7 +327,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, c)
 	}
-	writeJSON(w, r, map[string]any{"version": s.lib.Version(), "items": out})
+	writeJSON(w, r, map[string]any{"version": version, "items": out})
 }
 
 func (s *Server) item(w http.ResponseWriter, r *http.Request) {
