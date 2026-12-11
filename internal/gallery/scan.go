@@ -118,7 +118,7 @@ func (l *Library) Scan(ctx context.Context) error {
 				return err
 			}
 			name := d.Name()
-			if p != root.Path && (l.excluded(name) || name == TrashDir) {
+			if p != root.Path && (l.excluded(name) || name == TrashDir || name == RepairDir) {
 				if d.IsDir() {
 					return fs.SkipDir
 				}

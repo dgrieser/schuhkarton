@@ -173,7 +173,7 @@
     SK.loadItems();
     ui.trashCount();
     recount();
-    return { entries }; // for going back (the quick round)
+    return { entries, done }; // for going back (the quick round); the groups cleaned up
   }
 
   // a decision on one group: off the list at once (the next group is there right away), the
@@ -319,10 +319,13 @@
         t('{f} Kopien kommen in den Papierkorb ({s}); pro Gruppe bleibt die vorgeschlagene beste Kopie. Favoriten, Namen, Ort und Notizen gehen auf sie über. Rückgängig im Papierkorb.', { f: num(sureFiles), s: size(sureFreed) }),
         t('Bereinigen'), true);
       if (!ok) return;
-      const b = $('[data-bulk]', view);
-      if (b) b.disabled = true;
-      await later(() => apply(sure, { bulk: true }));
+      // off the list at once, as a decision on one group: the files move in the background;
+      // what failed comes back
+      const taken = sure.map((g) => [g, take(g)]);
       draw(view);
+      const r = await later(() => apply(taken.map(([g]) => g), { bulk: true }));
+      for (const [g, at] of taken.reverse()) settle(g, at, !!r?.done?.has(g.id));
+      if (SK.route().view === 'duplikate' && view.isConnected) draw(view);
     });
     $('[data-round]', view)?.addEventListener('click', () => fullView(roundIds(), 0, { round: true }));
     $('.dp-list', view)?.addEventListener('click', (e) => {

@@ -3,6 +3,7 @@ package gallery
 import (
 	"context"
 	"errors"
+	"github.com/dgrieser/schuhkarton/internal/nasretry"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -56,6 +57,26 @@ type jobTask struct {
 
 // blocked tells whether a file the work reads is left out (the share hangs
 // on it).
+// excludedOnPurpose tells whether a file the job reads for it (or the
+// item's own file) is left out on purpose by an admin: not a failure.
+func (l *Library) excludedOnPurpose(t jobTask, it *Item) bool {
+	p := l.Path(it)
+	if nasretry.Excluded(p) {
+		return true
+	}
+	if side, ok := xmpTarget(p, it.Ext()); ok && nasretry.Excluded(side) { // the metadata's sidecar
+		return true
+	}
+	if t.reads != nil {
+		for _, r := range t.reads(it) {
+			if nasretry.Excluded(l.Path(r)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (l *Library) blocked(t jobTask, it *Item) bool {
 	if t.avoid != nil {
 		return t.avoid(it)
@@ -319,12 +340,14 @@ func (l *Library) jobTodo(j *remoteJob, t jobTask) []*Item {
 		switch done, bad := t.state(it, now); {
 		case done:
 			have++
-			if bad {
+			if bad && !(l.blocked(t, it) && l.excludedOnPurpose(t, it)) {
 				failed++
 			}
 		case l.blocked(t, it): // the share hangs on it: left out, counted as failed
 			have++
-			failed++
+			if !l.excludedOnPurpose(t, it) { // left out on purpose: no failure
+				failed++
+			}
 		default:
 			todo = append(todo, it)
 		}

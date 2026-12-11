@@ -291,7 +291,8 @@ func (r *Runner) backup(ctx context.Context) error {
 }
 
 func (r *Runner) excluded(name string) bool {
-	if transient(name) {
+	// files taken out to be repaired (gallery.RepairDir): the share hangs on them
+	if transient(name) || name == ".schuhkarton-reparatur" {
 		return true
 	}
 	for _, pat := range r.opt.Exclude {

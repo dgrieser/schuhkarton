@@ -109,7 +109,7 @@ func (l *Library) JobFailures(kind string) ([]JobFailure, error) {
 		var f JobFailure
 		switch {
 		case l.blocked(t, it): // the share hangs on it: tried again as unreadable
-			if handled && !failed {
+			if handled && !failed || l.excludedOnPurpose(t, it) {
 				continue
 			}
 			f = JobFailure{Why: "das Netzlaufwerk hängt beim Lesen der Datei", Stuck: true}

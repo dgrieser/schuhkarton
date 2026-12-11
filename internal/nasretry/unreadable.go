@@ -58,10 +58,13 @@ type BadFile struct {
 	Strikes int       `json:"strikes"`
 	At      time.Time `json:"at"` // the last strike
 	Err     string    `json:"err"`
+	// Excluded: an admin left it out on purpose; not listed as a problem
+	// any more, until it changes or is tried again
+	Excluded bool `json:"excluded,omitempty"`
 }
 
 // Aside tells whether the file is left out for good (not only for a pause).
-func (b BadFile) Aside() bool { return b.Strikes >= Strikes }
+func (b BadFile) Aside() bool { return b.Excluded || b.Strikes >= Strikes }
 
 // Active tells whether the file is left out now (aside, or in its pause).
 func (b BadFile) Active() bool { return b.Aside() || time.Since(b.At) < StrikePause }
@@ -144,6 +147,31 @@ func Forget(paths ...string) {
 	if len(bad.files) != n {
 		saveLocked()
 	}
+}
+
+// Exclude leaves the files at paths out for good (until they change or
+// Forget tries them again); only files already listed.
+func Exclude(paths ...string) {
+	bad.Lock()
+	defer bad.Unlock()
+	changed := false
+	for _, p := range paths {
+		if f := bad.files[p]; f != nil && !f.Excluded {
+			f.Excluded = true
+			changed = true
+		}
+	}
+	if changed {
+		saveLocked()
+	}
+}
+
+// Excluded tells whether the file at path is left out on purpose.
+func Excluded(path string) bool {
+	bad.Lock()
+	defer bad.Unlock()
+	f := bad.files[path]
+	return f != nil && f.Excluded
 }
 
 // Avoided returns an *UnreadableError when the file at path, with this

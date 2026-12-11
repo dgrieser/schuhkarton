@@ -16,6 +16,8 @@ import (
 func (s *Server) adminRoutes(mux *http.ServeMux, admin func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("POST /api/admin/edit", admin(s.adminEdit))
 	mux.HandleFunc("POST /api/admin/unreadable/retry", admin(s.adminRetryUnreadable))
+	mux.HandleFunc("POST /api/admin/unreadable/exclude", admin(s.adminExcludeUnreadable))
+	mux.HandleFunc("POST /api/admin/unreadable/repair", admin(s.adminRepairUnreadable))
 	mux.HandleFunc("POST /api/admin/rotate", admin(s.adminRotate))
 	mux.HandleFunc("POST /api/admin/crop", admin(s.adminCrop))
 	mux.HandleFunc("GET /api/admin/crop/{id}", admin(s.adminCropImage))
@@ -308,4 +310,47 @@ func (s *Server) adminRetryUnreadable(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	writeJSON(w, r, map[string]any{"ok": true})
+}
+
+// adminExcludeUnreadable leaves unreadable files out on purpose: no longer
+// listed as a problem.
+func (s *Server) adminExcludeUnreadable(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if err := readJSON(r, &req); err != nil || len(req.Paths) == 0 {
+		http.Error(w, "keine Dateien", http.StatusBadRequest)
+		return
+	}
+	s.lib.ExcludeUnreadable(req.Paths)
+	writeJSON(w, r, map[string]any{"ok": true})
+}
+
+// adminRepairUnreadable moves unreadable files into the repair folder of
+// their library folder, out of the library.
+func (s *Server) adminRepairUnreadable(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if err := readJSON(r, &req); err != nil || len(req.Paths) == 0 {
+		http.Error(w, "keine Dateien", http.StatusBadRequest)
+		return
+	}
+	// only files that are listed: no other file of the library moves this way
+	listed := map[string]bool{}
+	for _, f := range s.lib.UnreadableFiles() {
+		listed[f.Path] = true
+	}
+	var paths []string
+	for _, p := range req.Paths {
+		if listed[p] {
+			paths = append(paths, p)
+		}
+	}
+	n, warn := s.lib.MoveToRepair(paths)
+	if n == 0 && len(warn) > 0 {
+		http.Error(w, warn[0], http.StatusConflict)
+		return
+	}
+	writeJSON(w, r, map[string]any{"moved": n, "warnings": warn, "dir": gallery.RepairDir})
 }
