@@ -280,6 +280,8 @@ window.I18N.en = {
   // kinds: photos, videos, documents
   "Dokumente": "Documents",
   "Anzeigen": "Show",
+  "Markieren": "Mark",
+  "Wiederholen": "Loop",
   "zeigen": "show",
   "{x} zeigen oder ausblenden": "Show or hide {x}",
   "Mindestens eine Art bleibt sichtbar": "At least one kind stays visible",

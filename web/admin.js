@@ -812,11 +812,10 @@
   const renderInfo0 = V.renderInfo.bind(V);
   V.renderInfo = function renderInfo(...a) {
     renderInfo0(...a);
-    const panel = $('#vInfoPanel');
-    if (!this.showInfo || !this.detail || !panel || !user() || $('.v-corner', panel)) return;
-    panel.insertAdjacentHTML('afterbegin', `<div class="v-corner">
-      <button class="vbtn" id="vEdit" title="${esc(t('Bearbeiten'))}" aria-haspopup="menu">${icon('edit')}</button></div>`);
-    $('#vEdit', panel).onclick = (e) => vMenu(e.currentTarget);
+    const controls = $('#vInfoPanel .view-controls');
+    if (!this.showInfo || !this.detail || !controls || !user() || $('#vEdit', controls)) return;
+    controls.insertAdjacentHTML('beforeend', `<button type="button" class="btn ghost" id="vEdit" aria-haspopup="menu">${icon('edit')}${esc(t('Bearbeiten'))}</button>`);
+    $('#vEdit', controls).onclick = (e) => vMenu(e.currentTarget);
   };
 
   // ---------------------------------------------------------------------------
