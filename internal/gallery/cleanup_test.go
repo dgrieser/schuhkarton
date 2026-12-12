@@ -55,6 +55,21 @@ func TestCleanupLists(t *testing.T) {
 	if got := ids(CleanOrient); len(got) != 1 || got[0] != turned.Rel {
 		t.Errorf("orient: %v", got)
 	}
+	// a rotation on its way: not listed meanwhile (the counts drop at once)
+	args, _ := json.Marshal(RotateArgs{IDs: []string{turned.ID}, Deg: 90})
+	rot := &Op{ID: "r1", Kind: OpRotate, Args: args, State: "queued"}
+	l.ops.mu.Lock()
+	l.ops.list = append(l.ops.list, rot)
+	l.ops.mu.Unlock()
+	if got := ids(CleanOrient); len(got) != 0 {
+		t.Errorf("orient while a rotation waits: %v", got)
+	}
+	l.ops.mu.Lock()
+	rot.State = "failed" // it failed: listed again
+	l.ops.mu.Unlock()
+	if got := ids(CleanOrient); len(got) != 1 {
+		t.Errorf("orient after a failed rotation: %v", got)
+	}
 	l.mu.Lock()
 	turned.Orient = 6 // turned since, in the file
 	l.mu.Unlock()

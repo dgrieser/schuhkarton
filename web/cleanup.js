@@ -381,10 +381,20 @@
   };
 
   // ---------------------------------------------------------------------------
-  // deciding: in the background, one after the other; the next file shows at once
+  // deciding: in the background; the next file shows at once
   // ---------------------------------------------------------------------------
-  let queue = Promise.resolve();
-  const later = (fn) => (queue = queue.catch(() => {}).then(fn));
+  // each decision is sent at once, not after the one before is through: the server queues the
+  // work in the order it came, and decisions on different files do not wait for each other
+  // (a rotation takes a small machine several seconds; waiting for it kept the decisions after
+  // it unsent on the phone, while the counts still had them)
+  const acts = new Set();
+  const later = (fn) => {
+    const p = Promise.resolve().then(fn);
+    acts.add(p);
+    p.catch(() => {}).finally(() => acts.delete(p));
+    return p;
+  };
+  const allSettled = () => Promise.allSettled([...acts]);
   let reload = 0;
   const reloadSoon = () => { clearTimeout(reload); reload = setTimeout(() => SK.loadItems().catch(() => {}), 1500); };
 
@@ -496,7 +506,7 @@
       removeEventListener('resize', onResize);
       full = null;
       document.body.classList.remove('locked');
-      later(() => { // the page shows what is left once the decisions are through
+      allSettled().then(() => { // the page shows what is left once the decisions are through
         if (SK.route().view === d.route) SK.render();
         loadStatus(true);
       });
@@ -562,7 +572,7 @@
         countHere(kind, -1);
         pending.set(c.id, kind);
         entry.act = later(async () => {
-          const r = await (what === 'keep' ? ACTS.keep(kind, c) : what === 'rotate' || what === 'place' ? ACTS[what](c, arg) : ACTS[what](c));
+          const r = await (what === 'keep' ? ACTS.keep(kind, c) : what === 'rotate' || what === 'place' ? ACTS[what](c, arg) : ACTS[what](c)).catch(() => null);
           if (!r) { // it failed: the message said why; the summary of a round over says so too
             entry.failed = true;
             countHere(kind, 1);
@@ -587,7 +597,7 @@
         undoing = true; // no new decision meanwhile
         const r = await e.act;
         // a decision that failed changed nothing; one whose undo fails stays (the message says why)
-        const u = r && await later(() => r.undo());
+        const u = r && await later(() => r.undo()); // tracked: closing waits for it too
         undoing = false;
         if (r && !u) return;
         if (u) { stats[e.what]--; countHere(kind, 1); reloadSoon(); loadStatus(true); }
