@@ -478,6 +478,7 @@ type Library struct {
 	Visitors background.Visitors
 
 	bgCtx  context.Context // set by Start before serving; also used by queued edits
+	frames frameStore      // the kept frames of video faces (faceframes.go)
 	stopBG context.CancelFunc
 	bg     sync.WaitGroup
 }
