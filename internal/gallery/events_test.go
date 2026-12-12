@@ -1,0 +1,245 @@
+package gallery
+
+import (
+	"context"
+	"encoding/json"
+	"image"
+	"image/color"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestEventEditsAndNewImports(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg")
+	items := l.Items()
+	for i, it := range items {
+		it.Taken = 1600000000 - int64(i)*300
+		it.TakenSrc = "exif"
+		it.Place = "Dresden"
+	}
+	items[3].Kind = Video
+	items[4].Taken -= 100000
+	items[5].Taken -= 200000
+	rebuild := func() eventRecord {
+		f, err := l.groupEvents(context.Background(), l.events.file)
+		if err != nil || len(f.Groups) != 1 {
+			t.Fatalf("events %+v %v", f, err)
+		}
+		if err = l.publishEvents(f); err != nil {
+			t.Fatal(err)
+		}
+		return f.Groups[0]
+	}
+	g := rebuild()
+	if len(g.Items) != 4 {
+		t.Fatal(g)
+	}
+	title := "Unser Ausflug"
+	if err := l.EditEvent(g.ID, EventEdit{Title: &title, Add: []string{items[5].ID}, Remove: []string{items[1].ID}}); err != nil {
+		t.Fatal(err)
+	}
+	l.loadEvents()
+	items[4].Taken += 100000
+	after := rebuild()
+	if g.ID != after.ID || after.Title != title || len(after.Items) != 5 || slices.Contains(after.Items, items[1].ID) || !slices.Contains(after.Items, items[4].ID) || !slices.Contains(after.Items, items[5].ID) {
+		t.Fatal(after)
+	}
+	if err := l.EditEvent(g.ID, EventEdit{Delete: true}); err != nil {
+		t.Fatal(err)
+	}
+	l.loadEvents()
+	f, err := l.groupEvents(context.Background(), l.events.file)
+	if err != nil || len(f.Groups) != 0 || len(l.Items()) != 6 {
+		t.Fatalf("deleted event came back or files lost: %+v", f)
+	}
+}
+
+func TestEventBoundaries(t *testing.T) {
+	a := eventPoint{place: "Zoo", at: 8000, words: []string{"elefant"}}
+	b := eventPoint{place: "Zoo", at: 300}
+	if belongs([]eventPoint{a}, b) {
+		t.Fatal("place alone bridged a long gap")
+	}
+	b.words = []string{"elefant"}
+	if !belongs([]eventPoint{a}, b) {
+		t.Fatal("matching place and context")
+	}
+	b.words = nil
+	a.people = []string{"a"}
+	b.people = []string{"a"}
+	if !belongs([]eventPoint{a}, b) {
+		t.Fatal("matching faces and place")
+	}
+	b.place = "Bahn"
+	if belongs([]eventPoint{a}, b) {
+		t.Fatal("different places")
+	}
+}
+
+func TestEventModelSplit(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg")
+	var ids []string
+	for i, it := range l.Items() {
+		it.Taken = 1600000000 - int64(i)*700
+		ids = append(ids, it.ID)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"choices":[{"message":{"content":`+jsonString(`{"title":"Test","split":3}`)+`}}]}`)
+	}))
+	defer srv.Close()
+	l.aiJob.client = newAIClient(AIOptions{URL: srv.URL, Model: "test"})
+	_, cut, err := l.reviewEvent(t.Context(), eventRecord{Event: Event{Items: ids}})
+	if err != nil || cut != ids[3] {
+		t.Fatal(cut, err)
+	}
+}
+
+func TestStampReview(t *testing.T) {
+	for raw, want := range map[string]string{"22/08/2010": "2010-08-22 12:00", "07/04/2008": "2008-04-07 12:00", "2012/02/08 15:46": "2012-02-08 15:46"} {
+		s := parseStamp(raw)
+		if got := time.Unix(s.Time, 0).UTC().Format("2006-01-02 15:04"); got != want {
+			t.Errorf("%s: %s", raw, got)
+		}
+	}
+	for _, raw := range []string{"31/02/2000", "1/1/99", "09/09/2099", "Invoice 2001-02-03", "2019-01-01 27:00"} {
+		if parseStamp(raw).Time != 0 {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+	l, _ := testLib(t, "a.jpg")
+	it := l.Items()[0]
+	it.TakenSrc = "folder"
+	l.setOCR(it, &OCRInfo{Text: "22/08/2010"})
+	list, _ := l.CleanupList(CleanDates)
+	if len(list) != 1 || list[0].Taken != parseStamp("22/08/2010").Time || list[0].Clock {
+		t.Fatal(list)
+	}
+	it.TakenSrc = "exif"
+	it.MetaTaken = it.Taken
+	if stampEligible(it) {
+		t.Fatal("trusted camera date")
+	}
+	it.TakenSrc = "edit"
+	it.MetaTaken = 0
+	if stampEligible(it) {
+		t.Fatal("overrode a manual edit")
+	}
+}
+
+func TestStampDirections(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 320, 240))
+	for i := range 10 {
+		for x := 0; x < 4; x++ {
+			for y := 0; y < 9; y++ {
+				img.SetRGBA(5+i*8+x, 100+y, color.RGBA{255, 185, 40, 255})
+			}
+		}
+	}
+	for _, src := range []image.Image{img, turnCW(img)} {
+		crops := stampCrops(src, stampRegions(src)...)
+		if len(crops) != 2 || crops[0].Bounds().Dx() < crops[0].Bounds().Dy() {
+			t.Fatal("expected upright and reversed images")
+		}
+	}
+}
+
+func TestPortraitChoice(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg")
+	for _, it := range l.Items() {
+		it.Faces = []Face{{Emb: []float32{1, 0}, W: .2, H: .2, Score: .95}}
+		it.FacesDone = true
+		l.people.labels[FaceRef{it.ID, 0}.key()] = "Sam"
+	}
+	l.recluster()
+	p := l.People()[0]
+	auto := p.Cover
+	other := p.refs[0]
+	if other == auto {
+		other = p.refs[1]
+	}
+	if l.SetPortrait(p.ID, &FaceRef{Item: other.Item, Idx: 9}) == nil {
+		t.Fatal("accepted foreign face")
+	}
+	if err := l.SetPortrait(p.ID, &other); err != nil {
+		t.Fatal(err)
+	}
+	l.recluster()
+	if l.Person(p.ID).Cover != other || p.Cover != auto {
+		t.Fatal("choice lost or old snapshot mutated")
+	}
+	if err := l.SetPortrait(p.ID, nil); err != nil || l.Person(p.ID).Cover != auto {
+		t.Fatal("reset failed", err)
+	}
+}
+
+func TestPlausibleStamp(t *testing.T) {
+	for _, bad := range []string{"2021-02-29", "2007-04-31", "2012/00/08", "2012/02/00", "2012/02/08 15:60", "2012/02/08 24:00", "2012/02/08 00:01:99", "2008/04.07", "2O12/02/08", "1899-03-04", time.Now().AddDate(0, 0, 1).Format("2006/01/02")} {
+		if parseStamp(bad).Time != 0 {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	a, b := parseStamp("22/08/2010"), parseStamp("2012/02/0815:46")
+	if b.Time == 0 || !b.Clock || parseStamp("29.02.2020").Time == 0 {
+		t.Fatal("valid stamp missed")
+	}
+	it := &Item{TakenSrc: "folder", Taken: b.Time}
+	if s := chooseStamp(it, a, b); s.Time != b.Time || s.Alternative != a.Time || s.Agreed {
+		t.Fatalf("expected folder tiebreaker %+v", s)
+	}
+	if s := chooseStamp(it, parseStamp("08.02.2012"), b); !s.Agreed || s.Time != b.Time || !s.Clock {
+		t.Fatal(s)
+	}
+}
+
+// Exercise the same thumbnail -> vision -> independent cropped OCR -> wizard
+// path with synthetic shapes and a local fake provider.
+func TestStampTwoReadings(t *testing.T) {
+	l, _ := testLib(t, "a.jpg")
+	it := l.Items()[0]
+	it.TakenSrc = "mtime"
+	img := image.NewRGBA(image.Rect(0, 0, 480, 320))
+	for i := range 10 {
+		for x := 0; x < 6; x++ {
+			for y := 0; y < 14; y++ {
+				img.SetRGBA(312+i*13+x, 278+y, color.RGBA{255, 205, 20, 255})
+			}
+		}
+	}
+	path := l.CachePath(it, VarSmall)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJPEG(path, img, 96); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		answer := `{"stamp":"22/08/2010","crop":1}`
+		if body.Model == "GLM-OCR" {
+			answer = "22/08/2011"
+		}
+		io.WriteString(w, `{"choices":[{"message":{"content":`+jsonString(answer)+`}}]}`)
+	}))
+	defer srv.Close()
+	l.stampJob.client = newAIClient(AIOptions{URL: srv.URL, Model: "vision"})
+	l.ocrJob.client = newAIClient(AIOptions{URL: srv.URL, Model: "GLM-OCR"})
+	if err := l.readStamp(t.Context(), it); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := l.CleanupList(CleanDates)
+	if len(list) != 1 || list[0].Taken != parseStamp("22/08/2010").Time || list[0].Alternative != parseStamp("22/08/2011").Time {
+		t.Fatalf("suggestions: %+v", list)
+	}
+	if it.TakenSrc != "mtime" {
+		t.Fatal("suggestion changed date before approval")
+	}
+}

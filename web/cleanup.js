@@ -28,7 +28,7 @@
       hint: 'Orte aus Fotos derselben Zeit oder aus dem Ordnernamen beim Import: übernehmen oder bestätigen',
       empty: 'Keine ungefähren Orte zu prüfen', order: 62 },
     dates: { route: 'datenpruefen', title: 'Ungefähre Daten', icon: 'cal', quick: 'Daten prüfen',
-      hint: 'Daten aus den Fotos mit den Nummern davor und danach: bestätigen oder verwerfen',
+      hint: 'Datumsstempel und Schätzungen aus benachbarten Fotos prüfen',
       empty: 'Keine ungefähren Daten zu prüfen', order: 64 },
   };
   SK.NAV_PARENT.beschaedigt = 'aufraeumen';
@@ -481,7 +481,7 @@
   // the place: only while the file still has none, when it had none
   ACTS.place = (c, place) => editAct(c, { place, noPlaceOnly: c.from === 'near' });
   // the date confirmed: kept as an edit (exact from now on, also when the photos around go)
-  ACTS.date = (c) => editAct(c, { taken: new Date(c.taken * 1000).toISOString().slice(0, 19) });
+  ACTS.date = (c, value) => editAct(c, { taken: value || new Date(c.taken * 1000).toISOString().slice(0, 19) });
 
   // the files of a quick round: the first dozen, those put off for later last
   const putOff = new Map(); // id -> order put off
@@ -594,7 +594,7 @@
         countHere(kind, -1);
         pending.set(c.id, kind);
         entry.act = later(async () => {
-          const r = await (what === 'keep' ? ACTS.keep(kind, c) : what === 'rotate' || what === 'place' ? ACTS[what](c, arg) : ACTS[what](c)).catch(() => null);
+          const r = await (what === 'keep' ? ACTS.keep(kind, c) : what === 'rotate' || what === 'place' || what === 'date' ? ACTS[what](c, arg) : ACTS[what](c)).catch(() => null);
           if (!r) { // it failed: the message said why; the summary of a round over says so too
             entry.failed = true;
             countHere(kind, 1);
@@ -680,7 +680,7 @@
       const c = cur();
       if (!c) { end(); return; }
       if (kind === 'orient' && turn === null) turn = picked = c.turn;
-      const when = c.taken ? `${SK.fmtDay(c.taken)} ${SK.fmtTime(c.taken)}` : '';
+      const when = c.stamp && !c.clock ? SK.fmtDay(c.taken) : c.taken ? `${SK.fmtDay(c.taken)} ${SK.fmtTime(c.taken)}` : '';
       // the turns: a toggle each (pressed again: as it is), right above the button that turns
       const turns = kind === 'orient' ? `<div class="cl-turnrow"><div class="cl-turns" role="group" aria-label="${esc(t('Drehen'))}">${[[270, 'rotl', '90° nach links', 'L'], [180, 'refresh', '180°', 'U'], [90, 'rotate', '90° nach rechts', 'R']].map(([deg, ic, l, key]) =>
         `<button type="button" data-turn="${deg}" class="${turn === deg ? 'on' : ''}" aria-pressed="${turn === deg}" title="${esc(t(l))} (${key})">${icon(ic)}${deg === c.turn ? `<em>${esc(t('Vorschlag'))}</em>` : ''}</button>`).join('')}</div></div>` : '';
@@ -689,8 +689,22 @@
         || (kind === 'place' && c.from === 'near' ? t('Ohne Ort lassen') : '');
       // places and dates: what is suggested, and where from; the photo of the same time beside it
       const nearPic = c.nearId ? `<img class="cl-nearpic" alt="" src="${(() => { const it = S.byId.get(c.nearId); return it ? SK.thumbURL(it) : `/t/${c.nearId}/s.jpg`; })()}" title="${esc(nearLine(c))}">` : '';
+      const stampFields = (ts, clock) => {
+        const iso = new Date(ts * 1000).toISOString();
+        const now = new Date();
+        const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+        return `<input type="date" required min="1900-01-01" max="${today}" value="${iso.slice(0, 10)}" aria-label="${t('Datum')}">
+          <input type="time" step="1" value="${clock ? iso.slice(11, 19) : ''}" aria-label="${t('Aufnahmezeit')}">`;
+      };
       const sugg = kind === 'place' ? `<div class="cl-sugg">${nearPic}<div><b>${icon('pin')} ${esc(c.place)}</b><small>${esc(placeWhy(c))}${c.from === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>
           ${c.alt ? `<small>${esc(altWhy(c))}: <b>${esc(c.alt)}</b>${c.altFrom === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>` : ''}</div></div>`
+        : c.stamp ? `<div class="cl-sugg"><div>
+          <small>${t('Datumsstempel im Bild')} · ${t(c.agreed ? 'Beide Lesungen stimmen überein' : 'Vorschlag prüfen')}</small>
+          <div class="stamp-fields">${stampFields(c.stamp, c.clock)}</div>
+          ${c.alternative ? `<button type="button" class="link" data-other-date>${t('Abweichende Lesung')} · ${c.altClock ? dayTime(c.alternative) : SK.fmtDay(c.alternative)}</button>` : ''}
+          <small data-no-clock ${c.clock ? 'hidden' : ''}>${t('Nur Datum, gespeichert mit 12:00 Uhr')}</small>
+          ${c.base ? `<small>${t('Bisheriges Datum')} · ${dayTime(c.base)}</small>` : ''}
+        </div></div>`
         : kind === 'dates' ? `<div class="cl-sugg"><div><b>${icon('cal')} ${esc(dayTime(c.taken))}</b><small>${esc(t('aus den Fotos mit den Nummern davor und danach'))}</small>
           ${c.base ? `<small>${esc(t('sonst'))}: ${esc(SK.fmtDay(c.base))} (${esc(baseWhy(c))})</small>` : ''}</div></div>` : '';
       el.innerHTML = `${top}
@@ -706,6 +720,18 @@
           <button type="button" class="primary" data-yes title="${esc(t('Bestätigen'))} (Enter)">${yesHTML()}</button></div></div>`;
       bindTop();
       $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
+      if (c.stamp) {
+        const fields = $('.stamp-fields', el);
+        fields.oninput = () => { $('[data-no-clock]', el).hidden = !!$('input[type=time]', fields).value; };
+        let other = true;
+        $('[data-other-date]', el)?.addEventListener('click', (e) => {
+          fields.innerHTML = other ? stampFields(c.alternative, c.altClock) : stampFields(c.stamp, c.clock);
+          fields.oninput();
+          const stamp = other ? c.stamp : c.alternative;
+          e.currentTarget.textContent = `${t('Abweichende Lesung')} · ${(other ? c.clock : c.altClock) ? dayTime(stamp) : SK.fmtDay(stamp)}`;
+          other = !other;
+        });
+      }
       const img = $('.cl-img', el);
       img.onload = fit;
       const upcoming = byId.get(ids[pos + 1]);
@@ -730,7 +756,14 @@
     const yes = () => {
       if (kind === 'orient') { if (turn) decide('rotate', turn); else decide('keep'); }
       else if (kind === 'place') { const c = cur(); if (c?.from === 'near') decide('place', c.place); else decide('keep'); } // the folder's place: confirmed
-      else if (kind === 'dates') decide('date');
+      else if (kind === 'dates') {
+        const date = $('.stamp-fields input[type=date]', el), time = $('.stamp-fields input[type=time]', el);
+        if (!date) decide('date');
+        else if (date.reportValidity() && time.reportValidity()) {
+          const clock = time.value || '12:00';
+          decide('date', `${date.value}T${clock}${clock.length === 5 ? ':00' : ''}`);
+        }
+      }
       else decide(kind === 'small' ? 'trash' : 'move');
     };
     // a turn button pressed again (or a tap on the picture): shown as it is

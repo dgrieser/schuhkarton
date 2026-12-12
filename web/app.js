@@ -442,24 +442,16 @@
   const CARD_SORTS = {}; // kind: [[key, label]] of its sort button
   function cardTools(kind, sorts) {
     CARD_SORTS[kind] = sorts;
-    const c = CARD[kind], sort = store.get(`sort-${kind}`, sorts[0][0]);
-    return `<button class="btn sort-btn" data-sort title="${t('Sortieren')}: ${esc(t((sorts.find(([k]) => k === sort) || sorts[0])[1]))}" aria-haspopup="menu">${icon('sort')}${icon('down')}</button>
-      <label class="zoom" title="${t('Größe')}">${icon(kind === 'people' ? 'people' : 'photos')}<input type="range" min="${c.min}" max="${c.max}" step="${c.step}" value="${store.get(`csize-${kind}`, c.def)}" data-csize aria-label="${t('Größe')}"></label>`;
+    const c = CARD[kind];
+    return `<label class="zoom" title="${t('Größe')}">${icon(kind === 'people' ? 'people' : 'photos')}<input type="range" min="${c.min}" max="${c.max}" step="${c.step}" value="${store.get(`csize-${kind}`, c.def)}" data-csize aria-label="${t('Größe')}"></label>`;
   }
   // the size goes to the cards in box; a new order draws them again
   function bindCardTools(head, box, kind, redraw) {
     const apply = (v) => box.style.setProperty('--cardw', `${v}px`);
     apply(store.get(`csize-${kind}`, CARD[kind].def));
     $('[data-csize]', head).oninput = (e) => { apply(+e.target.value); store.set(`csize-${kind}`, +e.target.value); };
-    const b = $('[data-sort]', head);
-    b.onclick = () => {
-      const cur = store.get(`sort-${kind}`, CARD_SORTS[kind][0][0]);
-      menu(b, [{ head: t('Sortieren') }, ...CARD_SORTS[kind].map(([k, l]) => ({ icon: k === cur ? 'check' : 'none', label: t(l), run: () => {
-        store.set(`sort-${kind}`, k);
-        b.title = `${t('Sortieren')}: ${t(l)}`;
-        redraw();
-      } }))]);
-    };
+    box.dataset.cardKind = kind;
+    box.addEventListener('sortchange', redraw);
   }
 
   // a hidden group with its "Wieder zeigen" button
@@ -1403,10 +1395,17 @@
       $('#vPrev').hidden = this.i === 0;
       $('#vNext').hidden = this.i >= this.list.length - 1;
       // found by a search, a filter or on a page of its own: one tap shows all photos around it
-      const ctx = route.view !== 'fotos' && S.byId.has(it.id) && !this.slideT;
-      $('#vTitle').innerHTML = `<b>${fmtLong(it.t)}</b><div class="v-sub"><span>${[it.ap ? t('ungefähr') : fmtTime(it.t), it.p, t('{i} von {n}', { i: num(this.i + 1), n: num(this.list.length) })].filter(Boolean).map(esc).join(' · ')}</span>${ctx
-        ? `<button type="button" class="v-ctx" data-ctx title="${t('Suche und Filter verlassen: alle Fotos rund um dieses zeigen')}">${icon('photos')}<span>${t('Alle Fotos')}</span></button>` : ''}</div>`;
-      $('[data-ctx]', $('#vTitle'))?.addEventListener('click', () => this.context());
+      const title = $('#vTitle');
+      const filtered = route.view !== 'fotos';
+      const canSwitch = S.byId.has(it.id) && (filtered || (this.inCtx && this.ctxFrom));
+      const subtitle = [it.ap ? t('ungefähr') : fmtTime(it.t), it.p, t('{i} von {n}', { i: num(this.i + 1), n: num(this.list.length) })].filter(Boolean).map(esc).join(' · ');
+      const caption = `<b>${fmtLong(it.t)}</b><span>${subtitle}</span>`;
+      title.innerHTML = canSwitch ? `<button class="scope" aria-haspopup="menu"><span>${caption}</span>${icon('down')}</button>` : caption;
+      const scope = $('.scope', title);
+      if (scope) scope.onclick = () => menu(scope, [
+        { icon: filtered ? 'check' : 'none', label: t('Gefilterte Auswahl'), run: () => { if (!filtered) history.back(); } },
+        { icon: filtered ? 'none' : 'check', label: t('Alle Fotos'), run: () => { if (filtered) this.context(); } },
+      ]);
       this.strip();
       this.detail = null;
       const d = await api(`/api/item/${it.id}`).catch(() => null);
@@ -1562,7 +1561,11 @@
           : f.ok ? `<span class="face-ok" title="${t('Bestätigt')}">${icon('check')}</span>` : '';
         return `<a href="${f.person ? `#/person/${encodeURIComponent(f.person)}` : '#'}" data-face="${f.idx}"${ok ? ' class="ok"' : ''}><img src="${faceURL(it.id, f.idx, f.v)}" alt="">${ok}${esc(name)}${at}</a>`;
       }).join('');
+      const controls = ['vPlay', 'vFull', 'vLoop'].map((id) => document.getElementById(id));
+      const faceButton = $('#vFaces');
+      $('#viewControls').append(...controls, faceButton);
       p.innerHTML = `
+        <div class="view-controls"></div>
         <h3>${t('Aufnahme')}</h3>
         <div class="big">${fmtLong(d.taken)}</div>
         <div class="muted">${d.takenSrc === 'number' ? t('Datum ungefähr (aus den Fotos mit den Nummern davor und danach)') : d.takenSrc === 'folder' || d.takenSrc === 'mtime' ? t('Datum ungefähr (aus Ordner bzw. Datei)') : t('{time} Uhr', { time: fmtTime(d.taken) })}</div>
@@ -1571,7 +1574,7 @@
           ${d.geoPlace && d.geoPlace.toLowerCase() !== (d.place || '').toLowerCase() ? `<div class="muted">${t('Ort laut GPS')}: <a class="link" href="#/suche/${encodeURIComponent(`ort:"${d.geoPlace}"`)}">${esc(d.geoPlace)}</a></div>` : ''}
           ${d.gps ? `<div class="muted">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}${d.alt ? ` · ${Math.round(d.alt)} m` : ''}</div>` : ''}</div>
           ${d.gps ? `<div class="minimap" id="vMap"${this.mapOpen ? '' : ' hidden'}></div>` : ''}` : ''}
-        ${faces || Account.can('user') ? `<h3>${t('Personen')}${Account.can('user') ? ` <button class="link ai-redo mark-face" data-markface title="${t('Ein Gesicht selbst einrahmen, z.B. wenn es nicht erkannt wurde')}">${icon('face-plus')}<span>${t('Gesicht markieren')}</span></button>` : ''}${approveBtn}</h3>${faces ? `<div class="faces">${faces}</div>` : ''}` : ''}
+        ${faces || Account.can('user') ? `<h3>${t('Personen')}${Account.can('user') ? ` <button class="link ai-redo mark-face" data-markface title="${t('Ein Gesicht selbst einrahmen, z.B. wenn es nicht erkannt wurde')}">${icon('face-plus')}<span>${t('Gesicht hinzufügen')}</span></button>` : ''}${approveBtn}</h3><div class="face-controls"></div>${faces ? `<div class="faces">${faces}</div>` : ''}` : ''}
         ${ai ? `<h3>${t('Beschreibung')} <span class="ai-badge" title="${t('Von einem KI-Modell geschrieben')}">${t('KI')}</span></h3>
           ${aiText ? `<div class="ai-desc">${aiText}</div>` : ''}
           ${aiTags.length ? `<div class="chips">${aiTags.map((k) => `<a class="chip" href="#/suche/${encodeURIComponent(k)}">${esc(k)}</a>`).join('')}</div>` : ''}
@@ -1585,11 +1588,23 @@
           : Account.can('admin') && d.speechOn ? `<button class="link ai-redo" data-respeech>${t('Sprache neu erkennen')}</button>` : ''}
         ${d.desc ? `<h3>${d.ocr ? t('Text aus der Datei') : t('Text im Bild')}</h3><div class="text">${text}</div>` : ''}
         ${d.keywords?.length || d.category ? `<h3>${t('Stichwörter')}</h3><div class="chips">${[d.category, ...(d.keywords || [])].filter((v, i, a) => v && a.indexOf(v) === i).map((k) => `<a class="chip" href="#/suche/${encodeURIComponent(k)}">${icon('tag')}${esc(k)}</a>`).join('')}</div>` : ''}
-        ${camera || shot ? `<h3>${t('Kamera')}</h3><div class="kv">${icon('camera')}<div>${esc(camera || t('Unbekannt'))}${d.lens ? `<div class="muted">${esc(d.lens)}</div>` : ''}${shot ? `<div class="muted">${esc(shot)}</div>` : ''}</div></div>` : ''}
+        <h3>${t('Kamera')}</h3><div class="kv">${icon('camera')}<div>${esc(camera || (d.lens || shot ? t('Unbekannt') : t('Keine Kameradaten')))}${d.lens ? `<div class="muted">${esc(d.lens)}</div>` : ''}${shot ? `<div class="muted">${esc(shot)}</div>` : ''}
+          <div class="muted">${d.metaTaken ? `${t('Aufnahmezeit')} · ${fmtDay(d.metaTaken)} ${fmtTime(d.metaTaken)}` : t('Kein Aufnahmedatum in den Metadaten')}</div></div></div>
         <h3>${t('Datei')}</h3>
-        <div class="kv">${icon('file')}<div>${esc(d.name)}<div class="muted">${[fmtSize(d.size), mp, d.duration ? fmtDur(d.duration) : '', d.codec].filter(Boolean).map(esc).join(' · ')}</div></div></div>
+        <div class="kv">${icon('file')}<div>${esc(d.name)}<div class="muted">${[fmtSize(d.size), mp, d.duration ? fmtDur(d.duration) : '', d.codec].filter(Boolean).map(esc).join(' · ')}</div>
+          <div class="muted">${t('Geändert')} · ${d.mtime ? new Date(d.mtime * 1000).toLocaleString(EN ? 'en-GB' : 'de-DE') : t('Unbekannt')}</div></div></div>
         <div class="kv">${icon('folder')}<div><a class="link" href="#/alben/${encodeURIComponent(d.album)}">${esc(d.album)}</a><div><code>${esc(d.path)}</code></div></div></div>
         <div class="kv">${icon('download')}<div><a class="link" href="/o/${it.id}?dl=1">${t('Original herunterladen')}</a>${d.mp4 ? ` · <a class="link" href="/v/${it.id}?h264=1&dl=1" title="${t('Für Geräte, die das Original nicht abspielen')}">${t('als MP4')}</a>` : ''} · <a class="link" href="/o/${it.id}" target="_blank" rel="noopener">${t('öffnen')}</a>${it.k === 2 ? '' : ` · <a class="link" href="/print/${it.id}?v=${it.v}" data-print>${t('drucken')}</a>`}</div></div>`;
+      $('.view-controls', p).append(...controls);
+      $('.face-controls', p)?.append(faceButton);
+      for (const [b, label] of [[controls[0], 'Diashow'], [controls[1], 'Vollbild'], [controls[2], 'Video wiederholen'], [faceButton, 'Gesichter anzeigen']]) {
+        b.className = 'btn ghost';
+        b.setAttribute('aria-label', t(label));
+        b.title = t(label);
+      }
+      faceButton.setAttribute('aria-pressed', this.showFaces);
+      controls[0].setAttribute('aria-pressed', !!this.slideT);
+      FS.sync();
       // the map: closed at first, the link next to "Ort" opens and closes it (kept for the next photos);
       // drawn only once open, Leaflet needs a visible box
       const mapBox = $('#vMap', p);
@@ -1712,7 +1727,7 @@
     drawFaces() {
       $('.v-faces', this.media)?.remove();
       $('#vApproveAll')?.remove();
-      $('#vFaces').classList.toggle('on', this.showFaces);
+      $('#vFaces').setAttribute('aria-pressed', this.showFaces);
       this.el.classList.toggle('faces-on', this.showFaces);
       const d = this.detail;
       if (this.showFaces && d) this.drawApproveAll(d);
@@ -2551,7 +2566,8 @@
     startSlides() {
       this.stopSlides();
       $('#vPlay').innerHTML = icon('pause');
-      $('#vPlay').classList.add('on');
+      $('#vPlay').setAttribute('aria-pressed', true);
+      if (this.showInfo) $('#vInfo').click();
       this.slideT = setInterval(() => {
         if (this.i >= this.list.length - 1) { this.stopSlides(); return; }
         this.media.style.transition = 'opacity .5s';
@@ -2563,7 +2579,7 @@
       clearInterval(this.slideT);
       this.slideT = 0;
       $('#vPlay').innerHTML = icon('play');
-      $('#vPlay').classList.remove('on');
+      $('#vPlay').setAttribute('aria-pressed', false);
     },
   };
 
@@ -2951,7 +2967,7 @@
   // ---------------------------------------------------------------------------
   let route = { view: 'fotos', arg: '' };
   // pages below a sidebar entry: that entry is marked (cleanup.js adds its pages)
-  const NAV_PARENT = { ort: 'orte', person: 'personen', ausgeblendet: 'personen' };
+  const NAV_PARENT = { ereignis: 'erinnerungen', ort: 'orte', person: 'personen', ausgeblendet: 'personen' };
   let cleanup = [];
   const extraGalleries = [];
 
@@ -3144,7 +3160,7 @@
   }
 
   const Filter = {
-    el: $('#fpanel'), facets: null, open_: false, n: null, placeQ: '',
+    el: $('#fpanel'), facets: null, open_: false, n: null, queries: {}, expanded: new Set(),
     async open() {
       this.open_ = true;
       this.el.hidden = false;
@@ -3155,11 +3171,23 @@
       if (!$('.fp-body', this.el)) this.el.insertAdjacentHTML('beforeend', '<div class="fp-body"></div>');
       this.mark(true);
       this.place();
-      if (!this.facets) this.facets = await api(`/api/facets?lang=${LANG}`).catch(() => ({}));
-      if (!S.people.length) await loadPeople().catch(() => {});
+      // Local sort choices are available immediately, even on a cold index.
       this.draw();
+      const pending = [];
+      if (!this.facets) pending.push(api(`/api/facets?lang=${LANG}`, { quiet: true }).then((f) => { this.facets = f; }));
+      if (!('people' in S.peopleInfo)) pending.push(loadPeople());
+      if (pending.length) {
+        await Promise.allSettled(pending);
+        const active = this.el.contains(document.activeElement) && document.activeElement;
+        this.draw();
+        if (active?.dataset?.ps) {
+          const field = $(`[data-ps="${active.dataset.ps}"]`, this.el);
+          field?.focus({ preventScroll: true });
+          field?.setSelectionRange(active.selectionStart, active.selectionEnd);
+        }
+      }
     },
-    close() { this.open_ = false; this.el.hidden = true; this.mark(false); },
+    close() { this.open_ = false; this.observer?.disconnect(); this.el.hidden = true; this.mark(false); },
     // the filter button folds the panel up again while it is open
     mark(on) {
       $('#search').classList.toggle('fopen', on);
@@ -3198,8 +3226,8 @@
       const word = (key, cv) => ({ key, val: cv, label: wordLabel(cv) });
       const weekOrder = [1, 2, 3, 4, 5, 6, 0].map((i) => DAYS_DE[i].toLowerCase());
       return [
-        named.length && { title: t('Personen'), items: named.map((p) => ({ key: 'person', val: p.name, label: p.name, img: faceURL(p.cover.item, p.cover.idx), n: p.count })) },
-        f.places?.length && { title: t('Orte'), search: true, items: f.places.map((x) => ({ key: 'ort', val: x.label, label: x.label, n: x.count })) },
+        named.length && { title: t('Personen'), search: 'person', items: named.map((p) => ({ key: 'person', val: p.name, label: p.name, img: faceURL(p.cover.item, p.cover.idx), n: p.count })) },
+        f.places?.length && { title: t('Orte'), search: 'place', items: f.places.map((x) => ({ key: 'ort', val: x.label, label: x.label, n: x.count })) },
         f.years?.length && { title: t('Jahr'), items: f.years.map((x) => ({ key: 'jahr', val: x.label, label: x.label, n: x.count })) },
         { title: t('Monat'), items: MONTHS_DE.map((m) => word('monat', m.toLowerCase())) },
         { title: t('Jahreszeit'), items: ['frühling', 'sommer', 'herbst', 'winter'].map((x) => word('jahreszeit', x)) },
@@ -3217,26 +3245,65 @@
     draw() {
       if (!this.open_) return;
       const p = this.current();
+      const sections = this.sections();
       const chip = (it) => `<button class="chip ${this.has(p, it.key, it.val) ? 'on' : ''}" data-k="${esc(it.key)}" data-v="${esc(it.val)}"
-        ${it.n ? `title="${num(it.n)}"` : ''}>${it.img ? `<img src="${it.img}" alt="">` : ''}${esc(it.label)}</button>`;
-      const pq = this.placeQ.toLowerCase();
+        ${it.n ? `title="${num(it.n)}"` : ''}>${it.img ? `<img src="${it.img}" loading="lazy" alt="">` : ''}${esc(it.label)}</button>`;
+      const cards = $('[data-card-kind]'), kind = cards?.dataset.cardKind;
+      const search = route.view === 'suche';
+      const sorts = search ? [['rel', 'Relevanz'], ['date', 'Datum']] : CARD_SORTS[kind];
+      const sortKey = search ? 'searchSort' : `sort-${kind}`;
+      const sort = sorts && store.get(sortKey, sorts[0][0]);
       // no title and no close button: the filter button (a phone: the grip) closes it; a line
       // with the hits and "reset" only while filters are on
       $('.fp-body', this.el).innerHTML = `${p.filters.length ? `<div class="fp-bar"><span class="count">${this.n !== null && route.view === 'suche' ? pl(this.n, '{n} Treffer', '{n} Treffer') : ''}</span>
         <button class="btn ghost" data-reset>${t('Zurücksetzen')}</button></div>` : ''}
-        ${this.sections().map((sec) => {
-          let items = sec.items;
-          if (sec.search && pq) items = items.filter((x) => x.label.toLowerCase().includes(pq));
-          const showAll = sec.search ? (pq ? 60 : 18) : 200;
-          return `<h4>${sec.title}</h4>${sec.search ? `<input class="filt" data-ps placeholder="${t('Ort suchen …')}" value="${esc(this.placeQ)}">` : ''}
-            <div class="chips">${items.slice(0, showAll).map(chip).join('')}</div>`;
+        ${sorts ? `<h4>${t('Sortieren')}</h4><div class="chips">${sorts.map(([k, l]) =>
+          `<button class="chip ${k === sort ? 'on' : ''}" aria-pressed="${k === sort}" data-order="${k}">${t(l)}</button>`).join('')}</div>` : ''}
+        ${sections.map((sec) => {
+          if (!sec.search) return `<h4>${sec.title}</h4><div class="chips">${sec.items.slice(0, 200).map(chip).join('')}</div>`;
+          const label = t(sec.search === 'person' ? 'Person suchen …' : 'Ort suchen …');
+          return `<h4>${sec.title}</h4><input type="search" class="filt" data-ps="${sec.search}" placeholder="${label}" aria-label="${label}" value="${esc(this.queries[sec.search] || '')}">
+            <div class="chips limited"></div><button class="link facet-more" hidden></button>`;
         }).join('')}
         <p class="hint">${t('Mehrere Werte einer Art bedeuten „oder“, verschiedene Arten „und“. Tippen geht auch:')}
           ${(EN ? ['summer 2019 dresden', 'place:Dresden', 'person:Anna', 'day:weekend', 'type:video', '-type:screenshot'] : ['sommer 2019 lübbecke', 'ort:Dresden', 'person:Anna', 'tag:wochenende', 'typ:video', '-typ:screenshot']).map((x) => `<code>${x}</code>`).join(', ')}.</p>`;
       for (const b of $$('[data-k]', this.el)) b.onclick = () => this.toggle(b.dataset.k, b.dataset.v);
       $('[data-reset]', this.el)?.addEventListener('click', () => { const q = this.current(); q.filters = []; runQuery(buildQ(q)); setTimeout(() => this.draw(), 0); });
-      const ps = $('[data-ps]', this.el);
-      if (ps) ps.oninput = () => { this.placeQ = ps.value; const pos = ps.selectionStart; this.draw(); const n = $('[data-ps]', this.el); n.focus(); n.setSelectionRange(pos, pos); };
+      for (const b of $$('[data-order]', this.el)) b.onclick = () => {
+        store.set(sortKey, b.dataset.order);
+        if (search) rerender();
+        else cards.dispatchEvent(new Event('sortchange'));
+        this.close();
+      };
+      this.observer?.disconnect();
+      this.observer = new ResizeObserver((entries) => entries.forEach(({ target }) => target.measureRows()));
+      for (const input of $$('[data-ps]', this.el)) {
+        const key = input.dataset.ps, list = input.nextElementSibling, more = list.nextElementSibling;
+        const { items } = sections.find((s) => s.search === key);
+        list.measureRows = () => {
+          more.hidden = list.scrollHeight <= 222;
+          const cutoff = (list.firstElementChild?.offsetTop || 0) + 222;
+          const visible = [...list.children].map((b) => b.offsetTop < cutoff);
+          [...list.children].forEach((b, i) => { b.inert = !visible[i] && list.classList.contains('limited'); });
+        };
+        const expand = () => {
+          const all = this.expanded.has(key);
+          list.classList.toggle('limited', !all);
+          more.textContent = t(all ? 'Weniger anzeigen' : 'Mehr anzeigen');
+          more.setAttribute('aria-expanded', all);
+        };
+        const update = () => {
+          const q = input.value.trim().toLowerCase();
+          list.innerHTML = items.filter((x) => x.label.toLowerCase().includes(q)).map(chip).join('');
+          for (const b of $$('[data-k]', list)) b.onclick = () => this.toggle(b.dataset.k, b.dataset.v);
+          expand();
+          list.measureRows();
+        };
+        more.onclick = () => { if (!this.expanded.delete(key)) this.expanded.add(key); expand(); list.measureRows(); };
+        input.oninput = () => { this.queries[key] = input.value; this.expanded.delete(key); update(); };
+        this.observer.observe(list);
+        update();
+      }
     },
   };
   $('#filterBtn').onclick = (e) => { e.preventDefault(); e.stopPropagation(); Filter.open_ ? Filter.close() : Filter.open(); };
@@ -3458,6 +3525,122 @@
   // ---------------------------------------------------------------------------
   // views
   // ---------------------------------------------------------------------------
+  function eventCaption(items) {
+    if (!items.length) return '';
+    const first = items.at(-1), last = items[0];
+    const end = fmtDay(first.t) === fmtDay(last.t) ? '' : ` – ${fmtDay(last.t)}`;
+    return `${fmtDay(first.t)}${end} · ${pl(items.length, '{n} Element', '{n} Elemente')}`;
+  }
+
+  async function showEvents(host) {
+    const res = await api('/api/events').catch(() => null);
+    if (!host.isConnected) return;
+    if (!res?.ready) {
+      host.textContent = t(res ? 'Ereignisse werden im Hintergrund zusammengestellt.' : 'Ereignisse konnten nicht geladen werden.');
+      const timer = setTimeout(() => { if (host.isConnected) showEvents(host); }, 20000);
+      cleanup.push(() => clearTimeout(timer));
+      return;
+    }
+    const events = res.events.map((g) => ({ ...g, items: g.items.map((id) => S.byId.get(id)).filter(Boolean) })).filter((g) => g.items.length);
+    host.innerHTML = `<div class="head"><h2>${t('Ereignisse')} · ${num(events.length)}</h2>
+      <input type="search" class="filter-in" aria-label="${t('Ereignisse filtern …')}" placeholder="${t('Ereignisse filtern …')}"></div>
+      <div class="cards"></div><button class="btn" data-more>${t('Mehr anzeigen')}</button>`;
+    const cards = $('.cards', host), more = $('[data-more]', host), input = $('input', host);
+    let limit = 8;
+    const draw = () => {
+      const q = input.value.toLowerCase().trim();
+      const list = q ? events.filter((g) => `${g.title} ${eventCaption(g.items)} ${g.items[0].p || ''}`.toLowerCase().includes(q)) : events;
+      cards.innerHTML = list.slice(0, limit).map((g) => `<a class="card" href="#/ereignis/${encodeURIComponent(g.id)}">
+        <div class="cv"><img loading="lazy" src="${thumbURL(g.items[0])}" alt=""></div>
+        <b>${esc(g.title)}</b><small>${eventCaption(g.items)}</small></a>`).join('') || esc(t('Keine Treffer'));
+      more.hidden = limit >= list.length;
+    };
+    input.oninput = () => { limit = 8; draw(); };
+    more.onclick = () => { limit += 24; draw(); };
+    draw();
+  }
+
+  function editEvent(event, items) {
+    const dlg = window.SK.ui.dialog(t('Ereignis bearbeiten'), `<div class="event-form">
+      <label>${t('Titel')}<input class="filter-in" required maxlength="120" data-title value="${esc(event.title)}"></label>
+      <div class="chips"><button class="chip on" data-members>${t('Auswahl')}</button><button class="chip" data-library>${icon('plus')}${t('Fotos und Videos hinzufügen')}</button></div>
+      <input class="filter-in" type="search" data-find placeholder="${t('Suche oder Datum (JJJJ-MM-TT)')}" hidden>
+      <div class="event-grid"></div><button data-more class="btn">${t('Mehr anzeigen')}</button></div>`, { wide: true });
+    dlg.foot.innerHTML = `<button class="btn danger" data-delete>${t('Ereignis löschen')}</button><span class="grow"></span><button class="btn primary" data-save></button>`;
+    const el = dlg.body, grid = $('.event-grid', el), search = $('[data-find]', el), save = $('[data-save]', dlg.foot);
+    const selected = new Set(items.map((it) => it.id)), initial = new Set(selected);
+    let adding = false, limit = 60, hits = null, timer, request = 0;
+    const state = () => {
+      save.textContent = `${t('Speichern')} (${num(selected.size)})`;
+      save.disabled = !selected.size || !$('[data-title]', el).value.trim();
+    };
+    const nearby = S.items.filter((it) => it.k === 1 || it.k === 2);
+    const anchor = items[0]?.t || 0;
+    nearby.sort((a, b) => Math.abs(a.t - anchor) - Math.abs(b.t - anchor));
+    const draw = () => {
+      const list = adding ? hits || nearby : [...new Set([...initial, ...selected])].map((id) => S.byId.get(id)).filter(Boolean);
+      grid.innerHTML = list.slice(0, limit).map((it) => `<button data-id="${it.id}" aria-pressed="${selected.has(it.id)}" title="${esc(fmtDay(it.t))} ${fmtTime(it.t)}">
+        <img loading="lazy" src="${thumbURL(it)}" alt="${esc(fmtDay(it.t))}">${it.k === 2 ? icon('video') : ''}${icon('check')}</button>`).join('') || esc(t('Keine Treffer'));
+      $('[data-more]', el).hidden = list.length <= limit;
+      state();
+    };
+    const mode = (on) => {
+      adding = on;
+      $('[data-members]', el).classList.toggle('on', !on);
+      $('[data-library]', el).classList.toggle('on', on);
+      search.hidden = !on;
+      limit = 60;
+      draw();
+    };
+    $('[data-title]', el).oninput = state;
+    $('[data-members]', el).onclick = () => mode(false);
+    $('[data-library]', el).onclick = () => mode(true);
+    $('[data-more]', el).onclick = () => { limit += 60; draw(); };
+    grid.onclick = (e) => {
+      const b = e.target.closest('[data-id]');
+      if (!b) return;
+      if (!selected.delete(b.dataset.id)) selected.add(b.dataset.id);
+      b.setAttribute('aria-pressed', selected.has(b.dataset.id));
+      state();
+    };
+    search.oninput = () => {
+      clearTimeout(timer);
+      const q = search.value.trim(), turn = ++request;
+      limit = 60;
+      if (!q || /^\d{4}(-\d{0,2}){0,2}$/.test(q)) {
+        hits = q ? nearby.filter((it) => dt(it.t).toISOString().startsWith(q)) : null;
+        draw();
+        return;
+      }
+      timer = setTimeout(async () => {
+        if (!el.isConnected) return;
+        const res = await api(`/api/search?q=${encodeURIComponent(q)}&lang=${LANG}`).catch(() => null);
+        if (!res || turn !== request) return;
+        hits = res.hits.map((h) => S.byId.get(h.id)).filter((it) => it && (it.k === 1 || it.k === 2));
+        draw();
+      }, 300);
+    };
+    const submit = async (change) => {
+      save.disabled = true;
+      try {
+        await post(`/api/events/${encodeURIComponent(event.id)}`, change);
+        dlg.close();
+        if (route.view !== 'ereignis' || route.arg !== event.id) return;
+        if (change.delete) location.replace('#/erinnerungen');
+        else rerender();
+      } catch (e) { toast(e.message); state(); }
+    };
+    save.onclick = () => {
+      const title = $('[data-title]', el).value.trim();
+      submit({ title: title === event.title ? undefined : title,
+        add: [...selected].filter((id) => !initial.has(id)), remove: [...initial].filter((id) => !selected.has(id)) });
+    };
+    $('[data-delete]', dlg.foot).onclick = async () => {
+      if (await window.SK.ui.confirmDlg(t('Ereignis löschen?'), t('Nur die Gruppierung wird für alle entfernt. Fotos und Videos bleiben erhalten.'), t('Löschen'), true)) submit({ delete: true });
+    };
+    draw();
+  }
+
   function memoriesFor(day) {
     const m = day.getMonth(), d = day.getDate(), y = day.getFullYear();
     const by = new Map();
@@ -3566,6 +3749,20 @@
       galleryView(view, { title: t('Favoriten'), sub: (list) => pl(list.length, '{n} Favorit', '{n} Favoriten'), items, kinds: true, emptyText: t('Mit dem Herz in der Ansicht markieren.') });
     },
 
+    async ereignis(view, id) {
+      const result = await api('/api/events').catch(() => null);
+      if (route.view !== 'ereignis' || route.arg !== id) return;
+      const event = result?.events.find((x) => x.id === id);
+      if (!event) {
+        view.innerHTML = `<a class="link" href="#/erinnerungen">${t('Erinnerungen')}</a><p>${t('Ereignis nicht gefunden')}</p>`;
+        return;
+      }
+      const items = event.items.map((key) => S.byId.get(key)).filter(Boolean);
+      galleryView(view, { title: esc(event.title), items, sub: eventCaption(items),
+        before: `<div class="event-actions"><a class="link" href="#/erinnerungen">${icon('left')}${t('Erinnerungen')}</a>${Account.can('user') ? `<button class="btn" data-edit-event>${t('Ereignis bearbeiten')}</button>` : ''}</div>` });
+      $('[data-edit-event]', view)?.addEventListener('click', () => editEvent(event, items));
+    },
+
     erinnerungen(view) {
       const today = new Date();
       const mem = memoriesFor(today);
@@ -3580,6 +3777,7 @@
       view.innerHTML = `<div class="head"><div><h1>${t('Erinnerungen')}</h1><div class="sub">${fmtLong(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 1000)}</div></div>
         <div class="tools"><button class="btn" id="shuffle">${icon('shuffle')}<span>${t('Neu mischen')}</span></button>${galleryTools({ group: false })}</div></div>
         ${mem.length ? '' : `<div class="banner">${icon('cal')}<div>${t('Heute vor einem Jahr oder länger gibt es keine Fotos – unten die Woche drumherum und zufällige Momente.')}</div></div>`}
+        <section id="eventList"></section>
         <div id="memDay"></div><div class="head"><div><h1 style="font-size:20px">${t('Diese Woche in früheren Jahren')}</h1></div></div><div id="memWeek"></div>
         <div class="head"><div><h1 style="font-size:20px">${t('Zufällige Momente')}</h1></div></div><div id="memRand"></div>`;
       const mk = (sel, items, group) => {
@@ -3588,6 +3786,7 @@
         g.setItems(items);
         extraGalleries.push(g);
       };
+      showEvents($('#eventList', view));
       mk('#memDay', mem.flatMap((m) => m.items), 'year');
       mk('#memWeek', week, 'day');
       mk('#memRand', shuffled, 'none');
@@ -3633,9 +3832,6 @@
           emptyText: t('Andere Schreibweise, weniger Wörter oder weniger Filter probieren.'), tools: { group: false },
         });
         $('.head', view).classList.add('compact');
-        const tools = $('.head .tools', view);
-        tools.insertAdjacentHTML('afterbegin', `<div class="seg"><button data-sort="rel" class="${sort === 'rel' ? 'on' : ''}">${t('Relevanz')}</button><button data-sort="date" class="${sort === 'date' ? 'on' : ''}">${t('Datum')}</button></div>`);
-        for (const b of $$('[data-sort]', tools)) b.onclick = () => { store.set('searchSort', b.dataset.sort); rerender(); };
         for (const b of $$('[data-rmf]', view)) b.onclick = () => { parsed.filters.splice(+b.dataset.rmf, 1); runQuery(buildQ(parsed)); };
         $('[data-rmw]', view)?.addEventListener('click', () => { parsed.words = []; runQuery(buildQ(parsed)); });
         $('[data-clear]', view)?.addEventListener('click', () => runQuery(''));
@@ -3708,22 +3904,29 @@
       const show = new Set(store.get('people-show', ['named', 'unnamed']).filter((k) => kinds.some(([x]) => x === k)));
       if (!show.size) show.add('named');
       view.innerHTML = `<div class="head"><div><h1>${t('Personen')}</h1><div class="sub">${t('{a} mit Namen · {b} ohne Namen', { a: pl(named.length, '{n} Person', '{n} Personen'), b: pl(unnamed.length, '{n} Gruppe', '{n} Gruppen') })}</div></div>
-        <div class="tools">${Quick.button()}${cardTools('people', [['count', 'Meiste Fotos'], ['name', 'Name']])}<div class="kindset" role="group" aria-label="${t('Anzeigen')}">${kinds.map(([k, l, ic]) =>
+        <div class="tools people-tools"><input type="search" class="filter-in" id="peopleFilter" placeholder="${t('Person filtern …')}" aria-label="${t('Person filtern …')}">${Quick.button()}${cardTools('people', [['count', 'Meiste Fotos'], ['name', 'Name']])}<div class="kindset" role="group" aria-label="${t('Anzeigen')}">${kinds.map(([k, l, ic]) =>
           `<button data-pshow="${k}" class="${show.has(k) ? 'on' : ''}" aria-pressed="${show.has(k)}" title="${t('{x} zeigen oder ausblenden', { x: t(l) })}">${icon(ic)}<span>${t(l)}</span></button>`).join('')}</div></div></div>
         ${banner}<div data-psec></div>
         ${!S.people.length && info.recognition ? `<div class="empty">${icon('people')}<h2>${t('Noch keine Personen')}</h2><p>${t('Die Gesichtssuche läuft im Hintergrund.')}</p></div>` : ''}`;
-      const sec = $('[data-psec]', view);
+      const sec = $('[data-psec]', view), filter = $('#peopleFilter', view);
+      filter.oninput = () => draw();
       let hidden = null; // loaded when first shown
       const draw = async () => {
         const part = (title, sub, html) => `<div class="head"><div><h1 style="font-size:20px">${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div></div>${html}`;
-        const parts = () => [
-          show.has('named') && named.length && `<div class="people">${(store.get('sort-people', 'count') === 'name' ? [...named].sort((a, b) => a.name.localeCompare(b.name)) : named).map(card).join('')}</div>`,
-          show.has('unnamed') && unnamed.length && part(t('Wer ist das?'), t('Namen vergeben, gleiche Namen werden zusammengeführt'), `<div class="people">${unnamed.map(card).join('')}</div>`),
-          show.has('hidden') && part(t('Ausgeblendet'), hidden ? t('Die Gesichter bleiben erhalten und lassen sich wieder zeigen.') : t('wird geladen …'),
-            hidden ? (hidden.length ? `<div class="hpeople">${hidden.map(hiddenCard).join('')}</div>` : `<div class="empty">${icon('eye')}<h2>${t('Nichts ausgeblendet')}</h2></div>`) : ''),
-        ].filter(Boolean).join('');
-        sec.innerHTML = parts();
-        if (show.has('hidden') && !hidden) {
+        const parts = () => {
+          const q = filter.value.trim().toLowerCase();
+          const matches = (p) => !q || [p.name, infoOf(p.name).nick].some((s) => s?.toLowerCase().includes(q));
+          const found = named.filter(matches);
+          return [
+            show.has('named') && found.length && `<div class="people">${(store.get('sort-people', 'count') === 'name' ? found.sort((a, b) => a.name.localeCompare(b.name)) : found).map(card).join('')}</div>`,
+            !q && show.has('unnamed') && unnamed.length && part(t('Wer ist das?'), t('Namen vergeben, gleiche Namen werden zusammengeführt'), `<div class="people">${unnamed.map(card).join('')}</div>`),
+            show.has('hidden') && part(t('Ausgeblendet'), hidden ? t('Die Gesichter bleiben erhalten und lassen sich wieder zeigen.') : t('wird geladen …'),
+              hidden ? (hidden.length ? `<div class="hpeople">${hidden.filter(matches).map(hiddenCard).join('')}</div>` : `<div class="empty">${icon('eye')}<h2>${t('Nichts ausgeblendet')}</h2></div>`) : ''),
+          ].filter(Boolean).join('');
+        };
+        sec.innerHTML = parts() || `<div class="empty">${t('Keine Treffer')}</div>`;
+        if (show.has('hidden') && !hidden && !sec.loading) {
+          sec.loading = true;
           hidden = await api('/api/people/hidden').then((r) => r.hidden || []).catch(() => []);
           if (route.view !== 'personen' || !sec.isConnected) return;
           sec.innerHTML = parts();
@@ -3790,6 +3993,42 @@
         <div class="sub">${appr !== 'all' ? `${pl(items.length, '{n} Foto', '{n} Fotos')} ${t('von {n}', { n: num(all.length) })}` : pl(items.length, '{n} Foto', '{n} Fotos')}</div></div>
         ${p.name && Account.can('user') ? personInfoRow(p.name) : ''}</div>`;
       bindPersonInfo(view, p.name);
+      if (Account.can('user')) {
+        const portrait = $('.person-head .face', head);
+        const label = t('Personenbild ändern');
+        portrait.outerHTML = `<button type="button" class="face portrait-edit" title="${label}" aria-label="${label}">${portrait.innerHTML}${icon('camera')}</button>`;
+        $('.portrait-edit', head).onclick = async () => {
+          const url = `/api/people/${encodeURIComponent(id)}/portrait`;
+          const { faces } = await api(url);
+          if (!head.isConnected) return;
+          const dlg = window.SK.ui.dialog(label, '<div class="portrait-grid"></div>');
+          dlg.foot.innerHTML = `<button class="btn" data-auto>${t('Automatisch wählen')}</button>`;
+          const grid = $('.portrait-grid', dlg.body);
+          const savePortrait = async (face) => {
+            await post(url, { face });
+            dlg.close();
+            await loadPeople();
+            if (head.isConnected) rerender();
+          };
+          $('[data-auto]', dlg.foot).onclick = () => savePortrait(null);
+          let offset = 0;
+          const next = () => {
+            $('[data-next]', dlg.body)?.remove();
+            grid.insertAdjacentHTML('beforeend', faces.slice(offset, offset + 60).map((f, i) =>
+              `<button data-index="${offset + i}" aria-pressed="${p.cover.item === f.item && p.cover.idx === f.idx}" aria-label="${t('Gesicht')} ${offset + i + 1}"><img loading="lazy" src="${faceURL(f.item, f.idx)}" alt=""></button>`).join(''));
+            offset += 60;
+            if (offset < faces.length) {
+              grid.insertAdjacentHTML('afterend', `<button class="btn" data-next>${t('Mehr anzeigen')}</button>`);
+              $('[data-next]', dlg.body).onclick = next;
+            }
+          };
+          grid.onclick = (e) => {
+            const b = e.target.closest('[data-index]');
+            if (b) savePortrait(faces[+b.dataset.index]);
+          };
+          next();
+        };
+      }
       const apprSet = [['all', 'Alle', 'people'], ['ok', 'Bestätigt', 'check'], ['open', 'Offen', 'face']];
       $('.head .tools', view).insertAdjacentHTML('afterbegin', `<div class="kindset seg" role="group" aria-label="${t('Bestätigung')}">${apprSet.map(([k, l, ic]) =>
         `<button data-pappr="${k}" class="${appr === k ? 'on' : ''}" aria-pressed="${appr === k}" title="${t({ all: 'Alle Fotos der Person', ok: 'Fotos, in denen ihre Gesichter bestätigt sind', open: 'Fotos, in denen ein Gesicht von ihr nicht bestätigt ist' }[k])}">${icon(ic)}<span>${t(l)}</span></button>`).join('')}</div>`);

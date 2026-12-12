@@ -8,7 +8,7 @@ recognition is optional and runs in a separate container, on the same machine
 or another one.
 
 - **Views:** a timeline (justified rows, square grid or mosaic, grouped by year,
-  month or day, with a year scrubber), memories ("on this day"), a map, places,
+  month or day, with a year scrubber), memories (events and "on this day"), a map, places,
   people, albums (the folder tree), videos and favorites.
 - **Search without syntax:** a filter panel with people, places, year, month,
   season, weekday, weekend or workday, time of day, type (photos, videos, Live
@@ -16,7 +16,9 @@ or another one.
   favorites), camera and category. Several values of one kind mean "or";
   different kinds mean "and". Plain words work too ("sommer 2019 lübbecke"),
   and they search the **text in the pictures** (`XMP-dc:Description`, e.g.
-  OCR text). Text matches are highlighted on the tiles.
+  OCR text). Text matches are highlighted on the tiles. The filter panel
+  also contains the sort options for people, places and search results.
+  Type to narrow people or places, or expand the first six rows.
 - **Syntax for power users:** `ort:`, `person:`, `jahr:2019`, `monat:juni`,
   `jahreszeit:sommer`, `wochentag:samstag`, `tag:wochenende|werktag`,
   `tageszeit:abends`, `typ:video|live|selfie|screenshot|panorama|text|gesprochen|gps|favorit`,
@@ -42,6 +44,9 @@ or another one.
   that look like the same person the more alike one gets that person, the
   other the next best one, unless both are very alike (a collage,
   `faces.same_photo_threshold`). Faces named by hand always keep their name.
+  On a person's page, select the portrait to pick another of their faces
+  or switch back to automatic selection. This changes the shared portrait
+  without changing any face labels.
   The thresholds are under *Einstellungen → Gesichter → Feinabstimmung*. A
   face that was not found can be framed by hand: with the
   face boxes shown, a long press (right click) on the photo opens a menu with
@@ -454,6 +459,30 @@ and undoes the last decision. What is left as it is (*So lassen*,
   [Data](#data)): *Stimmt* (Enter) keeps the date as an edit (exact from then
   on, also when the photos around go), *Datum falsch* (K) brings back the
   date of the folder or the file and keeps it.
+
+  The same review also offers dates from yellow or orange camera stamps
+  when capture metadata is missing or suspect. The background check screens
+  cached thumbnails, then crops candidate regions from the cached preview
+  when available. With AI enabled, the configured vision model reads the
+  strips in both directions. When OCR is enabled on the same service and
+  its window is open, it also reads the selected strip. This includes
+  document-only OCR setups and leaves full-photo OCR settings unchanged.
+  The review prefers day/month/year for ambiguous dates, checks calendar
+  bounds and shows conflicting readings. Correct the fields before confirming.
+  A date without a time is saved at noon.
+
+## Events in Memories
+
+*Erinnerungen* groups at least three photos or videos by time, place, faces
+and shared words from descriptions, notes, OCR and transcripts. Analysis
+runs in the background. Later imports can join an existing event. With AI
+enabled, the configured model receives a sample of capture times, places
+and descriptions to suggest a German title and refine event boundaries.
+These calls run during the AI window and can consume provider tokens.
+
+Open an event and select *Ereignis bearbeiten* to rename it, change the
+selection or add photos and videos. Edits are shared. Deleting the event
+removes its grouping and leaves the underlying files alone.
 
 ## Background work in detail (admins)
 
@@ -1135,8 +1164,8 @@ Originals change only when an admin edits, rotates, moves or deletes them
 (see [Editing](#editing-admins)), and when descriptions, texts and names are
 written into their metadata (see [Metadata in the files](#metadata-in-the-files)). Everything derived lives in the cache:
 `index.gob.gz`, `thumbs/` (thumbnails, previews, video previews, transcodes),
-`faces/` (crops), `people.json` (names, nicknames and kinds), `favorites.json` (per account),
-`edits.json` (admin edits), `trash.json`, `ai.json` (descriptions), `ocr.json` (text in pictures), `speech.json` (spoken text), `exiftool.config` (the XMP-schuhkarton tags), `notes.json`, `marks.json` (per account), `dupes.json` (hashes), `cleanup.json` (picture checks, photos left as they are), `cities1000.zip` (place list, geo offline), `geo-*.json` (place names, geo online), `token`. One process per cache; a second one refuses to start. Accounts are
+`faces/` (crops), `people.json` (names, portraits, nicknames and kinds), `favorites.json` (per account),
+`edits.json` (admin edits), `trash.json`, `ai.json` (descriptions), `ocr.json` (text in pictures), `speech.json` (spoken text), `exiftool.config` (the XMP-schuhkarton tags), `notes.json`, `events.json` (shared events and edits), `marks.json` (per account), `dupes.json` (hashes), `cleanup.json` (picture checks, photos left as they are), `cities1000.zip` (place list, geo offline), `geo-*.json` (place names, geo online), `token`. One process per cache; a second one refuses to start. Accounts are
 not in the cache but in `users.json` next to the settings.
 
 Any folder layout works; Schuhkarton never sorts or renames files on its own.

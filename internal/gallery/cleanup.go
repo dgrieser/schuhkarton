@@ -38,7 +38,7 @@ const (
 	// only their folder's name. Kept: left without a place, or the folder's
 	// place confirmed.
 	CleanPlace = "place"
-	// CleanDates: dates from the numbered photos around (dates.go). Kept:
+	// CleanDates: camera stamps or dates from numbered neighbors. Kept:
 	// that date is wrong, the folder or file date stays.
 	CleanDates = "dates"
 )
@@ -109,6 +109,7 @@ type cleanupStore struct {
 	countKey cleanupKey
 	counts   map[string]int
 	mu       sync.Mutex
+	stamps   map[string]stampResult
 	check    map[string]*checkInfo
 	keep     map[string]map[string]int64 // kind -> file -> when it was left as it is
 	dirty    atomic.Bool
@@ -117,6 +118,7 @@ type cleanupStore struct {
 }
 
 type cleanupFile struct {
+	Stamps  map[string]stampResult      `json:"stamps,omitempty"`
 	Version int                         `json:"version"`
 	Check   map[string]*checkInfo       `json:"check"`
 	Keep    map[string]map[string]int64 `json:"keep"`
@@ -124,6 +126,7 @@ type cleanupFile struct {
 
 func (l *Library) loadCleanup() {
 	c := &l.clean
+	c.stamps = map[string]stampResult{}
 	c.check, c.keep = map[string]*checkInfo{}, map[string]map[string]int64{}
 	b, err := os.ReadFile(filepath.Join(l.opt.CacheDir, "cleanup.json"))
 	if err != nil {
@@ -132,6 +135,9 @@ func (l *Library) loadCleanup() {
 	var f cleanupFile
 	if json.Unmarshal(b, &f) != nil {
 		return
+	}
+	if f.Stamps != nil {
+		c.stamps = f.Stamps
 	}
 	if f.Check != nil {
 		c.check = f.Check
@@ -149,7 +155,7 @@ func (l *Library) saveCleanup() error {
 		return nil
 	}
 	c.mu.Lock()
-	b, err := json.Marshal(cleanupFile{Version: 1, Check: c.check, Keep: c.keep})
+	b, err := json.Marshal(cleanupFile{Version: 1, Stamps: c.stamps, Check: c.check, Keep: c.keep})
 	c.mu.Unlock()
 	if err != nil {
 		return err
@@ -188,6 +194,13 @@ func (l *Library) renameCleanup(pairs map[string]string) {
 	c.mu.Lock()
 	changed := false
 	for from, to := range pairs {
+		if s, ok := c.stamps[from]; ok {
+			delete(c.stamps, from)
+			if to != "" {
+				c.stamps[to] = s
+			}
+			changed = true
+		}
 		if ci, ok := c.check[from]; ok {
 			delete(c.check, from)
 			if to != "" {
@@ -309,8 +322,13 @@ type CleanupItem struct {
 	NearSame bool   `json:"nearSame,omitempty"`
 	// dates: the date by the folder or the file instead (Src "folder" or
 	// "mtime")
-	Base    int64  `json:"base,omitempty"`
-	BaseSrc string `json:"baseSrc,omitempty"`
+	Base        int64  `json:"base,omitempty"`
+	BaseSrc     string `json:"baseSrc,omitempty"`
+	Stamp       int64  `json:"stamp,omitempty"`
+	Clock       bool   `json:"clock,omitempty"`
+	Alternative int64  `json:"alternative,omitempty"`
+	AltClock    bool   `json:"altClock,omitempty"`
+	Agreed      bool   `json:"agreed,omitempty"`
 }
 
 // orientSure: a turn the model is less sure of is not suggested.
@@ -473,6 +491,9 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 	add := func(it *Item, c CleanupItem) {
 		c.ID, c.W, c.H, c.Size = it.ID, it.W, it.H, it.Size
 		c.Name, c.Album, c.Taken, c.Root = path.Base(it.Rel), it.Album, it.Taken, l.opt.Roots[it.Root].Name
+		if c.Stamp != 0 {
+			c.Taken = c.Stamp
+		}
 		out = append(out, c)
 	}
 	items := l.Items()
@@ -484,7 +505,22 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 		return out, nil
 	case CleanDates:
 		for _, it := range items {
-			if it.TakenSrc == SrcNumber && it.LivePhoto == "" && !l.kept(kind, it) {
+			if it.LivePhoto != "" || (it.TakenSrc != SrcNumber && !stampEligible(it)) || l.kept(kind, it) {
+				continue
+			}
+			if stampEligible(it) && !l.IsDocument(it) {
+				s := l.stampOf(it)
+				// A short OCR result consisting solely of a date is also useful
+				// without the vision service. Never mine arbitrary document text.
+				if s.Key != it.Key() || s.Time == 0 {
+					s = parseStamp(l.OCRText(it))
+				}
+				if s.Time != 0 && (s.Time/86400 != it.Taken/86400 || s.Clock && s.Time/60 != it.Taken/60 || ApproxDate(it.TakenSrc)) {
+					add(it, CleanupItem{Stamp: s.Time, Clock: s.Clock, Alternative: s.Alternative, AltClock: s.AltClock, Agreed: s.Agreed, Base: it.Taken, BaseSrc: it.TakenSrc})
+					continue
+				}
+			}
+			if it.TakenSrc == SrcNumber {
 				add(it, CleanupItem{Base: it.dateBase, BaseSrc: it.dateBaseSrc})
 			}
 		}

@@ -74,11 +74,15 @@ func New(ctx context.Context, o Options) http.Handler {
 	mux.HandleFunc("GET /api/item/{id}", s.item)
 	mux.HandleFunc("GET /api/search", s.search)
 	mux.HandleFunc("GET /api/suggest", s.suggest)
+	mux.HandleFunc("GET /api/events", s.events)
+	mux.HandleFunc("POST /api/events/{id}", s.requireUser(s.editEvent))
 	mux.HandleFunc("GET /api/facets", s.facets)
 	mux.HandleFunc("GET /api/places", s.places)
 	mux.HandleFunc("GET /api/albums", s.albums)
 	mux.HandleFunc("GET /api/people", s.people)
 	mux.HandleFunc("POST /api/people/{id}", s.requireUser(s.namePerson))
+	mux.HandleFunc("GET /api/people/{id}/portrait", s.requireUser(s.portrait))
+	mux.HandleFunc("POST /api/people/{id}/portrait", s.requireUser(s.portrait))
 	mux.HandleFunc("GET /api/people/hidden", s.requireUser(s.hiddenPeople))
 	mux.HandleFunc("POST /api/people/hidden/{id}/show", s.requireUser(s.showHidden))
 	mux.HandleFunc("POST /api/face/{id}/{idx}", s.requireUser(s.labelFace))
@@ -420,7 +424,7 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 	res := map[string]any{
 		"id": it.ID, "kind": it.Kind, "name": path.Base(it.Rel), "album": s.lib.AlbumOf(it), "rel": it.Rel,
 		"root": s.lib.RootName(it), "path": where, "size": it.Size, "mtime": it.MTime,
-		"taken": it.Taken, "takenSrc": it.TakenSrc, "w": it.W, "h": it.H, "aspect": it.Aspect,
+		"metaTaken": it.MetaTaken, "taken": it.Taken, "takenSrc": it.TakenSrc, "w": it.W, "h": it.H, "aspect": it.Aspect,
 		"gps": it.GPS, "lat": it.Lat, "lon": it.Lon, "alt": it.Alt,
 		"make": it.Make, "model": it.Model, "lens": it.Lens, "software": it.Software,
 		"fnumber": it.FNumber, "exposure": it.Exposure, "iso": it.ISO, "focal": it.Focal,
@@ -486,6 +490,23 @@ func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, s.lib.Suggest(r.URL.Query().Get("q"), r.URL.Query().Get("lang")))
 }
 
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	events, ready := s.lib.Events()
+	writeJSON(w, r, map[string]any{"events": events, "ready": ready})
+}
+func (s *Server) editEvent(w http.ResponseWriter, r *http.Request) {
+	var req gallery.EventEdit
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, "Invalid event", 400)
+		return
+	}
+	if err := s.lib.EditEvent(r.PathValue("id"), req); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, r, map[string]bool{"ok": true})
+}
+
 func (s *Server) places(w http.ResponseWriter, r *http.Request) { writeJSON(w, r, s.lib.Places()) }
 func (s *Server) albums(w http.ResponseWriter, r *http.Request) { writeJSON(w, r, s.lib.Albums()) }
 
@@ -496,6 +517,27 @@ func (s *Server) people(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, r, map[string]any{"people": s.lib.People(), "pending": s.lib.PendingNames(), "info": s.lib.PeopleInfo(), "mode": st.FaceMode, "detection": st.FaceOK,
 		"recognition": st.FaceRec, "error": st.FaceErr, "faces": st.Faces, "faceTodo": st.FaceTodo})
+}
+
+func (s *Server) portrait(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	p := s.lib.Person(id)
+	if p == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == "GET" {
+		writeJSON(w, r, map[string]any{"faces": p.Portraits()})
+		return
+	}
+	var req struct {
+		Face *gallery.FaceRef `json:"face"`
+	}
+	if readJSON(r, &req) != nil || s.lib.SetPortrait(id, req.Face) != nil {
+		http.Error(w, "Invalid portrait", 400)
+		return
+	}
+	writeJSON(w, r, map[string]bool{"ok": true})
 }
 
 func (s *Server) namePerson(w http.ResponseWriter, r *http.Request) {

@@ -728,6 +728,17 @@ func (s *peopleStore) renameLabelItemsExcept(ids map[string]string, stay map[str
 	}
 	s.mu.Lock()
 	changed := false
+	for id, r := range s.covers {
+		if to, ok := ids[r.Item]; ok && !stay[r.key()] {
+			r.Item = to
+			if to == "" {
+				delete(s.covers, id)
+			} else {
+				s.covers[id] = r
+			}
+			changed = true
+		}
+	}
 	keys := make([]string, 0, len(s.labels))
 	for k := range s.labels {
 		keys = append(keys, k)

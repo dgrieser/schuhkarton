@@ -402,6 +402,7 @@ func (l *Library) finishMoves(favs, idMap map[string]string, changed []*Item) {
 	l.RenameKeys(favs)
 	l.renamePins(favs)
 	l.people.renameLabelItems(idMap)
+	l.moveEvents(idMap)
 	l.hist.rename(idMap) // the changes kept follow the items
 	l.noteMoves(idMap)   // so does work in the queue
 	l.moveUrgent(idMap)
