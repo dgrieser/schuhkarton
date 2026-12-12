@@ -3,7 +3,6 @@ package gallery
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -69,6 +68,9 @@ type videoFace struct {
 // too, and what is found on their spot comes first in the list (without a
 // crop: mergeFaces folds it into the old face).
 func (l *Library) detectVideo(ctx context.Context, it *Item, prefix string, old []Face, labeled map[int]bool) ([]Face, error) {
+	l.mu.RLock()
+	key := it.key // the frames kept are of the video as it is now
+	l.mu.RUnlock()
 	var extra []Face
 	frames := map[float32][]Face{} // searched already
 	for i, o := range old {
@@ -94,6 +96,7 @@ func (l *Library) detectVideo(ctx context.Context, it *Item, prefix string, old 
 	var all []videoFace
 	var lastErr error
 	searched, frame := 0, 0
+	shots := map[int][]byte{} // the frames faces were found in, as JPEG
 	// search looks at the frame at second t; false: stop (the error is returned)
 	search := func(t float64) (bool, error) {
 		if err := background.Wait(ctx); err != nil {
@@ -101,7 +104,7 @@ func (l *Library) detectVideo(ctx context.Context, it *Item, prefix string, old 
 		}
 		fi := frame
 		frame++
-		img, found, err := l.searchFrame(ctx, it, t)
+		img, found, data, err := l.searchFrameData(ctx, it, t)
 		if err != nil {
 			if ctx.Err() != nil || isTransient(err) {
 				return false, err // the container is down: the whole video again later
@@ -123,6 +126,7 @@ func (l *Library) detectVideo(ctx context.Context, it *Item, prefix string, old 
 			tight, _ := cropSquare(img, r, 1, 96)
 			f.T = float32(t)
 			all = append(all, videoFace{Face: f, frame: fi, q: faceQuality(f.Score, max(r.Dx(), r.Dy()), sharpness(tight)), crop: crop})
+			shots[fi] = data
 		}
 		return true, nil
 	}
@@ -147,6 +151,19 @@ func (l *Library) detectVideo(ctx context.Context, it *Item, prefix string, old 
 		os.WriteFile(fmt.Sprintf("%s_%d.jpg", prefix, len(out)), f.crop, 0o644)
 		out = append(out, f.Face)
 	}
+	// the frames of the faces kept: the quick rounds show them at once
+	keep := map[int]bool{}
+	for _, f := range old {
+		keep[FrameMS(f.T)] = true
+	}
+	for _, f := range best {
+		l.keepFrame(it, key, FrameMS(f.T), shots[f.frame])
+		keep[FrameMS(f.T)] = true
+	}
+	for _, f := range extra {
+		keep[FrameMS(f.T)] = true
+	}
+	l.pruneFrames(key, keep)
 	return out, nil
 }
 
@@ -192,56 +209,39 @@ func refineTimes(all []videoFace, times []float64, dur float64) []float64 {
 // quick rounds ask for its frame with it (FrameJPEG).
 func FrameMS(t float32) int { return int(math.Round(float64(t) * 1000)) }
 
-// FrameJPEG is the frame of a video at ms milliseconds, as a picture (the
-// quick rounds show a face found in a video on it). Only for the moments the
-// video's faces were found at (FrameMS); not kept here, the browser keeps it.
-func (l *Library) FrameJPEG(ctx context.Context, it *Item, ms int) ([]byte, error) {
-	if it.Kind != Video {
-		return nil, errors.New("not a video")
-	}
-	l.mu.RLock()
-	face := false
-	for _, f := range it.Faces {
-		face = face || FrameMS(f.T) == ms
-	}
-	l.mu.RUnlock()
-	if !face {
-		return nil, errors.New("no face at this moment of the video")
-	}
-	release, err := decodeSlot(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	return l.videoFrame(ctx, it, float64(ms)/1000, 1600)
-}
-
 // searchFrame finds the faces in the frame of a video at second t.
 func (l *Library) searchFrame(ctx context.Context, it *Item, t float64) (image.Image, []Face, error) {
+	img, found, _, err := l.searchFrameData(ctx, it, t)
+	return img, found, err
+}
+
+// searchFrameData is searchFrame, with the frame as the JPEG it was searched in
+// (kept for the faces found in it: the quick rounds show them on it).
+func (l *Library) searchFrameData(ctx context.Context, it *Item, t float64) (image.Image, []Face, []byte, error) {
 	release, err := decodeSlot(ctx, true)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	data, err := l.videoFrame(ctx, it, t, 1600)
 	release()
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
+			return nil, nil, nil, ctx.Err()
 		}
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	found, err := l.faces.detectData(ctx, l, data, nil)
 	if err != nil || len(found) == 0 {
 		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
+			return nil, nil, nil, ctx.Err()
 		}
-		return nil, found, err
+		return nil, found, nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return img, found, nil
+	return img, found, data, nil
 }
 
 // pickVideoFaces keeps the best look of each person. Faces are taken best
