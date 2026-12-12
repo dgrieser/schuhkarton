@@ -387,10 +387,12 @@ type Library struct {
 	favMu sync.Mutex
 	favs  map[string]map[string]bool // user -> root name + "/" + rel
 
+	events    eventStore
 	people    *peopleStore
 	search    searchIndex
 	ai        aiStore
 	aiJob     remoteJob
+	stampJob  remoteJob
 	ocr       ocrStore
 	ocrJob    remoteJob
 	ocrTr     *aiClient // translates recognized texts (nil: they are not)
@@ -547,6 +549,9 @@ func Open(opt Options) (*Library, error) {
 		l.aiJob.name, l.aiJob.kind = "descriptions", schedule.JobAI
 		// the picture check asks the same model, in the same window
 		l.checkJob.client = newAIClient(opt.AI)
+		l.stampJob.client = l.checkJob.client
+		l.stampJob.wake = make(chan struct{}, 1)
+		l.stampJob.name, l.stampJob.kind = "date stamps", schedule.JobAI
 		l.checkJob.wake = make(chan struct{}, 1)
 		l.checkJob.urgentWake = make(chan struct{}, 1)
 		l.checkJob.name, l.checkJob.kind = "picture check", schedule.JobAI
@@ -610,6 +615,7 @@ func Open(opt Options) (*Library, error) {
 	l.loadNotes()
 	l.loadIndex()
 	l.loadFavs()
+	l.loadEvents()
 	l.recluster()
 	return l, nil
 }
@@ -1367,7 +1373,7 @@ func writeFileAtomic(path string, b []byte) error {
 	// the entire multi-megabyte index to compress and reach the SD card.
 	mu := &diskMu
 	switch filepath.Base(path) {
-	case "edits.json", "favorites.json", "notes.json", "trash.json":
+	case "events.json", "edits.json", "favorites.json", "notes.json", "trash.json":
 		mu = &interactiveDiskMu
 	}
 	mu.Lock()

@@ -374,6 +374,7 @@ func (l *Library) Scan(ctx context.Context) error {
 	l.media.kick()
 	l.kickAI()
 	l.kickCheck()
+	l.stampJob.kick()
 	l.ocrJob.kick()
 	l.speechJob.kick()
 	l.geoJob.kick()

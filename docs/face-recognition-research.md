@@ -278,3 +278,52 @@ right, but different ones; the mean helps.
 RetinaFace model: yakhyo/retinaface-pytorch v0.0.1 `retinaface_mv1_0.25.onnx`
 (MIT; biubug6's architecture, retrained), 1,736,694 bytes, sha256
 `b7a7acab55e104dce6f32cdfff929bd83946da5cd869b9e2e9bdffafd1b7e4a5`.
+
+## December 2026 follow-up — review and approval
+
+A read-only trial used explicit face labels from one library. It held out
+whole capture days (UTC wall-clock day number divisible by five) and formed
+a unit centroid per person and embedding from the remaining days. Both
+embeddings and at least five training examples per person were required.
+This is a candidate-ranking experiment. The production pipeline also uses
+clustering, nearest neighbors and constraints within each picture.
+
+| Ranking on 1,347 held-out examples with a reference identity | Correct first choice |
+|---|---:|
+| SFace | 1,149 |
+| AuraFace | 1,172 |
+| Mean with AuraFace scaled by 1.2 | 1,204 |
+
+For automatic approval, require both embeddings to agree and the combined
+score to exceed the runner-up by at least 0.10. The results below also
+include queries whose true identity was absent from the reference set.
+The last column counts matches to a separate set marked "not a face".
+Some of those labels may mean a person the user wanted to exclude.
+
+| Minimum combined score | Held-out matches | Wrong identities | Rejected crops matched |
+|---|---:|---:|---:|
+| 0.42 | 853 | 10 | 37 |
+| 0.50 | 833 | 9 | 33 |
+| 0.60 | 770 | 8 | 24 |
+
+A stricter rule (0.55 combined, margin 0.15, detector score at least 0.95
+and at least one person in the cached description) had no observed errors
+in only 23 labeled matches. It selected 15 open matches. This sample is too
+small to justify automatic approval. Descriptions can already contain face
+context, so a person count isn't independent confirmation.
+
+**Vision model trial.** Qwen3.8-27B-NVFP4 saw cropped pixels without names
+or file paths. In five shuffled batches of eight, it classified all ten
+named examples, ten open examples and ten randomly sampled rejected crops
+as real faces. Among ten additional rejected examples selected for
+illustration or object keywords it found four cartoons and two objects.
+This enriched sample cannot estimate the prevalence of cartoons. There
+was no evidence for a reliable general pattern veto.
+
+The remaining 60 crop presentations tested 20 ambiguous queries against
+two centroid-near portraits apiece, with randomized reference order.
+Eight had a wrong first choice with the true identity second, eight had
+a correct first choice with a small margin, and four were open. The model
+returned no usable A/B choice in any trial. Keep approval manual. A future
+trial could prioritize suspicious illustrations for review and compare
+against a separately labeled set of patterns, drawings and real faces.

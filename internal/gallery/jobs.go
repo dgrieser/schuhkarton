@@ -49,6 +49,7 @@ func (l *Library) Start(ctx context.Context) {
 		}()
 	}
 	l.media.kick()
+	start(l.eventLoop)
 	if l.aiJob.client != nil {
 		start(l.aiLoop)
 	}
@@ -57,6 +58,7 @@ func (l *Library) Start(ctx context.Context) {
 	}
 	if l.checkJob.client != nil {
 		start(l.checkLoop)
+		start(l.stampLoop)
 		start(l.kindLoop)
 	}
 	if l.speechJob.client != nil {
