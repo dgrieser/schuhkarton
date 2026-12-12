@@ -243,3 +243,102 @@ func TestStampTwoReadings(t *testing.T) {
 		t.Fatal("suggestion changed date before approval")
 	}
 }
+
+func TestEventSignals(t *testing.T) {
+	a := eventPoint{at: 10000, place: "A", words: []string{"zirkus"}, item: &Item{GPS: true, Lat: 52, Lon: 9}}
+	b := eventPoint{at: 2000, place: "A", item: &Item{GPS: true, Lat: 52, Lon: 9}}
+	c := eventPoint{at: 1900, place: "A", words: []string{"zirkus"}}
+	if !belongs([]eventPoint{a}, b, c) {
+		t.Fatal("missed context across a short run of shots")
+	}
+	c.at = 500
+	if belongs([]eventPoint{a}, b, c) {
+		t.Fatal("context beyond the nearby shots")
+	}
+	b.at = 9000
+	b.item.Lat = 52.1
+	if belongs([]eventPoint{a}, b) {
+		t.Fatal("same town hid a 10 km jump")
+	}
+	b.item.Lat = 52.0005
+	b.place = "B"
+	if !belongs([]eventPoint{a}, b) {
+		t.Fatal("nearby GPS positions straddling a place boundary")
+	}
+}
+
+func TestEventDatePrecisionAndFrequency(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg", "i.jpg")
+	for _, it := range l.Items() {
+		it.Taken = time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC).Unix()
+		it.TakenSrc = "name"
+		it.Place = "Dresden"
+		it.Desc = "Familienfotos Familienfotos"
+	}
+	f, err := l.groupEvents(t.Context(), eventFile{})
+	if err != nil || len(f.Groups) != 0 {
+		t.Fatalf("file date alone and generic description grouped a whole day: %+v %v", f, err)
+	}
+	for _, it := range l.Items()[:3] {
+		l.setAI(it, &AIInfo{TagsDe: []string{"Zoo", "Zoo"}})
+	}
+	points, err := l.eventTimeline(t.Context(), nil)
+	if err != nil || !points[0].approx || !slices.Equal(points[0].words, []string{"zoo"}) || len(points[0].topics) != 1 {
+		t.Fatalf("signals %+v %v", points[0], err)
+	}
+	if got := eventTitle(points[:3], "Dresden"); got != "Im Zoo · Dresden · 01.01.2020" {
+		t.Fatal(got)
+	}
+	if got := eventTitle(points[2:5], "Dresden"); got != "Dresden · 01.01.2020" {
+		t.Fatal("one tag should not name the event", got)
+	}
+}
+
+func TestEventSplitKeepsLargestAndDropsStaleTitle(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg")
+	var ids []string
+	for i, it := range l.Items() {
+		it.Taken = time.Date(2020, 1, 2, 16, 0, 0, 0, time.UTC).Unix() - int64(i*100)
+		it.TakenSrc = "exif"
+		it.Place = "Dresden"
+		ids = append(ids, it.ID)
+	}
+	old := eventFile{Groups: []eventRecord{{Event: Event{ID: "link", Title: "stale", Items: ids}, Reviewed: "8-model"}}, Cuts: flags([]string{ids[1], ids[4]})}
+	f, err := l.groupEvents(t.Context(), old)
+	if err != nil || len(f.Groups) != 2 || f.Groups[1].ID != "link" || f.Groups[1].Reviewed != "" || f.Groups[1].Title == "stale" || f.Groups[0].Title == f.Groups[1].Title {
+		t.Fatalf("split %+v %v", f, err)
+	}
+	f.Groups[1].Reviewed = "4-model"
+	f.Groups[1].Title = "old"
+	f.Groups[1].Items[0] = "different"
+	again, err := l.groupEvents(t.Context(), f)
+	if err != nil || again.Groups[1].Reviewed != "" || again.Groups[1].Title == "old" {
+		t.Fatal("same-size replacement kept a stale review")
+	}
+}
+
+func TestEventSampledSplit(t *testing.T) {
+	var files []string
+	for i := range 19 {
+		files = append(files, string(rune('a'+i))+".jpg")
+	}
+	l, _ := testLib(t, files...)
+	var ids []string
+	for i, it := range l.Items() {
+		it.Taken = 1600000000 - int64(i*30)
+		if i >= 9 {
+			it.Taken -= 3600
+		}
+		it.TakenSrc = "exif"
+		ids = append(ids, it.ID)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"choices":[{"message":{"content":`+jsonString(`{"title":"","split":10}`)+`}}]}`)
+	}))
+	defer srv.Close()
+	l.aiJob.client = newAIClient(AIOptions{URL: srv.URL, Model: "test"})
+	_, cut, err := l.reviewEvent(t.Context(), eventRecord{Event: Event{Items: ids}})
+	if err != nil || cut != ids[9] {
+		t.Fatalf("missed actual break between samples: %s %v", cut, err)
+	}
+}

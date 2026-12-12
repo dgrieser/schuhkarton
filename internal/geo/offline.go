@@ -123,8 +123,8 @@ func ReadOffline(r io.Reader) (*Offline, error) {
 // Len is the number of places.
 func (o *Offline) Len() int { return len(o.places) }
 
-// distKm is the distance on the earth in km (haversine).
-func distKm(lat1, lon1, lat2, lon2 float64) float64 {
+// DistKm is the distance on the earth in km (haversine).
+func DistKm(lat1, lon1, lat2, lon2 float64) float64 {
 	const r = 6371
 	rad := math.Pi / 180
 	dLat, dLon := (lat2-lat1)*rad, (lon2-lon1)*rad
@@ -152,7 +152,7 @@ func (o *Offline) Nearest(lat, lon float64, level string) (Place, bool) {
 				if p.District && level != LevelDistrict {
 					continue
 				}
-				if d := distKm(lat, lon, p.Lat, p.Lon); d < bestD {
+				if d := DistKm(lat, lon, p.Lat, p.Lon); d < bestD {
 					best, bestD = int(i), d
 				}
 			}
