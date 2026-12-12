@@ -643,6 +643,7 @@ func (s *Server) quizFaces(w http.ResponseWriter, r *http.Request) {
 	if faces == nil {
 		faces = []gallery.QuizFace{}
 	}
+	s.lib.WarmFrames(faces) // the frames of video faces ready when they come
 	writeJSON(w, r, map[string]any{"faces": faces})
 }
 

@@ -184,6 +184,9 @@ func (l *Library) generate(ctx context.Context, jobs ...string) {
 		return
 	}
 	want := func(job string) bool { return len(jobs) == 0 || slices.Contains(jobs, job) }
+	if want(schedule.JobFaces) {
+		l.sweepFrames(ctx)
+	}
 	thumbs, previews, faces, compatible := l.mediaTodo(ctx, jobs...)
 	if !want(schedule.JobThumbs) {
 		thumbs = nil

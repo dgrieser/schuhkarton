@@ -640,6 +640,13 @@ func (l *Library) rekey(it *Item, oldKey string, rot int) {
 	for i := range len(it.Extra) { // the faces of the second search, kept aside
 		move(l.extraFile(oldKey, i), l.extraFile(newKey, i), rot != 0)
 	}
+	for ms, p := range l.frameFiles(oldKey) { // the frames of a video's faces
+		if rot != 0 {
+			os.Remove(p) // made anew when asked for, as ffmpeg gives it
+			continue
+		}
+		move(p, l.frameFile(newKey, ms), false)
+	}
 	l.mu.Lock()
 	it.key = newKey
 	l.mu.Unlock()
@@ -664,6 +671,9 @@ func (l *Library) removeDerivatives(key string, faces int) {
 	l.tiers.mu.Unlock()
 	for i := range faces {
 		os.Remove(l.faceFile(key, i))
+	}
+	for _, p := range l.frameFiles(key) {
+		os.Remove(p)
 	}
 }
 
