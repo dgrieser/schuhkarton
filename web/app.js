@@ -1550,8 +1550,8 @@
       // nothing left to approve)
       const allOk = (d.faces || []).length > 0 && d.faces.every((f) => f.ok);
       const approveBtn = !Account.can('user') || (it.k !== 1 && it.k !== 2) || (allOk && !d.facesMine) ? '' // photos and videos
-        : d.facesMine ? `<span class="faces-ok" title="${t('Die Gesichter in diesem Bild sind vollständig bestätigt und bleiben so, wenn neu gesucht wird')}">${icon('check')}<span>${t('Bestätigt')}</span></span><button class="link ai-redo mark-face" data-unapprove title="${t('Bestätigung aufheben')}">${icon('x')}</button>`
-          : `<button class="link ai-redo mark-face" data-approve title="${t('Die Gesichter in diesem Bild sind vollständig (auch wenn keins da ist): keins kommt dazu oder fällt weg, wenn neu gesucht wird')}">${icon('check')}<span>${t('Bestätigen')}</span></button>`;
+        : d.facesMine ? `<button type="button" class="btn ghost" data-unapprove aria-pressed="true" aria-label="${t('Bestätigung aufheben')}" title="${t('Bestätigung aufheben')}">${icon('check')}${t('Bestätigt')}</button>`
+          : `<button type="button" class="btn ghost" data-approve title="${t('Die Gesichter in diesem Bild sind vollständig (auch wenn keins da ist): keins kommt dazu oder fällt weg, wenn neu gesucht wird')}">${icon('check')}${t('Bestätigen')}</button>`;
       const faces = (d.faces || []).map((f) => {
         const per = f.person ? S.peopleById.get(f.person) : null;
         const name = f.name || (per ? t('Unbenannt') : t('Unbekannt'));
@@ -1569,12 +1569,16 @@
         <h3>${t('Aufnahme')}</h3>
         <div class="big">${fmtLong(d.taken)}</div>
         <div class="muted">${d.takenSrc === 'number' ? t('Datum ungefähr (aus den Fotos mit den Nummern davor und danach)') : d.takenSrc === 'folder' || d.takenSrc === 'mtime' ? t('Datum ungefähr (aus Ordner bzw. Datei)') : t('{time} Uhr', { time: fmtTime(d.taken) })}</div>
-        ${d.place || d.gps ? `<h3>${t('Ort')}${d.gps ? ` <button class="link ai-redo mark-face" data-maptoggle aria-expanded="${this.mapOpen ? 'true' : 'false'}">${icon('pin')}<span>${this.mapOpen ? t('Karte schließen') : t('Karte öffnen')}</span></button>` : ''}</h3>
+        ${d.place || d.gps ? `<h3>${t('Ort')}${d.gps ? ` <button class="link ai-redo" data-maptoggle aria-expanded="${this.mapOpen ? 'true' : 'false'}">${icon('pin')}<span>${this.mapOpen ? t('Karte schließen') : t('Karte öffnen')}</span></button>` : ''}</h3>
           <div class="place">${d.place ? `<a class="link" href="#/ort/${encodeURIComponent(d.place)}">${esc(d.place)}</a>` : t('Ohne Ortsname')}
           ${d.geoPlace && d.geoPlace.toLowerCase() !== (d.place || '').toLowerCase() ? `<div class="muted">${t('Ort laut GPS')}: <a class="link" href="#/suche/${encodeURIComponent(`ort:"${d.geoPlace}"`)}">${esc(d.geoPlace)}</a></div>` : ''}
           ${d.gps ? `<div class="muted">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}${d.alt ? ` · ${Math.round(d.alt)} m` : ''}</div>` : ''}</div>
           ${d.gps ? `<div class="minimap" id="vMap"${this.mapOpen ? '' : ' hidden'}></div>` : ''}` : ''}
-        ${faces || Account.can('user') ? `<h3>${t('Personen')}${Account.can('user') ? ` <button class="link ai-redo mark-face" data-markface title="${t('Ein Gesicht selbst einrahmen, z.B. wenn es nicht erkannt wurde')}">${icon('face-plus')}<span>${t('Gesicht hinzufügen')}</span></button>` : ''}${approveBtn}</h3><div class="face-controls"></div>${faces ? `<div class="faces">${faces}</div>` : ''}` : ''}
+        ${faces || Account.can('user') ? `<h3>${t('Personen')}</h3>
+          <div class="face-controls" role="group" aria-label="${t('Gesichter')}">
+            ${Account.can('user') ? `<button type="button" class="btn ghost" data-markface title="${t('Ein Gesicht selbst einrahmen, z.B. wenn es nicht erkannt wurde')}">${icon('face-plus')}${t('Markieren')}</button>` : ''}
+            ${approveBtn}
+          </div>${faces ? `<div class="faces">${faces}</div>` : ''}` : ''}
         ${ai ? `<h3>${t('Beschreibung')} <span class="ai-badge" title="${t('Von einem KI-Modell geschrieben')}">${t('KI')}</span></h3>
           ${aiText ? `<div class="ai-desc">${aiText}</div>` : ''}
           ${aiTags.length ? `<div class="chips">${aiTags.map((k) => `<a class="chip" href="#/suche/${encodeURIComponent(k)}">${esc(k)}</a>`).join('')}</div>` : ''}
@@ -1596,12 +1600,7 @@
         <div class="kv">${icon('folder')}<div><a class="link" href="#/alben/${encodeURIComponent(d.album)}">${esc(d.album)}</a><div><code>${esc(d.path)}</code></div></div></div>
         <div class="kv">${icon('download')}<div><a class="link" href="/o/${it.id}?dl=1">${t('Original herunterladen')}</a>${d.mp4 ? ` · <a class="link" href="/v/${it.id}?h264=1&dl=1" title="${t('Für Geräte, die das Original nicht abspielen')}">${t('als MP4')}</a>` : ''} · <a class="link" href="/o/${it.id}" target="_blank" rel="noopener">${t('öffnen')}</a>${it.k === 2 ? '' : ` · <a class="link" href="/print/${it.id}?v=${it.v}" data-print>${t('drucken')}</a>`}</div></div>`;
       $('.view-controls', p).append(...controls);
-      $('.face-controls', p)?.append(faceButton);
-      for (const [b, label] of [[controls[0], 'Diashow'], [controls[1], 'Vollbild'], [controls[2], 'Video wiederholen'], [faceButton, 'Gesichter anzeigen']]) {
-        b.className = 'btn ghost';
-        b.setAttribute('aria-label', t(label));
-        b.title = t(label);
-      }
+      $('.face-controls', p)?.prepend(faceButton);
       faceButton.setAttribute('aria-pressed', this.showFaces);
       controls[0].setAttribute('aria-pressed', !!this.slideT);
       FS.sync();
@@ -2565,7 +2564,7 @@
 
     startSlides() {
       this.stopSlides();
-      $('#vPlay').innerHTML = icon('pause');
+      $('#vPlay use').setAttribute('href', '#i-pause');
       $('#vPlay').setAttribute('aria-pressed', true);
       if (this.showInfo) $('#vInfo').click();
       this.slideT = setInterval(() => {
@@ -2578,7 +2577,7 @@
     stopSlides() {
       clearInterval(this.slideT);
       this.slideT = 0;
-      $('#vPlay').innerHTML = icon('play');
+      $('#vPlay use').setAttribute('href', '#i-play');
       $('#vPlay').setAttribute('aria-pressed', false);
     },
   };
@@ -4435,6 +4434,7 @@
       if (!on) this.auto = false;
       for (const b of $$('[data-fs]')) {
         b.hidden = !this.ok;
+        b.setAttribute('aria-pressed', on);
         b.title = on ? t('Vollbild beenden (V)') : t('Vollbild (V)');
         b.setAttribute('aria-label', on ? t('Vollbild beenden') : t('Vollbild'));
         $('use', b)?.setAttribute('href', on ? '#i-shrink' : '#i-expand');
