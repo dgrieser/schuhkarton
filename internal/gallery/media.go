@@ -244,6 +244,15 @@ func (l *Library) makePhotoThumbs(ctx context.Context, it *Item, want string, ba
 	src := l.Path(it)
 	ext := it.Ext()
 	sp, lp := l.CachePath(it, VarSmall), l.CachePath(it, VarLarge)
+	if want == VarLarge && it.Rot != 0 {
+		// A deferred turn left the original preview in place. Reuse it even
+		// when the camera original is very large or temporarily unavailable.
+		if o := l.override(it); o != nil && o.Turn != nil {
+			if prev, _ := l.cached(l.beforeTurn(it), VarLarge, background); prev != "" && rotateJPEGFile(prev, lp, it.Rot) == nil {
+				return nil
+			}
+		}
+	}
 	both := want == VarLarge || l.opt.Previews && !l.hasCached(it, VarLarge, background)
 	q := l.opt.Quality
 	// Go decodes the common formats itself, HEIC and AVIF included, in the
@@ -299,12 +308,18 @@ func (l *Library) makePhotoThumbs(ctx context.Context, it *Item, want string, ba
 				w, h = int(float32(w)*c.W+0.5), int(float32(h)*c.H+0.5)
 			}
 			l.setAspect(it, w, h)
+			if !both {
+				return l.turnOutputs(it, sp)
+			}
 			return l.turnOutputs(it, sp, lp)
 		}
 		l.logf("helper %s: %v", it.Rel, herr)
 	}
 	if err := l.ffmpegImage(ctx, src, sp, lp, both, grow); err != nil {
 		return err
+	}
+	if !both {
+		return l.turnOutputs(it, sp)
 	}
 	return l.turnOutputs(it, sp, lp)
 }
@@ -349,6 +364,7 @@ func (l *Library) setAspect(it *Item, w, h int) {
 		case it.W == 0 || (it.W > it.H) != (w > h):
 			it.W, it.H = w, h
 		}
+		l.bump()
 		l.markDirty()
 	}
 }

@@ -81,10 +81,15 @@
     }
   }
 
+  // The server executes edits in order. One outstanding long poll keeps
+  // connections available for the next image and for subsequent decisions.
+  let polling = Promise.resolve();
   async function untilDone(r) {
     while (r?.ok && r.pending) {
       try {
-        r = await api(`/api/ops/${encodeURIComponent(r.op)}?wait=20`);
+        const poll = polling.then(() => api(`/api/ops/${encodeURIComponent(r.op)}?wait=20`, { quiet: true }));
+        polling = poll.catch(() => {});
+        r = await poll;
       } catch (e) {
         const m = String(e.message);
         if (m.startsWith('404')) return { ok: false, error: t('Aufgabe unbekannt') };

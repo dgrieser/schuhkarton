@@ -462,6 +462,9 @@ func (l *Library) Enqueue(kind, by string, admin bool, args any) (*Op, error) {
 	q.byID[op.ID] = op
 	q.done[op.ID] = make(chan struct{})
 	cp := *op
+	if kind == OpRotate {
+		l.clean.ver.Add(1)
+	}
 	q.mu.Unlock()
 	if !l.opsOn.Load() { // no queue running (tools, tests): done right here
 		l.runQueued()
@@ -552,6 +555,7 @@ func (l *Library) rotating() map[string]bool {
 // opLoop does the work in the queue, one after the other, until ctx ends.
 // Work left from before the start waits until the folders are read again.
 func (l *Library) opLoop(ctx context.Context) {
+	ctx = background.Interactive(ctx)
 	defer l.bg.Done()
 	l.ops.mu.Lock()
 	replay := l.ops.replay
@@ -657,6 +661,9 @@ func (l *Library) opStep() bool {
 		op.State, op.Err = "failed", err.Error()
 	}
 	op.Res = &res
+	if op.Kind == OpRotate {
+		l.clean.ver.Add(1)
+	}
 	if err := q.write(opEvent{ID: op.ID, State: op.State, Res: op.Res, Err: op.Err, At: op.End}); err != nil {
 		l.logf("queue: %v", err)
 	}
@@ -1286,6 +1293,8 @@ func (l *Library) rotateStep(op *Op, chunk []string, deg int, prog *rotateProg, 
 		return e // not kept: not done (a restart has them as before)
 	}
 	res.Changed += r.Changed
+	res.Written += r.Written
+	res.Queued += r.Queued
 	did := map[string]string{}
 	for _, c := range prog.Cur {
 		if l.turned(c) {

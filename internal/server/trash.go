@@ -143,7 +143,7 @@ func (s *Server) trashThumb(w http.ResponseWriter, r *http.Request) {
 // --- the queue: work that takes a while runs in the background ------------------------
 
 // queue puts work in the background queue and answers with its result when
-// it is done within a moment, else with its id ("pending": GET /api/ops/{id}
+// already done, else with its id ("pending": GET /api/ops/{id}
 // waits for it). The work goes on also when the page is closed or
 // Schuhkarton restarts.
 func (s *Server) queue(w http.ResponseWriter, r *http.Request, kind string, args any) {
@@ -155,7 +155,9 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request, kind string, args
 	if leave := identityOf(r).endVisit; leave != nil {
 		leave()
 	}
-	s.opResult(w, r, s.lib.WaitOp(r.Context(), op.ID, 2*time.Second))
+	// Return the durable receipt immediately. Long polls use a separate
+	// request and never hold up the next decision in a quick round.
+	s.opResult(w, r, op)
 }
 
 // opResult answers with an op: its result once done (like the admin tools

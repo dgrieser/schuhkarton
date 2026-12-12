@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dgrieser/schuhkarton/internal/auth"
@@ -50,6 +52,7 @@ type Server struct {
 	users  *auth.Store
 	token  string
 	ctx    context.Context
+	list   itemCache
 	files  fs.FS // UI files: embedded, or a folder during development
 }
 
@@ -63,15 +66,23 @@ func New(ctx context.Context, o Options) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /api/config", s.config)
 	mux.HandleFunc("GET /api/status", s.status)
+	mux.HandleFunc("POST /api/active", func(w http.ResponseWriter, r *http.Request) {
+		s.lib.Visitors.Activity(35 * time.Second)
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /api/items", s.items)
 	mux.HandleFunc("GET /api/item/{id}", s.item)
 	mux.HandleFunc("GET /api/search", s.search)
 	mux.HandleFunc("GET /api/suggest", s.suggest)
+	mux.HandleFunc("GET /api/events", s.events)
+	mux.HandleFunc("POST /api/events/{id}", s.requireUser(s.editEvent))
 	mux.HandleFunc("GET /api/facets", s.facets)
 	mux.HandleFunc("GET /api/places", s.places)
 	mux.HandleFunc("GET /api/albums", s.albums)
 	mux.HandleFunc("GET /api/people", s.people)
 	mux.HandleFunc("POST /api/people/{id}", s.requireUser(s.namePerson))
+	mux.HandleFunc("GET /api/people/{id}/portrait", s.requireUser(s.portrait))
+	mux.HandleFunc("POST /api/people/{id}/portrait", s.requireUser(s.portrait))
 	mux.HandleFunc("GET /api/people/hidden", s.requireUser(s.hiddenPeople))
 	mux.HandleFunc("POST /api/people/hidden/{id}/show", s.requireUser(s.showHidden))
 	mux.HandleFunc("POST /api/face/{id}/{idx}", s.requireUser(s.labelFace))
@@ -280,11 +291,49 @@ type compactItem struct {
 	Bad    string   `json:"bad,omitempty"` // a damaged video: why (gallery.DamageTruncated …)
 }
 
+// Keep only the last compressed list. Favorites are private to the account.
+// Hash the response itself: library versions can repeat across restarts.
+type itemCache struct {
+	mu      sync.Mutex
+	user    string
+	version int64
+	body    []byte
+	tag     string
+}
+
 func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	user := userName(r)
-	// the version first: a change landing while the list is built then
-	// shows up as a newer version at the next poll, never the other way round
+	w.Header().Set("Vary", "Cookie, Accept-Encoding")
+	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		writeJSON(w, r, s.buildItems(user, s.lib.Version()))
+		return
+	}
+	c := &s.list
+	c.mu.Lock()
 	version := s.lib.Version()
+	if c.body == nil || c.version != version || c.user != user {
+		var buf bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		err := json.NewEncoder(zw).Encode(s.buildItems(user, version))
+		zw.Close()
+		if err != nil {
+			c.mu.Unlock()
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		c.body, c.user, c.version = buf.Bytes(), user, version
+		c.tag = fmt.Sprintf(`"%x"`, sha256.Sum256(c.body))
+	}
+	body, tag := c.body, c.tag
+	c.mu.Unlock() // a slow Wi-Fi connection must never block another reader
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("ETag", tag)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Encoding", "gzip")
+	http.ServeContent(w, r, "items.json", time.Time{}, bytes.NewReader(body))
+}
+
+func (s *Server) buildItems(user string, version int64) any {
 	items := s.lib.Items()
 	approvalOf := s.lib.FaceApprovals()
 	out := make([]compactItem, 0, len(items))
@@ -327,7 +376,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, c)
 	}
-	writeJSON(w, r, map[string]any{"version": version, "items": out})
+	return map[string]any{"version": version, "items": out}
 }
 
 func (s *Server) item(w http.ResponseWriter, r *http.Request) {
@@ -375,7 +424,7 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 	res := map[string]any{
 		"id": it.ID, "kind": it.Kind, "name": path.Base(it.Rel), "album": s.lib.AlbumOf(it), "rel": it.Rel,
 		"root": s.lib.RootName(it), "path": where, "size": it.Size, "mtime": it.MTime,
-		"taken": it.Taken, "takenSrc": it.TakenSrc, "w": it.W, "h": it.H, "aspect": it.Aspect,
+		"metaTaken": it.MetaTaken, "taken": it.Taken, "takenSrc": it.TakenSrc, "w": it.W, "h": it.H, "aspect": it.Aspect,
 		"gps": it.GPS, "lat": it.Lat, "lon": it.Lon, "alt": it.Alt,
 		"make": it.Make, "model": it.Model, "lens": it.Lens, "software": it.Software,
 		"fnumber": it.FNumber, "exposure": it.Exposure, "iso": it.ISO, "focal": it.Focal,
@@ -441,6 +490,23 @@ func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, s.lib.Suggest(r.URL.Query().Get("q"), r.URL.Query().Get("lang")))
 }
 
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	events, ready := s.lib.Events()
+	writeJSON(w, r, map[string]any{"events": events, "ready": ready})
+}
+func (s *Server) editEvent(w http.ResponseWriter, r *http.Request) {
+	var req gallery.EventEdit
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, "Invalid event", 400)
+		return
+	}
+	if err := s.lib.EditEvent(r.PathValue("id"), req); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	writeJSON(w, r, map[string]bool{"ok": true})
+}
+
 func (s *Server) places(w http.ResponseWriter, r *http.Request) { writeJSON(w, r, s.lib.Places()) }
 func (s *Server) albums(w http.ResponseWriter, r *http.Request) { writeJSON(w, r, s.lib.Albums()) }
 
@@ -451,6 +517,27 @@ func (s *Server) people(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, r, map[string]any{"people": s.lib.People(), "pending": s.lib.PendingNames(), "info": s.lib.PeopleInfo(), "mode": st.FaceMode, "detection": st.FaceOK,
 		"recognition": st.FaceRec, "error": st.FaceErr, "faces": st.Faces, "faceTodo": st.FaceTodo})
+}
+
+func (s *Server) portrait(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	p := s.lib.Person(id)
+	if p == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == "GET" {
+		writeJSON(w, r, map[string]any{"faces": p.Portraits()})
+		return
+	}
+	var req struct {
+		Face *gallery.FaceRef `json:"face"`
+	}
+	if readJSON(r, &req) != nil || s.lib.SetPortrait(id, req.Face) != nil {
+		http.Error(w, "Invalid portrait", 400)
+		return
+	}
+	writeJSON(w, r, map[string]bool{"ok": true})
 }
 
 func (s *Server) namePerson(w http.ResponseWriter, r *http.Request) {
@@ -1003,7 +1090,7 @@ func (s *Server) thumb(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	if r.URL.Query().Get("v") != "" {
+	if r.URL.Query().Get("v") == it.Key()[:8] {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -1031,7 +1118,7 @@ func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// made anew for every request: kept by the browser (the version is the video's)
-	if r.URL.Query().Get("v") != "" {
+	if r.URL.Query().Get("v") == it.Key()[:8] {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -1163,6 +1250,7 @@ func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cached != "" {
+		w.Header().Set("Cache-Control", "private, max-age=3600")
 		w.Header().Set("Content-Type", "video/mp4")
 		http.ServeFile(w, r, cached)
 		return

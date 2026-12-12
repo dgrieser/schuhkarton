@@ -17,19 +17,22 @@ help: ## Show this help
 
 GORELEASER_VERSION ?= v2.13.3
 GORELEASER := $(shell command -v goreleaser 2>/dev/null || echo "$(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)")
+# Use the same portable Linux decoder build as GoReleaser (including Bullseye).
+LINUX_TAGS = $(if $(filter linux,$(shell $(GO) env GOOS)),-tags nodynamic)
 TARGETS := linux/amd64 linux/arm64 linux/arm/7 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 
 .PHONY: build
 build: ## Build ./schuhkarton (UI embedded)
-	$(GO) build -trimpath -ldflags "-s -w" -o $(BINARY) $(MAIN)
+	$(GO) build $(LINUX_TAGS) -trimpath -ldflags "-s -w" -o $(BINARY) $(MAIN)
 
 .PHONY: build-all
 build-all: ## Cross-compile every release target (CGO off) into dist/
 	@for t in $(TARGETS); do \
 		os=$${t%%/*}; rest=$${t#*/}; arch=$${rest%%/*}; arm=$$( [ "$$rest" != "$$arch" ] && echo $${rest#*/} ); \
 		ext=$$( [ $$os = windows ] && echo .exe ); \
+		tags=; [ "$$os" = linux ] && tags="-tags nodynamic"; \
 		echo "  $$t"; \
-		GOOS=$$os GOARCH=$$arch GOARM=$$arm CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" \
+		GOOS=$$os GOARCH=$$arch GOARM=$$arm CGO_ENABLED=0 $(GO) build $$tags -trimpath -ldflags "-s -w" \
 			-o dist/$(BINARY)_$${os}_$${arch}$${arm:+v$$arm}$$ext $(MAIN) || exit 1; \
 	done
 
@@ -65,7 +68,7 @@ test: ## Run the tests
 check: ## gofmt, vet, node syntax check, tests
 	@test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
 	$(GO) vet ./...
-	@command -v node >/dev/null && node --check web/app.js || true
+	@if command -v node >/dev/null; then for f in web/*.js; do node --check "$$f" || exit 1; done; fi
 	$(GO) test ./...
 
 .PHONY: vuln

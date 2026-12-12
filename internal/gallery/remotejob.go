@@ -152,13 +152,13 @@ func (l *Library) jobLoop(ctx context.Context, j *remoteJob, t jobTask) {
 		case <-turn:
 		}
 		turn = nil
-		if background.Wait(ctx) != nil {
+		win := l.window(j.kind)
+		if !j.hasUrgent() && background.Wait(ctx) != nil {
 			return
 		}
-		win := l.window(j.kind)
 		if !win.Open(time.Now()) {
 			if j.hasUrgent() { // asked for by hand: right away, not in the window
-				err := l.jobPass(ctx, j, j.urgentTask(t))
+				err := l.jobPass(background.Interactive(ctx), j, j.urgentTask(t))
 				if err != nil && ctx.Err() == nil {
 					l.logf("%s (asked for): %v", j.name, err)
 				}

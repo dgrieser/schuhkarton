@@ -258,6 +258,7 @@ type Status struct {
 	// Windows: the rules and one-time windows, each with the kinds of work
 	// it allows
 	Windows        []schedule.Part `json:"windows,omitempty"`
+	Rotations      int             `json:"rotations,omitempty"`
 	Ops            int             `json:"ops,omitempty"` // work accounts asked for, not done yet
 	Photos         int             `json:"photos"`
 	Videos         int             `json:"videos"`
@@ -370,7 +371,8 @@ type Library struct {
 	scanDiff *itemDiff // changes to the list while a scan runs (scandiff.go); under mu
 	// listMu: held from reading the list to setting the changed one, so two
 	// such changes (a scan's end among them) do not undo each other
-	listMu sync.Mutex
+	listMu       sync.Mutex
+	documentDirs sync.Map // documentDir -> bool, for the lifetime of this configuration
 	// faceScans: one face search per photo at a time (item id -> chan struct{}, size 1)
 	faceScans sync.Map
 	scans     atomic.Int64 // scans started, so work running beside one can tell
@@ -385,10 +387,12 @@ type Library struct {
 	favMu sync.Mutex
 	favs  map[string]map[string]bool // user -> root name + "/" + rel
 
+	events    eventStore
 	people    *peopleStore
 	search    searchIndex
 	ai        aiStore
 	aiJob     remoteJob
+	stampJob  remoteJob
 	ocr       ocrStore
 	ocrJob    remoteJob
 	ocrTr     *aiClient // translates recognized texts (nil: they are not)
@@ -437,6 +441,7 @@ type Library struct {
 	closing       atomic.Bool  // Close has begun: no new filing runs
 	// rulesChunkHook runs before each chunk of a filing run (tests only)
 	rulesChunkHook func(start int)
+	editSaveMu     sync.Mutex
 	editMu         sync.Mutex           // guards edits
 	edits          map[string]*Override // root name + "/" + rel -> admin edits
 	hist           *history             // changes of the last days, to look at and undo
@@ -544,6 +549,9 @@ func Open(opt Options) (*Library, error) {
 		l.aiJob.name, l.aiJob.kind = "descriptions", schedule.JobAI
 		// the picture check asks the same model, in the same window
 		l.checkJob.client = newAIClient(opt.AI)
+		l.stampJob.client = l.checkJob.client
+		l.stampJob.wake = make(chan struct{}, 1)
+		l.stampJob.name, l.stampJob.kind = "date stamps", schedule.JobAI
 		l.checkJob.wake = make(chan struct{}, 1)
 		l.checkJob.urgentWake = make(chan struct{}, 1)
 		l.checkJob.name, l.checkJob.kind = "picture check", schedule.JobAI
@@ -607,6 +615,7 @@ func Open(opt Options) (*Library, error) {
 	l.loadNotes()
 	l.loadIndex()
 	l.loadFavs()
+	l.loadEvents()
 	l.recluster()
 	return l, nil
 }
@@ -811,6 +820,7 @@ func (l *Library) Status() Status {
 	s.DupeDone, s.DupeTodo, s.DupeGroups = l.dupe.done.Load(), l.dupe.todo.Load(), l.dupe.nGrp.Load()
 	s.RulesRunning, s.RulesDone, s.RulesTodo = l.rulesJob.running.Load(), l.rulesJob.done.Load(), l.rulesJob.todo.Load()
 	s.Ops = l.OpsWaiting()
+	s.Rotations = len(l.pendingTurns())
 	s.RulesFail = l.rulesJob.fail.Load()
 	s.Import = l.ImportInfo()
 	s.Offline, _ = l.offline.Load().([]string)
@@ -924,6 +934,15 @@ func (l *Library) loadIndex() {
 		if !idx.VideoSidecars && it.Kind == Video && it.MetaSig != "" {
 			it.MetaSig = "" // written into the file before; a sidecar now
 			moved++
+		}
+		// edits.json is committed before the next batched index save.
+		if o := l.override(it); o != nil && (o.Turn != nil || it.Rot != o.Rot) {
+			old := shownOrient(it)
+			l.applyOverride(it)
+			d := (orientMR[shownOrient(it)][1] - orientMR[old][1] + 360) % 360
+			if d != 0 {
+				turnFaces(it, d)
+			}
 		}
 		items = append(items, it)
 	}
@@ -1147,7 +1166,19 @@ func (l *Library) scheduleSave(d time.Duration) {
 		}
 		l.saveTimerMu.Unlock()
 		if current && l.dirty.Load() && !l.closing.Load() { // not replaced or cancelled meanwhile
-			l.saveIndex()
+			// A save can occupy the SD card for seconds. Allow a short
+			// grace period, bounded so a long session still checkpoints.
+			if l.bgCtx != nil {
+				ctx, cancel := context.WithTimeout(l.bgCtx, time.Minute)
+				background.Wait(ctx)
+				cancel()
+			}
+			l.saveTimerMu.Lock()
+			current = l.saveGen == gen
+			l.saveTimerMu.Unlock()
+			if current && l.dirty.Load() && !l.closing.Load() {
+				l.saveIndex()
+			}
 		}
 	})
 }
@@ -1338,8 +1369,15 @@ func (l *Library) RenameKeys(pairs map[string]string) error {
 }
 
 func writeFileAtomic(path string, b []byte) error {
-	diskMu.Lock()
-	defer diskMu.Unlock()
+	// Keep interactive saves ordered without making an answer wait for
+	// the entire multi-megabyte index to compress and reach the SD card.
+	mu := &diskMu
+	switch filepath.Base(path) {
+	case "events.json", "edits.json", "favorites.json", "notes.json", "trash.json":
+		mu = &interactiveDiskMu
+	}
+	mu.Lock()
+	defer mu.Unlock()
 	// a temp file of its own: two saves at once must not rename each
 	// other's away ("rename dupes.json.tmp: no such file or directory");
 	// it is made 0600, only for the gallery's own user

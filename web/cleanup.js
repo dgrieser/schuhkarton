@@ -28,7 +28,7 @@
       hint: 'Orte aus Fotos derselben Zeit oder aus dem Ordnernamen beim Import: übernehmen oder bestätigen',
       empty: 'Keine ungefähren Orte zu prüfen', order: 62 },
     dates: { route: 'datenpruefen', title: 'Ungefähre Daten', icon: 'cal', quick: 'Daten prüfen',
-      hint: 'Daten aus den Fotos mit den Nummern davor und danach: bestätigen oder verwerfen',
+      hint: 'Datumsstempel und Schätzungen aus benachbarten Fotos prüfen',
       empty: 'Keine ungefähren Daten zu prüfen', order: 64 },
   };
   SK.NAV_PARENT.beschaedigt = 'aufraeumen';
@@ -49,29 +49,38 @@
     const total = Object.values(C.counts).reduce((s, n) => s + (n || 0), 0);
     const el = $('#cleanCount');
     if (el) el.textContent = total ? num(total) : '';
+    for (const el of $$('[data-qn]')) {
+      const n = C.counts[el.dataset.qn];
+      if (n != null) { el.textContent = n ? num(n) : '✓'; el.classList.toggle('none', !n); }
+    }
     for (const b of $$('[data-ctab]')) {
       const n = C.counts[b.dataset.ctab];
       $('em', b).textContent = n ? num(n) : '';
     }
   }
   // counted here (a decision, its undo): the server's counts asked for before are older
-  let counted = 0;
+  let counted = 0, statusRequest;
+  const refreshCounts = SK.debounce(() => loadStatus(true), 1200);
   const countHere = (kind, d) => { counted++; C.counts[kind] = Math.max(0, (C.counts[kind] || 0) + d); drawCounts(); };
   async function loadStatus(force = false) {
     if (!admin()) return null;
     if (!force && C.status && Date.now() - C.at < 30000) return C.status;
+    if (statusRequest) return statusRequest;
     const was = counted;
-    const st = await api('/api/admin/cleanup', { quiet: true }).catch(() => null);
-    if (!st) return C.status;
-    C.status = st;
-    C.at = Date.now();
-    if (was !== counted) { setTimeout(() => loadStatus(true), 1500); return st; } // counted meanwhile: asked anew
-    // a kind with decisions still on their way keeps the count made here (each decision took one
-    // off): the server's may or may not count them yet; once all are through it is taken anew
-    const busy = new Set(pending.values());
-    for (const k of Object.keys(KIND)) if (!busy.has(k) || C.counts[k] == null) C.counts[k] = st.counts?.[k] || 0;
-    drawCounts();
-    return st;
+    statusRequest = api('/api/admin/cleanup', { quiet: true }).catch(() => null)
+      .then((st) => {
+        if (!st) return C.status;
+        if (was !== counted) { refreshCounts(); return C.status; }
+        C.status = st;
+        C.at = Date.now();
+        // a kind with decisions still on their way keeps the count made here (each decision took one
+        // off): the server's may or may not count them yet; once all are through it is taken anew
+        const busy = new Set(pending.values());
+        for (const k of Object.keys(KIND)) if (!busy.has(k) || C.counts[k] == null) C.counts[k] = st.counts?.[k] || 0;
+        drawCounts();
+        return st;
+      }).finally(() => { statusRequest = null; });
+    return statusRequest;
   }
 
   // ---------------------------------------------------------------------------
@@ -199,14 +208,17 @@
     SK.VIEWS[d.route] = async (view) => {
       if (!admin()) { onlyAdmins(view, d.title); return; }
       view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${esc(t('Wird geladen …'))}</div></div></div>${SK.loading()}`;
+      const gen = (view.clGen = (view.clGen || 0) + 1);
+      const here = () => SK.route().view === d.route && view.isConnected && view.clGen === gen;
       let items;
+      const status = loadStatus();
       try {
-        [items] = await Promise.all([list(kind), loadStatus(true)]);
+        items = await list(kind);
       } catch (e) {
         $('.sub', view).textContent = t('Nicht erreichbar');
         return;
       }
-      if (SK.route().view !== d.route || !view.isConnected) return;
+      if (!here()) return;
       const paint = (items, st) => {
         const hint = kind === 'small' && st ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : t(d.hint);
         view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
@@ -225,13 +237,15 @@
           if (b) review(kind, items, +b.dataset.i);
         });
       };
-      paint(items, C.status);
+      const initial = C.status;
+      paint(items, initial);
+      await status;
+      if (!here()) return;
+      if (initial !== C.status && !full && ['small', 'orient', 'docs'].includes(kind)) paint(items, C.status);
       // while the picture check works (a rescan for documents), what it finds comes into the list;
       // decisions on their way stay out (list), a decision open in front is not disturbed
       const checking = (st) => (kind === 'orient' || kind === 'docs') && st?.on && st.todo > 0 && st.done < st.todo;
       if (!checking(C.status)) return;
-      const gen = (view.clGen = (view.clGen || 0) + 1); // this page drawn anew: the older watch ends
-      const here = () => SK.route().view === d.route && view.isConnected && view.clGen === gen;
       const keyOf = (l, st) => JSON.stringify([l.map((c) => c.id), st?.done, st?.todo, st?.error]);
       let shown = keyOf(items, C.status);
       const tick = async () => {
@@ -396,7 +410,15 @@
   };
   const allSettled = () => Promise.allSettled([...acts]);
   let reload = 0;
-  const reloadSoon = () => { clearTimeout(reload); reload = setTimeout(() => SK.loadItems().catch(() => {}), 1500); };
+  const reloadSoon = () => {
+    clearTimeout(reload);
+    reload = setTimeout(async () => {
+      try {
+        await SK.loadItems(true);
+        if (!SK.Viewer.open_ && SK.galleryPage() && !SK.refreshGallery()) SK.rerender();
+      } catch { /* the next status poll retries */ }
+    }, 750);
+  };
 
   // a change that went through for the file: else its warnings are shown and it counts as not done
   const applied = (r) => {
@@ -459,7 +481,7 @@
   // the place: only while the file still has none, when it had none
   ACTS.place = (c, place) => editAct(c, { place, noPlaceOnly: c.from === 'near' });
   // the date confirmed: kept as an edit (exact from now on, also when the photos around go)
-  ACTS.date = (c) => editAct(c, { taken: new Date(c.taken * 1000).toISOString().slice(0, 19) });
+  ACTS.date = (c, value) => editAct(c, { taken: value || new Date(c.taken * 1000).toISOString().slice(0, 19) });
 
   // the files of a quick round: the first dozen, those put off for later last
   const putOff = new Map(); // id -> order put off
@@ -508,7 +530,7 @@
       document.body.classList.remove('locked');
       allSettled().then(() => { // the page shows what is left once the decisions are through
         if (SK.route().view === d.route) SK.render();
-        loadStatus(true);
+        refreshCounts();
       });
     };
     SK.layer(el, close);
@@ -572,7 +594,7 @@
         countHere(kind, -1);
         pending.set(c.id, kind);
         entry.act = later(async () => {
-          const r = await (what === 'keep' ? ACTS.keep(kind, c) : what === 'rotate' || what === 'place' ? ACTS[what](c, arg) : ACTS[what](c)).catch(() => null);
+          const r = await (what === 'keep' ? ACTS.keep(kind, c) : what === 'rotate' || what === 'place' || what === 'date' ? ACTS[what](c, arg) : ACTS[what](c)).catch(() => null);
           if (!r) { // it failed: the message said why; the summary of a round over says so too
             entry.failed = true;
             countHere(kind, 1);
@@ -581,9 +603,9 @@
               if (ended && el.isConnected) end();
             }
           }
-          else reloadSoon();
+          else if (what !== 'keep' || kind === 'dates') reloadSoon();
           pending.delete(c.id); // settled: the server's list says now
-          if (!pending.size) loadStatus(true); // the counts as they are now (the quick menu, the sidebar)
+          if (!pending.size) refreshCounts(); // the counts as they are now (the quick menu, the sidebar)
           return r;
         });
       }
@@ -658,7 +680,7 @@
       const c = cur();
       if (!c) { end(); return; }
       if (kind === 'orient' && turn === null) turn = picked = c.turn;
-      const when = c.taken ? `${SK.fmtDay(c.taken)} ${SK.fmtTime(c.taken)}` : '';
+      const when = c.stamp && !c.clock ? SK.fmtDay(c.taken) : c.taken ? `${SK.fmtDay(c.taken)} ${SK.fmtTime(c.taken)}` : '';
       // the turns: a toggle each (pressed again: as it is), right above the button that turns
       const turns = kind === 'orient' ? `<div class="cl-turnrow"><div class="cl-turns" role="group" aria-label="${esc(t('Drehen'))}">${[[270, 'rotl', '90° nach links', 'L'], [180, 'refresh', '180°', 'U'], [90, 'rotate', '90° nach rechts', 'R']].map(([deg, ic, l, key]) =>
         `<button type="button" data-turn="${deg}" class="${turn === deg ? 'on' : ''}" aria-pressed="${turn === deg}" title="${esc(t(l))} (${key})">${icon(ic)}${deg === c.turn ? `<em>${esc(t('Vorschlag'))}</em>` : ''}</button>`).join('')}</div></div>` : '';
@@ -667,12 +689,26 @@
         || (kind === 'place' && c.from === 'near' ? t('Ohne Ort lassen') : '');
       // places and dates: what is suggested, and where from; the photo of the same time beside it
       const nearPic = c.nearId ? `<img class="cl-nearpic" alt="" src="${(() => { const it = S.byId.get(c.nearId); return it ? SK.thumbURL(it) : `/t/${c.nearId}/s.jpg`; })()}" title="${esc(nearLine(c))}">` : '';
+      const stampFields = (ts, clock) => {
+        const iso = new Date(ts * 1000).toISOString();
+        const now = new Date();
+        const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+        return `<input type="date" required min="1900-01-01" max="${today}" value="${iso.slice(0, 10)}" aria-label="${t('Datum')}">
+          <input type="time" step="1" value="${clock ? iso.slice(11, 19) : ''}" aria-label="${t('Aufnahmezeit')}">`;
+      };
       const sugg = kind === 'place' ? `<div class="cl-sugg">${nearPic}<div><b>${icon('pin')} ${esc(c.place)}</b><small>${esc(placeWhy(c))}${c.from === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>
           ${c.alt ? `<small>${esc(altWhy(c))}: <b>${esc(c.alt)}</b>${c.altFrom === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>` : ''}</div></div>`
+        : c.stamp ? `<div class="cl-sugg"><div>
+          <small>${t('Datumsstempel im Bild')} · ${t(c.agreed ? 'Beide Lesungen stimmen überein' : 'Vorschlag prüfen')}</small>
+          <div class="stamp-fields">${stampFields(c.stamp, c.clock)}</div>
+          ${c.alternative ? `<button type="button" class="link" data-other-date>${t('Abweichende Lesung')} · ${c.altClock ? dayTime(c.alternative) : SK.fmtDay(c.alternative)}</button>` : ''}
+          <small data-no-clock ${c.clock ? 'hidden' : ''}>${t('Nur Datum, gespeichert mit 12:00 Uhr')}</small>
+          ${c.base ? `<small>${t('Bisheriges Datum')} · ${dayTime(c.base)}</small>` : ''}
+        </div></div>`
         : kind === 'dates' ? `<div class="cl-sugg"><div><b>${icon('cal')} ${esc(dayTime(c.taken))}</b><small>${esc(t('aus den Fotos mit den Nummern davor und danach'))}</small>
           ${c.base ? `<small>${esc(t('sonst'))}: ${esc(SK.fmtDay(c.base))} (${esc(baseWhy(c))})</small>` : ''}</div></div>` : '';
       el.innerHTML = `${top}
-        <div class="dp-stage cl-stage${kind === 'orient' ? ' cl-toggle' : ''}" title="${esc(kind === 'orient' ? t('Antippen: gedreht oder unverändert zeigen') : t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false" src="${large(c)}">
+        <div class="dp-stage cl-stage${kind === 'orient' ? ' cl-toggle' : ''}" title="${esc(kind === 'orient' ? t('Antippen: gedreht oder unverändert zeigen') : t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false">
           ${kind === 'orient' ? `<span class="cl-badge${turn ? ' on' : ''}">${esc(turn ? t('gedreht') : t('unverändert'))}</span>
             <button type="button" class="cl-open" data-open title="${esc(t('Im Betrachter öffnen (O)'))}">${icon('expand')}</button>` : ''}
           <div class="dp-info"><div class="grow"><b>${[dims(c) && `<span>${esc(dims(c))}</span>`, kind === 'small' && esc(SK.fmtSize(c.size || 0)),
@@ -684,8 +720,25 @@
           <button type="button" class="primary" data-yes title="${esc(t('Bestätigen'))} (Enter)">${yesHTML()}</button></div></div>`;
       bindTop();
       $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
+      if (c.stamp) {
+        const fields = $('.stamp-fields', el);
+        fields.oninput = () => { $('[data-no-clock]', el).hidden = !!$('input[type=time]', fields).value; };
+        let other = true;
+        $('[data-other-date]', el)?.addEventListener('click', (e) => {
+          fields.innerHTML = other ? stampFields(c.alternative, c.altClock) : stampFields(c.stamp, c.clock);
+          fields.oninput();
+          const stamp = other ? c.stamp : c.alternative;
+          e.currentTarget.textContent = `${t('Abweichende Lesung')} · ${(other ? c.clock : c.altClock) ? dayTime(stamp) : SK.fmtDay(stamp)}`;
+          other = !other;
+        });
+      }
       const img = $('.cl-img', el);
       img.onload = fit;
+      const upcoming = byId.get(ids[pos + 1]);
+      if (upcoming) SK.warmImage(thumb(upcoming));
+      SK.progressive(img, thumb(c), large(c), () => {
+        if (upcoming && !ended && cur() === c) SK.warmImage(large(upcoming));
+      });
       if (img.complete) fit();
       $('.dp-stage', el).onclick = (e) => {
         if (e.target.closest('[data-open]') || kind !== 'orient') { openViewer(); return; }
@@ -703,7 +756,14 @@
     const yes = () => {
       if (kind === 'orient') { if (turn) decide('rotate', turn); else decide('keep'); }
       else if (kind === 'place') { const c = cur(); if (c?.from === 'near') decide('place', c.place); else decide('keep'); } // the folder's place: confirmed
-      else if (kind === 'dates') decide('date');
+      else if (kind === 'dates') {
+        const date = $('.stamp-fields input[type=date]', el), time = $('.stamp-fields input[type=time]', el);
+        if (!date) decide('date');
+        else if (date.reportValidity() && time.reportValidity()) {
+          const clock = time.value || '12:00';
+          decide('date', `${date.value}T${clock}${clock.length === 5 ? ':00' : ''}`);
+        }
+      }
       else decide(kind === 'small' ? 'trash' : 'move');
     };
     // a turn button pressed again (or a tap on the picture): shown as it is

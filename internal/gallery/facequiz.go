@@ -58,6 +58,7 @@ type QuizFace struct {
 
 const (
 	quizMax       = 30
+	quizFirst     = 128  // fast first round while the full ranking is still cold
 	quizSample    = 2000 // faces not approved looked at, at most (a small machine)
 	quizRefs      = 200  // approved faces per person compared, at most
 	quizDense     = 0.55 // likeness of two faces that stand for each other
@@ -258,17 +259,25 @@ func (l *Library) quizApprove(n int) []QuizFace {
 	l.quizMu.Lock()
 	r := l.quizRank
 	l.quizMu.Unlock()
-	made := false
-	if r == nil || time.Since(r.at) > quizFresh {
-		r, made = l.rankQuiz(runtime.NumCPU()), true // somebody waits: every core
+	if out := l.pickQuiz(r, n); len(out) == n {
+		if time.Since(r.at) > quizFresh {
+			l.rankQuizSoon()
+		}
+		return out
 	}
+	// A full ranking takes several seconds on the Pi. Score a smaller
+	// sample with the same references and acceptance rules for a cold
+	// or exhausted round. Don't report a short round just due to sampling.
+	r = l.rankQuiz(runtime.NumCPU(), quizFirst)
 	out := l.pickQuiz(r, n)
-	if len(out) < n && !made {
-		// the kept ranking is used up (answered meanwhile), or faces got a
-		// name since: ranked anew before a round comes short or empty
-		out = l.pickQuiz(l.rankQuiz(runtime.NumCPU()), n)
+	if len(r.cands) == quizFirst {
+		if len(out) < n {
+			return l.pickQuiz(l.rankQuiz(runtime.NumCPU(), quizSample), n)
+		}
+		if l.bgCtx != nil {
+			l.rankQuizSoon()
+		}
 	}
-	l.rankQuizSoon() // the next round
 	return out
 }
 
@@ -276,7 +285,7 @@ func (l *Library) quizApprove(n int) []QuizFace {
 // away over all of that person's faces (no sample, not kept: the ranking of
 // all people stays as it is).
 func (l *Library) quizApproveOf(name string, n int) []QuizFace {
-	cands, idOf, names := l.quizRankNow(runtime.NumCPU(), name)
+	cands, idOf, names := l.quizRankNow(runtime.NumCPU(), name, quizSample)
 	return l.pickQuiz(&quizRanking{at: time.Now(), cands: cands, idOf: idOf, names: names}, n)
 }
 
@@ -287,16 +296,16 @@ func (l *Library) rankQuizSoon() {
 	}
 	l.Go(func() {
 		defer l.quizRanking.Store(false)
-		if !l.closing.Load() {
-			l.rankQuiz(bgWorkers())
+		if !l.closing.Load() && (l.bgCtx == nil || background.Wait(l.bgCtx) == nil) {
+			l.rankQuiz(bgWorkers(), quizSample)
 		}
 	})
 }
 
 // rankQuiz ranks the faces not approved by how much an answer is worth
 // and keeps the ranking for the next rounds.
-func (l *Library) rankQuiz(workers int) *quizRanking {
-	cands, idOf, names := l.quizRankNow(workers, "")
+func (l *Library) rankQuiz(workers, sample int) *quizRanking {
+	cands, idOf, names := l.quizRankNow(workers, "", sample)
 	r := &quizRanking{at: time.Now(), cands: cands, idOf: idOf, names: names}
 	l.quizMu.Lock()
 	l.quizRank = r
@@ -306,7 +315,7 @@ func (l *Library) rankQuiz(workers int) *quizRanking {
 
 // quizRankNow ranks the faces not approved; only: those of this name alone
 // (the approved faces of all people still count, for the one most alike).
-func (l *Library) quizRankNow(workers int, only string) ([]quizCand, map[string]string, int) {
+func (l *Library) quizRankNow(workers int, only string, sample int) ([]quizCand, map[string]string, int) {
 	s := l.people
 	s.mu.RLock()
 	labels := make(map[string]string, len(s.labels))
@@ -379,9 +388,9 @@ func (l *Library) quizRankNow(workers int, only string) ([]quizCand, map[string]
 	for _, c := range cands {
 		total[c.name]++
 	}
-	if len(cands) > quizSample {
+	if len(cands) > sample {
 		rand.Shuffle(len(cands), func(a, b int) { cands[a], cands[b] = cands[b], cands[a] })
-		cands = cands[:quizSample]
+		cands = cands[:sample]
 	}
 	for k := range cands { // unit length, for the sample only
 		c := &cands[k]

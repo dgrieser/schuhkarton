@@ -260,7 +260,7 @@ func (r *Runner) backup(ctx context.Context) error {
 	}
 	if r.opt.Cache && r.opt.CacheDir != "" {
 		r.set(func(s *Status) { s.Phase = "Cache" })
-		names := []string{"index.gob.gz", "people.json", "favorites.json", "edits.json", "trash.json", "ai.json", "ocr.json", "speech.json", "marks.json", "notes.json", "cleanup.json", "dupes.json", "dupesigs.gob", "import.json", "roots.json", "cities1000.zip"}
+		names := []string{"index.gob.gz", "people.json", "favorites.json", "edits.json", "trash.json", "ai.json", "ocr.json", "speech.json", "marks.json", "notes.json", "events.json", "cleanup.json", "dupes.json", "dupesigs.gob", "import.json", "roots.json", "cities1000.zip"}
 		if geo, _ := filepath.Glob(filepath.Join(r.opt.CacheDir, "geo-*.json")); len(geo) > 0 { // place names asked online
 			for _, g := range geo {
 				names = append(names, filepath.Base(g))

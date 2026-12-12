@@ -16,15 +16,16 @@ import (
 
 // Person is a group of faces: named by the user or found by clustering.
 type Person struct {
-	ID     string    `json:"id"`
-	Name   string    `json:"name"`
-	Count  int       `json:"count"` // photos
-	Faces  int       `json:"faces"`
-	Cover  FaceRef   `json:"cover"`
-	Items  []string  `json:"-"`
-	refs   []FaceRef // all faces
-	cent   []float32
-	itemSt map[string]bool
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Count     int      `json:"count"` // photos
+	Faces     int      `json:"faces"`
+	Cover     FaceRef  `json:"cover"`
+	Items     []string `json:"-"`
+	autoCover FaceRef
+	refs      []FaceRef // all faces
+	cent      []float32
+	itemSt    map[string]bool
 }
 
 // FaceRef points at one face of one item.
@@ -33,7 +34,7 @@ type FaceRef struct {
 	Idx  int    `json:"idx"`
 }
 
-func (r FaceRef) key() string { return fmt.Sprintf("%s:%d", r.Item, r.Idx) }
+func (r FaceRef) key() string { return r.Item + ":" + strconv.Itoa(r.Idx) }
 
 const (
 	labelHidden = "~"
@@ -79,6 +80,7 @@ type peopleStore struct {
 	threshSame float32
 
 	mu     sync.RWMutex
+	covers map[string]FaceRef
 	labels map[string]string // face key -> name, "!name" (not this person), "~" (hidden) or "-" (no face)
 	people []*Person
 	byID   map[string]*Person
@@ -94,15 +96,19 @@ type peopleStore struct {
 
 func newPeopleStore(path string, threshNew, threshNamed, threshSame float64) *peopleStore {
 	s := &peopleStore{path: path, threshNew: float32(threshNew), threshNamed: float32(threshNamed), threshSame: float32(threshSame),
-		labels: map[string]string{}, byID: map[string]*Person{}, byFace: map[string]string{}, info: map[string]*PersonInfo{}}
+		covers: map[string]FaceRef{}, labels: map[string]string{}, byID: map[string]*Person{}, byFace: map[string]string{}, info: map[string]*PersonInfo{}}
 	if b, err := os.ReadFile(path); err == nil {
 		var f struct {
+			Covers map[string]FaceRef     `json:"covers"`
 			Labels map[string]string      `json:"labels"`
 			Hidden []hiddenRec            `json:"hidden"`
 			Info   map[string]*PersonInfo `json:"info"`
 		}
 		if json.Unmarshal(b, &f) == nil && f.Labels != nil {
 			s.labels = f.Labels
+			if f.Covers != nil {
+				s.covers = f.Covers
+			}
 			s.hidden = f.Hidden
 			if f.Info != nil {
 				s.info = f.Info
@@ -124,7 +130,7 @@ func (s *peopleStore) save() error {
 
 func (s *peopleStore) writeNow() error {
 	s.mu.RLock()
-	f := map[string]any{"labels": s.labels}
+	f := map[string]any{"labels": s.labels, "covers": s.covers}
 	if len(s.hidden) > 0 {
 		f["hidden"] = s.hidden
 	}
@@ -143,6 +149,39 @@ func (s *peopleStore) count() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.people)
+}
+
+// Portraits returns immutable candidate faces in the current group.
+func (p *Person) Portraits() []FaceRef { return p.refs }
+
+// SetPortrait publishes a copy so readers of the old snapshot stay safe.
+func (l *Library) SetPortrait(id string, face *FaceRef) error {
+	s := l.people
+	s.mu.Lock()
+	p := s.byID[id]
+	if p == nil || face != nil && s.byFace[face.key()] != id {
+		s.mu.Unlock()
+		return fmt.Errorf("unknown person or face")
+	}
+	cp := *p
+	if face == nil {
+		delete(s.covers, id)
+		cp.Cover = p.autoCover
+	} else {
+		s.covers[id] = *face
+		cp.Cover = *face
+	}
+	people := append([]*Person(nil), s.people...)
+	for i, v := range people {
+		if v == p {
+			people[i] = &cp
+			break
+		}
+	}
+	s.people, s.byID[id] = people, &cp
+	s.mu.Unlock()
+	l.bump()
+	return s.save()
 }
 
 // People returns all people, named first.
@@ -290,6 +329,15 @@ func (l *Library) NamePerson(id, name string) error {
 			delete(s.labels, k)
 		default:
 			s.labels[k] = name
+		}
+	}
+	if r, ok := s.covers[id]; ok && name != "" && name != p.Name {
+		to := "n-" + slug(name)
+		if _, exists := s.covers[to]; !exists {
+			s.covers[to] = r
+		}
+		if to != id {
+			delete(s.covers, id)
 		}
 	}
 	if name != "" && p.Name != "" && name != p.Name {
@@ -787,6 +835,9 @@ func (l *Library) reclusterSoon() {
 			}
 			time.Sleep(min(regroupSettle-quiet, time.Second))
 		}
+		if l.bgCtx != nil && background.Wait(l.bgCtx) != nil {
+			return
+		}
 		l.reclusterRun.Lock()
 		defer l.reclusterRun.Unlock()
 		l.reclusterQueued.Store(false)
@@ -805,6 +856,7 @@ func (l *Library) reclusterSoon() {
 // the people at once).
 func (l *Library) regroup() {
 	if l.opt.AsyncRegroup {
+		l.bump() // labels apply now, even when grouping is deferred
 		l.reclusterSoon()
 		return
 	}
@@ -872,6 +924,12 @@ func (s *peopleStore) cluster(items []faceSnap) (apart int, changed bool) {
 		}
 	}
 	s.mu.Lock()
+	for _, p := range people {
+		p.autoCover = p.Cover
+		if r, ok := s.covers[p.ID]; ok && byFace[r.key()] == p.ID {
+			p.Cover = r
+		}
+	}
 	s.people, s.byID, s.byFace = people, byID, byFace
 	s.mu.Unlock()
 	return apart, changed

@@ -23,15 +23,16 @@ import (
 // folder names, also after rescans. With Options.WriteFiles the same values
 // are written into the file as well, so they travel with the photo.
 type Override struct {
-	Taken    *int64   `json:"taken,omitempty"` // wall clock stored as UTC, like Item.Taken
-	Place    *string  `json:"place,omitempty"`
-	Category *string  `json:"category,omitempty"`
-	Desc     *string  `json:"desc,omitempty"`
-	GPS      *GPSEdit `json:"gps,omitempty"`
-	Rot      int      `json:"rot,omitempty"`  // clockwise rotation not written into the file
-	Crop     *Crop    `json:"crop,omitempty"` // the part shown, after the rotation (crop.go)
-	At       int64    `json:"at"`
-	By       string   `json:"by,omitempty"`
+	Taken    *int64       `json:"taken,omitempty"` // wall clock stored as UTC, like Item.Taken
+	Place    *string      `json:"place,omitempty"`
+	Category *string      `json:"category,omitempty"`
+	Desc     *string      `json:"desc,omitempty"`
+	GPS      *GPSEdit     `json:"gps,omitempty"`
+	Turn     *pendingTurn `json:"pendingTurn,omitempty"`
+	Rot      int          `json:"rot,omitempty"`  // clockwise rotation not written into the file
+	Crop     *Crop        `json:"crop,omitempty"` // the part shown, after the rotation (crop.go)
+	At       int64        `json:"at"`
+	By       string       `json:"by,omitempty"`
 }
 
 // GPSEdit sets or removes a position.
@@ -110,6 +111,8 @@ func (l *Library) loadEdits() {
 }
 
 func (l *Library) saveEdits() error {
+	l.editSaveMu.Lock()
+	defer l.editSaveMu.Unlock()
 	l.editMu.Lock()
 	b, err := json.MarshalIndent(map[string]any{"version": 1, "items": l.edits}, "", " ")
 	l.editMu.Unlock()
@@ -122,7 +125,11 @@ func (l *Library) saveEdits() error {
 func (l *Library) override(it *Item) *Override {
 	l.editMu.Lock()
 	defer l.editMu.Unlock()
-	return l.edits[l.favKey(it)]
+	if o := l.edits[l.favKey(it)]; o != nil {
+		cp := *o
+		return &cp
+	}
+	return nil
 }
 
 // renameEdits moves overrides to new keys ("" drops them).
@@ -168,6 +175,9 @@ func (l *Library) applyOverride(it *Item) {
 			}
 		}
 		rot = o.Rot
+		if o.Turn != nil && composeOrient(it.Orient, 0) == o.Turn.Target {
+			rot = 0 // restart after the file was written, before edits.json
+		}
 		if o.Crop != nil && it.Kind == Photo {
 			crop = *o.Crop
 		}
@@ -573,6 +583,19 @@ func (l *Library) afterWrite(it *Item, rot int) {
 	it.Size, it.MTime = st.Size(), st.ModTime().Unix()
 	l.mu.Unlock()
 	l.rekey(it, old, rot)
+	// Our own metadata edit may have changed the pending turn's file stamp.
+	l.editMu.Lock()
+	o := l.edits[l.favKey(it)]
+	pending := o != nil && o.Turn != nil
+	if pending {
+		o.Turn = &pendingTurn{Target: o.Turn.Target, Size: it.Size, MTime: it.MTime}
+	}
+	l.editMu.Unlock()
+	if pending {
+		if err := l.saveEdits(); err != nil {
+			l.logf("orientation stamp: %v", err)
+		}
+	}
 }
 
 // --- cache keys -------------------------------------------------------------------
@@ -621,8 +644,21 @@ func (l *Library) rekey(it *Item, oldKey string, rot int) {
 			os.Remove(from)
 		}
 	}
-	l.tiers.mu.Lock() // not while the file moves to tier 2
-	for _, v := range []string{VarSmall, VarLarge, VarPreview, VarH264} {
+	variants := []string{VarSmall, VarLarge, VarPreview, VarH264}
+	if it.Kind == Photo {
+		variants = variants[:2]
+		if rot != 0 && l.deferTurn(it) {
+			// Only the small image and faces are local. Leave the old large
+			// preview for the metadata worker; regenerate on demand meanwhile.
+			variants = variants[:1]
+		}
+	}
+	// Small thumbnails never spill. A slow tier 2 copy should not
+	// hold up a local rotation.
+	if len(variants) > 1 {
+		l.tiers.mu.Lock()
+	}
+	for _, v := range variants {
 		move(l.cacheFile(oldKey, v), l.cacheFile(newKey, v), rot != 0 && (v == VarSmall || v == VarLarge))
 		if from := l.overflowFile(oldKey, v); from != "" && exists(from) {
 			move(from, l.overflowFile(newKey, v), rot != 0 && v == VarLarge)
@@ -633,7 +669,9 @@ func (l *Library) rekey(it *Item, oldKey string, rot int) {
 			}
 		}
 	}
-	l.tiers.mu.Unlock()
+	if len(variants) > 1 {
+		l.tiers.mu.Unlock()
+	}
 	for i := range len(it.Faces) {
 		move(l.faceFile(oldKey, i), l.faceFile(newKey, i), rot != 0)
 	}
@@ -690,6 +728,17 @@ func (s *peopleStore) renameLabelItemsExcept(ids map[string]string, stay map[str
 	}
 	s.mu.Lock()
 	changed := false
+	for id, r := range s.covers {
+		if to, ok := ids[r.Item]; ok && !stay[r.key()] {
+			r.Item = to
+			if to == "" {
+				delete(s.covers, id)
+			} else {
+				s.covers[id] = r
+			}
+			changed = true
+		}
+	}
 	keys := make([]string, 0, len(s.labels))
 	for k := range s.labels {
 		keys = append(keys, k)

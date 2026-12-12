@@ -655,7 +655,7 @@ func (r *runner) start(cfg *config.Config) error {
 			log.Printf("favorites: %v", err)
 		}
 	}
-	settings := server.NewSetup(server.SetupOptions{Config: r.config, Listen: r.addr, WebDir: r.webDir, Apply: r.apply, Save: r.save,
+	settings := server.NewSetup(server.SetupOptions{Lib: lib, Config: r.config, Listen: r.addr, WebDir: r.webDir, Apply: r.apply, Save: r.save,
 		AccessLink: r.accessLink, Progress: r.prog, Users: r.users, Token: r.setupToken,
 		GeoUserAgent: geoUserAgent(), GeoReload: r.geoReload}).Handler()
 	h := server.New(ctx, server.Options{Lib: lib, Config: cfg, Token: token, WebDir: r.webDir, Setup: settings, Backup: br, Users: r.users})

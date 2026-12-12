@@ -12,6 +12,24 @@ import (
 	"time"
 )
 
+func TestMediaTodoOnlyRequestedJob(t *testing.T) {
+	l, _ := testLib(t, "a.jpg")
+	l.opt.OverflowDir = t.TempDir()
+	ctx := l.Visitors.Background(t.Context())
+	l.tiers.localList.Store(&cacheWalk{done: make(chan struct{})})
+	l.tiers.overflowList.Store(&cacheWalk{done: make(chan struct{})})
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if a, b, _, c := l.mediaTodo(ctx, "faces"); len(a)+len(b)+len(c) != 0 || ctx.Err() != nil {
+		t.Fatal("face job waited for a cache walk or scheduled unrelated work")
+	}
+	l.tiers.localList.Store(nil)
+	if l.haveThumb(ctx)(l.Items()[0]) || ctx.Err() != nil {
+		t.Fatal("checking small previews touched the overflow tier")
+	}
+	l.tiers.overflowList.Store(nil)
+}
+
 func TestCacheTiers(t *testing.T) {
 	defer func(g time.Duration) { spillGrace = g }(spillGrace)
 	spillGrace = 0

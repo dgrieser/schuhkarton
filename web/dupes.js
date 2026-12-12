@@ -637,7 +637,7 @@
         shown = g.id;
         el.innerHTML = `<div class="qz-top">${backBtn()}<b>${esc(round ? t('Duplikate schnell prüfen') : t('Vergleichen'))}</b><span class="qz-prog"></span>${SK.Busy.mark()}
             <button class="btn ghost icon qz-x" data-x title="${esc(t('Schließen (Esc)'))}">${icon('x')}</button></div>
-          <div class="dp-stage" title="${esc(t('Tippen: nächste Kopie (Leertaste)'))}">${g.items.map((y) => `<img alt="" draggable="false" src="${large(y)}" data-id="${esc(y)}">`).join('')}
+          <div class="dp-stage" title="${esc(t('Tippen: nächste Kopie (Leertaste)'))}">${g.items.map((y) => `<img alt="" draggable="false" data-id="${esc(y)}">`).join('')}
             <div class="dp-info"><div class="grow"><b></b><small></small></div>
               <button type="button" class="dp-open" data-open title="${esc(t('Im Betrachter öffnen, z. B. zum Drehen (O)'))}">${icon('expand')}</button></div>
             <div class="dp-sfoot"><span class="dp-tag"><em class="dp-cls ${g.class}">${esc(t(CLASS[g.class]))}</em><b></b></span>
@@ -665,7 +665,9 @@
       bindBack();
       for (const img of $$('.dp-stage img', el)) {
         img.hidden = img.dataset.id !== id;
-        if (it && img.dataset.id === id && img.getAttribute('src') !== large(id)) img.src = large(id); // turned meanwhile
+        if (!img.hidden) SK.progressive(img, thumb(id), large(id), () => {
+          if (!img.hidden && g.items.length > 1) SK.warmImage(large(g.items[(mi + 1) % g.items.length]));
+        });
       }
       const stage = $('.dp-stage', el);
       stage.classList.toggle('keep', kept);

@@ -48,13 +48,14 @@ func variantOf(name string) string {
 }
 
 type cacheTiers struct {
-	mu        sync.Mutex // one file at a time moves (rekey, spill, removal)
-	wake      chan struct{}
-	spilled   int64          // files moved in this run, for the log
-	awayUntil atomic.Int64   // tier 2 did not answer: not asked before this time (unix ns)
-	lookups   chan struct{}  // viewers' lookups under way, those left hanging included
-	back      chan [2]string // files to copy back from tier 2 (from, to)
-	backing   sync.Map       // to -> true: queued or being copied
+	localList, overflowList atomic.Pointer[cacheWalk]
+	mu                      sync.Mutex // one file at a time moves (rekey, spill, removal)
+	wake                    chan struct{}
+	spilled                 int64          // files moved in this run, for the log
+	awayUntil               atomic.Int64   // tier 2 did not answer: not asked before this time (unix ns)
+	lookups                 chan struct{}  // viewers' lookups under way, those left hanging included
+	back                    chan [2]string // files to copy back from tier 2 (from, to)
+	backing                 sync.Map       // to -> true: queued or being copied
 }
 
 // Tier 2 is a share, and a share can hang. A viewer's lookup there waits at
@@ -224,12 +225,45 @@ func (l *Library) havePreview(ctx context.Context) func(*Item) bool {
 	return func(it *Item) bool { return it.Kind == Photo && has(it, VarLarge) }
 }
 
+type cacheListing struct{ names, unknown map[string]bool }
+
+type cacheWalk struct {
+	done     chan struct{}
+	list     cacheListing
+	canceled bool
+}
+
+// Jobs starting together share just the in-flight walk. Never keep a stale
+// inventory between passes. A closing window only cancels its own job.
+func sharedWalk(ctx context.Context, slot *atomic.Pointer[cacheWalk], read func() cacheListing) cacheListing {
+	for {
+		if other := slot.Load(); other != nil {
+			select {
+			case <-ctx.Done():
+				return cacheListing{unknown: map[string]bool{"": true}}
+			case <-other.done:
+				if !other.canceled {
+					return other.list
+				}
+				continue
+			}
+		}
+		w := &cacheWalk{done: make(chan struct{})}
+		if slot.CompareAndSwap(nil, w) {
+			w.list = read()
+			w.canceled = ctx.Err() != nil
+			slot.Store(nil)
+			close(w.done)
+			return w.list
+		}
+	}
+}
+
 // List the two tiers by shard during bulk passes. With a large library a
 // stat per variant means tens of thousands of extra filesystem lookups.
 func (l *Library) haveCached(ctx context.Context) func(*Item, string) bool {
-	type listing struct{ names, unknown map[string]bool }
-	list := func(dir string) listing {
-		out := listing{map[string]bool{}, map[string]bool{}}
+	list := func(dir string) cacheListing {
+		out := cacheListing{map[string]bool{}, map[string]bool{}}
 		if dir == "" {
 			return out
 		}
@@ -258,15 +292,31 @@ func (l *Library) haveCached(ctx context.Context) func(*Item, string) bool {
 		}
 		return out
 	}
-	local, overflow := list(l.opt.CacheDir), list(l.opt.OverflowDir)
+	// A face pass needs no directory listing, and checking small thumbnails
+	// should never wake the NAS. Only background jobs can wait for one another.
+	lazy := func(dir string, slot *atomic.Pointer[cacheWalk]) func() cacheListing {
+		return sync.OnceValue(func() cacheListing {
+			if !background.Bulk(ctx) {
+				return list(dir)
+			}
+			return sharedWalk(ctx, slot, func() cacheListing { return list(dir) })
+		})
+	}
+	here := lazy(l.opt.CacheDir, &l.tiers.localList)
+	there := lazy(l.opt.OverflowDir, &l.tiers.overflowList)
 	return func(it *Item, variant string) bool {
+		local := here()
 		p := l.CachePath(it, variant)
 		name, shard := filepath.Base(p), it.key[:2]
 		if local.names[name] || (local.unknown[""] || local.unknown[shard]) && exists(p) {
 			return true
 		}
 		// If the share is away, do not enqueue conversions of everything on it.
-		return inTier2Variant(variant) && (overflow.names[name] || overflow.unknown[""] || overflow.unknown[shard])
+		if !inTier2Variant(variant) {
+			return false
+		}
+		overflow := there()
+		return overflow.names[name] || overflow.unknown[""] || overflow.unknown[shard]
 	}
 }
 

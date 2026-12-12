@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 func TestOverlappingVisitorsAndWindowEnd(t *testing.T) {
@@ -32,6 +33,30 @@ func TestOverlappingVisitorsAndWindowEnd(t *testing.T) {
 		cancel()
 		if err := <-done; err != context.Canceled {
 			t.Fatalf("window ended: %v", err)
+		}
+	})
+}
+
+func TestActivityPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var v Visitors
+		ctx := v.Background(t.Context())
+		v.Activity(30 * time.Second)
+		done := make(chan error, 1)
+		go func() { done <- Wait(ctx) }()
+		start := time.Now()
+		if err := Wait(Interactive(ctx)); err != nil || time.Since(start) != 0 {
+			t.Fatal("edit stalled")
+		}
+		time.Sleep(20 * time.Second)
+		v.Activity(30 * time.Second)
+		needed := make(chan struct{})
+		close(needed)
+		if WaitUnless(ctx, needed) != nil || time.Since(start) != 20*time.Second {
+			t.Fatal("joined transcode stalled")
+		}
+		if err := <-done; err != nil || time.Since(start) != 50*time.Second {
+			t.Fatalf("resume: %v after %v", err, time.Since(start))
 		}
 	})
 }

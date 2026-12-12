@@ -8,7 +8,7 @@ recognition is optional and runs in a separate container, on the same machine
 or another one.
 
 - **Views:** a timeline (justified rows, square grid or mosaic, grouped by year,
-  month or day, with a year scrubber), memories ("on this day"), a map, places,
+  month or day, with a year scrubber), memories (events and "on this day"), a map, places,
   people, albums (the folder tree), videos and favorites.
 - **Search without syntax:** a filter panel with people, places, year, month,
   season, weekday, weekend or workday, time of day, type (photos, videos, Live
@@ -16,7 +16,9 @@ or another one.
   favorites), camera and category. Several values of one kind mean "or";
   different kinds mean "and". Plain words work too ("sommer 2019 lübbecke"),
   and they search the **text in the pictures** (`XMP-dc:Description`, e.g.
-  OCR text). Text matches are highlighted on the tiles.
+  OCR text). Text matches are highlighted on the tiles. The filter panel
+  also contains the sort options for people, places and search results.
+  Type to narrow people or places, or expand the first six rows.
 - **Syntax for power users:** `ort:`, `person:`, `jahr:2019`, `monat:juni`,
   `jahreszeit:sommer`, `wochentag:samstag`, `tag:wochenende|werktag`,
   `tageszeit:abends`, `typ:video|live|selfie|screenshot|panorama|text|gesprochen|gps|favorit`,
@@ -42,6 +44,9 @@ or another one.
   that look like the same person the more alike one gets that person, the
   other the next best one, unless both are very alike (a collage,
   `faces.same_photo_threshold`). Faces named by hand always keep their name.
+  On a person's page, select the portrait to pick another of their faces
+  or switch back to automatic selection. This changes the shared portrait
+  without changing any face labels.
   The thresholds are under *Einstellungen → Gesichter → Feinabstimmung*. A
   face that was not found can be framed by hand: with the
   face boxes shown, a long press (right click) on the photo opens a menu with
@@ -105,10 +110,9 @@ or another one.
   swipe on a phone, Z to go back. The date and place are on the
   picture; the magnifier (key V) shows the whole photo instead of the face.
   Admins have a turn button next to the back button (key R): it rotates the
-  photo clockwise for good (like the viewer, also in *Änderungen*) and looks
-  for its faces again on the turned photo, so a face lying sideways is found
-  upright; the round goes on with that face, or skips it when it is no
-  longer found.
+  photo clockwise for good (like the viewer, also in *Änderungen*) and turns
+  the existing face boxes with it. The round continues without waiting
+  for a second face search. The faces job can refine them later.
   A name just given is offered to choose at once, here and in the name
   sheet, also while the grouping that makes a person of it is still behind. Afterwards *Neu zuordnen* matches
   the other faces against the answers.
@@ -456,6 +460,30 @@ and undoes the last decision. What is left as it is (*So lassen*,
   on, also when the photos around go), *Datum falsch* (K) brings back the
   date of the folder or the file and keeps it.
 
+  The same review also offers dates from yellow or orange camera stamps
+  when capture metadata is missing or suspect. The background check screens
+  cached thumbnails, then crops candidate regions from the cached preview
+  when available. With AI enabled, the configured vision model reads the
+  strips in both directions. When OCR is enabled on the same service and
+  its window is open, it also reads the selected strip. This includes
+  document-only OCR setups and leaves full-photo OCR settings unchanged.
+  The review prefers day/month/year for ambiguous dates, checks calendar
+  bounds and shows conflicting readings. Correct the fields before confirming.
+  A date without a time is saved at noon.
+
+## Events in Memories
+
+*Erinnerungen* groups at least three photos or videos by time, place, faces
+and shared words from descriptions, notes, OCR and transcripts. Analysis
+runs in the background. Later imports can join an existing event. With AI
+enabled, the configured model receives a sample of capture times, places
+and descriptions to suggest a German title and refine event boundaries.
+These calls run during the AI window and can consume provider tokens.
+
+Open an event and select *Ereignis bearbeiten* to rename it, change the
+selection or add photos and videos. Edits are shared. Deleting the event
+removes its grouping and leaves the underlying files alone.
+
 ## Background work in detail (admins)
 
 The background work panel in the sidebar links to *Details und Fehler*
@@ -524,8 +552,13 @@ PNG, …) keep the rotation in the cache either way. Favorites, names of
 people and cached previews follow moved and edited files.
 
 Deleting, restoring, moving, rotating, editing and resolving duplicates show
-on the page at once and run in a queue behind it, right away (not in the
-background window). The queue is kept in `ops.jsonl` in the cache: work that
+on the page at once and run in a queue behind it. When there is a scheduled
+metadata window, a standalone JPEG or TIFF turns in the gallery first.
+The target orientation stays in `edits.json` until the worker can write
+it to the original during that window. Undoing the turn before then
+cancels the write. Downloads still contain the original until write-back.
+Live Photos keep their paired photo and video edits together in the
+interactive queue. The queue is kept in `ops.jsonl` in the cache: work that
 was not done when Schuhkarton stopped, crashed or was killed goes on at the
 next start, once the folders are read, without doing anything twice. Work
 asked for before a move (also one by the filing rules) follows the files to
@@ -1086,7 +1119,7 @@ worker:                       # for "schuhkarton worker"
 Thumbnail sizes apply to new thumbnails; to rebuild all of them, delete
 `thumbs/` in the cache folder.
 
-While the gallery serves a visitor, scans, backup reads, cache copies, and media workers yield between files or blocks. Linux also runs bulk workers at nice 10 and idle I/O priority, including work requested by hand. In-flight filesystem calls can still take time to finish.
+Scans, backup reads, cache copies and media workers yield between files or blocks while the gallery serves visitors. Interaction in a visible tab and video playback extend the pause by 35 seconds, renewed at most every 15 seconds. An idle tab can stay open. Queued user edits can still proceed between requests. Linux also runs bulk workers at nice 10 and idle I/O priority, including work requested by hand. In-flight filesystem calls can still take time to finish.
 
 Browsers play supported videos directly. When a browser needs H.264, viewers of the same video share one conversion. Raspberry Pi uses a 960-pixel long edge for these playback copies. Completed copies support seeking. For HEVC originals too costly to decode in real time, enable `media.prepare_h264` alongside `media.transcode` to build copies ahead of time during the video window. This uses cache space for each prepared video, including Live Photo clips. During conversion, allow local space for both the live stream and the finished MP4. Only the finished MP4 stays in the cache and it can move to the configured overflow folder.
 
@@ -1131,8 +1164,8 @@ Originals change only when an admin edits, rotates, moves or deletes them
 (see [Editing](#editing-admins)), and when descriptions, texts and names are
 written into their metadata (see [Metadata in the files](#metadata-in-the-files)). Everything derived lives in the cache:
 `index.gob.gz`, `thumbs/` (thumbnails, previews, video previews, transcodes),
-`faces/` (crops), `people.json` (names, nicknames and kinds), `favorites.json` (per account),
-`edits.json` (admin edits), `trash.json`, `ai.json` (descriptions), `ocr.json` (text in pictures), `speech.json` (spoken text), `exiftool.config` (the XMP-schuhkarton tags), `notes.json`, `marks.json` (per account), `dupes.json` (hashes), `cleanup.json` (picture checks, photos left as they are), `cities1000.zip` (place list, geo offline), `geo-*.json` (place names, geo online), `token`. One process per cache; a second one refuses to start. Accounts are
+`faces/` (crops), `people.json` (names, portraits, nicknames and kinds), `favorites.json` (per account),
+`edits.json` (admin edits), `trash.json`, `ai.json` (descriptions), `ocr.json` (text in pictures), `speech.json` (spoken text), `exiftool.config` (the XMP-schuhkarton tags), `notes.json`, `events.json` (shared events and edits), `marks.json` (per account), `dupes.json` (hashes), `cleanup.json` (picture checks, photos left as they are), `cities1000.zip` (place list, geo offline), `geo-*.json` (place names, geo online), `token`. One process per cache; a second one refuses to start. Accounts are
 not in the cache but in `users.json` next to the settings.
 
 Any folder layout works; Schuhkarton never sorts or renames files on its own.

@@ -70,8 +70,9 @@ func (b *ProgressBox) set(p Progress) {
 
 // SetupOptions configure the wizard (first start) or the settings page.
 type SetupOptions struct {
-	Install bool   // first start: protected by Token instead of an admin login
-	Token   string // setup token printed to the log (first start, or while there is no admin)
+	Lib     *gallery.Library // optional, for counts from the running index
+	Install bool             // first start: protected by Token instead of an admin login
+	Token   string           // setup token printed to the log (first start, or while there is no admin)
 	Users   *auth.Store
 	Config  func() *config.Config
 	Listen  func() string // the address the server listens on now
@@ -249,9 +250,15 @@ func (s *Setup) state(w http.ResponseWriter, r *http.Request) {
 	if view.Worker.Token != "" {
 		view.Worker.Token = "********" // saving keeps it (see save)
 	}
-	var known []string
-	for _, f := range c.Library.Folders {
-		known = append(known, f.Name)
+	// Inspecting caches reads a potentially huge index and stats every
+	// derivative. Only the storage tab needs that information.
+	if r.URL.Query().Has("storage") {
+		writeJSON(w, r, gallery.FindCaches(setup.CacheCandidates(c.Cache.Dir)))
+		return
+	}
+	var caches []gallery.CacheInfo
+	if !r.URL.Query().Has("fast") {
+		caches = gallery.FindCaches(setup.CacheCandidates(c.Cache.Dir))
 	}
 	writeJSON(w, r, map[string]any{
 		"mode":       map[bool]string{true: "install", false: "settings"}[s.o.Install],
@@ -265,7 +272,7 @@ func (s *Setup) state(w http.ResponseWriter, r *http.Request) {
 		"listen":     s.o.Listen(),
 		"tools":      setup.Tools(c.Media.ExifTool, c.Media.FFmpeg),
 		"slowHEIF":   gallery.SlowHEIF(),
-		"caches":     gallery.FindCaches(setup.CacheCandidates(c.Cache.Dir)),
+		"caches":     caches,
 		"cache":      setup.CheckCache(c.Cache.Dir),
 		"version":    version.String(),
 		"os":         runtime.GOOS + "/" + runtime.GOARCH,
@@ -311,7 +318,29 @@ func (s *Setup) folder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, r, setup.CheckPhotos(config.ExpandHome(strings.TrimSpace(req.Path)), 4*time.Second))
+	p := config.ExpandHome(strings.TrimSpace(req.Path))
+	if lib := s.o.Lib; lib != nil {
+		for i, root := range lib.Options().Roots {
+			if root.Path == p {
+				f := setup.Folder{Path: p, Exists: true, Readable: true}
+				for _, it := range lib.Items() {
+					if it.Root != i {
+						continue
+					}
+					if it.Kind == gallery.Photo {
+						f.Photos++
+					} else {
+						f.Videos++
+					}
+				}
+				if f.Photos+f.Videos > 0 {
+					writeJSON(w, r, map[string]any{"path": p, "exists": true, "indexed": true, "photos": f.Photos, "videos": f.Videos})
+					return
+				}
+			}
+		}
+	}
+	writeJSON(w, r, setup.CheckPhotos(p, 4*time.Second))
 }
 
 func (s *Setup) cache(w http.ResponseWriter, r *http.Request) {

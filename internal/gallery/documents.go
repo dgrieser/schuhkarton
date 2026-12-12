@@ -76,7 +76,23 @@ var DefaultDocFolders = []string{"Dokumente", "Documents", "Scans", "Belege"}
 // IsDocument reports whether an item lies below a documents folder (the
 // root's own name counts too). Galleries hide documents unless asked for.
 func (l *Library) IsDocument(it *Item) bool {
-	return l.isDocumentAt(it.Root, it.Rel)
+	if !l.docsOn() {
+		return false
+	}
+	// The folder, never the filename, decides. Folding every component and
+	// every configured name per photo dominated both cleanup and /api/items.
+	k := documentDir{it.Root, path.Dir(it.Rel)}
+	if v, ok := l.documentDirs.Load(k); ok {
+		return v.(bool)
+	}
+	doc := l.isDocumentAt(it.Root, it.Rel)
+	l.documentDirs.Store(k, doc)
+	return doc
+}
+
+type documentDir struct {
+	root int
+	dir  string
 }
 
 // isDocumentAt reports whether a file at rel in root ri counts as a document.
