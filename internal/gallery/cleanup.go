@@ -15,6 +15,7 @@ import (
 	"hash/fnv"
 	"image"
 	"image/jpeg"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -104,12 +105,15 @@ type checkInfo struct {
 // cleanupStore keeps the checks and the decisions in cleanup.json, keyed
 // like favorites (root name + "/" + rel).
 type cleanupStore struct {
-	mu     sync.Mutex
-	check  map[string]*checkInfo
-	keep   map[string]map[string]int64 // kind -> file -> when it was left as it is
-	dirty  atomic.Bool
-	saveMu sync.Mutex
-	ver    atomic.Int64 // changes with every check and decision
+	countMu  sync.Mutex
+	countKey cleanupKey
+	counts   map[string]int
+	mu       sync.Mutex
+	check    map[string]*checkInfo
+	keep     map[string]map[string]int64 // kind -> file -> when it was left as it is
+	dirty    atomic.Bool
+	saveMu   sync.Mutex
+	ver      atomic.Int64 // changes with every check and decision
 }
 
 type cleanupFile struct {
@@ -472,9 +476,11 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 		out = append(out, c)
 	}
 	items := l.Items()
+	// Avoid building absolute NAS paths for every item on a healthy share.
+	haveBad := unreadableSig() != ""
 	switch kind {
 	case CleanPlace:
-		l.placeList(items, add)
+		l.placeList(items, add, haveBad)
 		return out, nil
 	case CleanDates:
 		for _, it := range items {
@@ -489,7 +495,7 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 		rotating = l.rotating()
 	}
 	for _, it := range items {
-		if it.Kind != Photo || l.unreadable(it) != nil {
+		if it.Kind != Photo || haveBad && l.unreadable(it) != nil {
 			continue
 		}
 		switch kind {
@@ -523,7 +529,7 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 // the same time give a place (as GeoGroups offers them), and the imported
 // files whose place is only their folder's name (the position does not say
 // the same), not decided yet.
-func (l *Library) placeList(items []*Item, add func(*Item, CleanupItem)) {
+func (l *Library) placeList(items []*Item, add func(*Item, CleanupItem), haveBad bool) {
 	var nx, gx *nearIndex // made when needed
 	near := func(it *Item) (string, *Item) {
 		if nx == nil {
@@ -540,7 +546,7 @@ func (l *Library) placeList(items []*Item, add func(*Item, CleanupItem)) {
 		return gx.near(it)
 	}
 	for _, it := range items {
-		if it.LivePhoto != "" || l.IsDocument(it) || l.kept(CleanPlace, it) || l.unreadable(it) != nil {
+		if it.LivePhoto != "" || l.IsDocument(it) || l.kept(CleanPlace, it) || haveBad && l.unreadable(it) != nil {
 			continue
 		}
 		switch {
@@ -571,13 +577,27 @@ func (l *Library) placeList(items []*Item, add func(*Item, CleanupItem)) {
 	}
 }
 
-// CleanupCounts counts the files of every kind of cleanup.
+type cleanupKey struct {
+	items, decisions, ai, ocr, geo int64
+	unreadable                     string
+}
+
+// CleanupCounts shares one pass across concurrent sidebar, quick menu and
+// dashboard requests. Take generations first so a racing edit invalidates it.
 func (l *Library) CleanupCounts() map[string]int {
+	c := &l.clean
+	c.countMu.Lock()
+	defer c.countMu.Unlock()
+	key := cleanupKey{l.Version(), c.ver.Load(), l.ai.ver.Load(), l.ocr.ver.Load(), l.geo.ver.Load(), unreadableSig()}
+	if c.counts != nil && c.countKey == key {
+		return maps.Clone(c.counts)
+	}
 	out := map[string]int{}
 	for _, k := range CleanupKinds {
 		list, _ := l.CleanupList(k)
 		out[k] = len(list)
 	}
+	c.counts, c.countKey = maps.Clone(out), key
 	return out
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
 
 // rotateFaceWait is how long turning a photo from a quick round waits for
@@ -11,9 +13,9 @@ import (
 const rotateFaceWait = 2 * time.Minute
 
 // RotateFace turns the photo of a face by deg clockwise (kept like any
-// rotation, in the history too) and looks for its faces again on the
-// turned photo right away: a face lying sideways is often found better
-// upright. It returns the face found where the face at idx went (the
+// rotation, in the history too) and requests a fresh face search.
+// A running server shows the turned box while detection is pending.
+// It returns the face found where the face at idx went (the
 // faces may come in another order); false when it is not
 // there any more (not found again).
 func (l *Library) RotateFace(ctx context.Context, id string, idx int, deg int, by string) (QuizFace, bool, error) {
@@ -50,15 +52,21 @@ func (l *Library) RotateFace(ctx context.Context, id string, idx int, deg int, b
 			it.FaceRedo = true
 		}
 		l.mu.Unlock()
-		wctx, cancel := context.WithTimeout(ctx, rotateFaceWait)
-		done := l.scanFaces(wctx, it)
-		cancel()
-		if done {
-			l.markDirty()
-			l.reclusterSoon()
+		if l.opsOn.Load() {
+			// The existing boxes turned with the photo. Never block an answer
+			// on a second remote detection, or change indices mid-round.
+			l.saveSoon()
+		} else {
+			wctx, cancel := context.WithTimeout(ctx, rotateFaceWait)
+			done := l.scanFaces(wctx, it)
+			cancel()
+			if done {
+				l.markDirty()
+				l.reclusterSoon()
+			}
 		}
 		// not done (gone, or too slow): the media job looks for them later
-		l.media.kick()
+		l.media.kickJob(schedule.JobFaces)
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()

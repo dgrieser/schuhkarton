@@ -33,7 +33,7 @@ type FaceRef struct {
 	Idx  int    `json:"idx"`
 }
 
-func (r FaceRef) key() string { return fmt.Sprintf("%s:%d", r.Item, r.Idx) }
+func (r FaceRef) key() string { return r.Item + ":" + strconv.Itoa(r.Idx) }
 
 const (
 	labelHidden = "~"
@@ -787,6 +787,9 @@ func (l *Library) reclusterSoon() {
 			}
 			time.Sleep(min(regroupSettle-quiet, time.Second))
 		}
+		if l.bgCtx != nil && background.Wait(l.bgCtx) != nil {
+			return
+		}
 		l.reclusterRun.Lock()
 		defer l.reclusterRun.Unlock()
 		l.reclusterQueued.Store(false)
@@ -805,6 +808,7 @@ func (l *Library) reclusterSoon() {
 // the people at once).
 func (l *Library) regroup() {
 	if l.opt.AsyncRegroup {
+		l.bump() // labels apply now, even when grouping is deferred
 		l.reclusterSoon()
 		return
 	}

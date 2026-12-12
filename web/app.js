@@ -14,6 +14,21 @@
     return `<svg class="ring ${cls}" viewBox="0 0 24 24" aria-hidden="true"><circle class="rt" cx="12" cy="12" r="9.5" pathLength="100"/>`
       + `<circle class="rv${p < 0.5 ? ' zero' : ''}" cx="12" cy="12" r="9.5" pathLength="100" stroke-dasharray="${p.toFixed(1)} 100"/></svg>`;
   };
+  // Pause bulk work across gaps between requests. A hidden or abandoned
+  // tab must not keep the Pi awake. Buffered playback still counts.
+  let lastActive = 0;
+  function active() {
+    if (document.hidden || Date.now() - lastActive < 15000) return;
+    lastActive = Date.now();
+    fetch('/api/active', { method: 'POST' }).catch(() => {});
+  }
+  for (const type of ['pointerdown', 'keydown', 'scroll', 'visibilitychange', 'pageshow'])
+    addEventListener(type, active, { capture: true, passive: true });
+  document.addEventListener('timeupdate', (e) => {
+    if (e.target.matches?.('#viewer video, .quiz video') && !e.target.paused) active();
+  }, true);
+  active();
+
   // forms that only group fields (password managers): Enter submits nothing
   document.addEventListener('submit', (e) => { if (e.target.matches?.('form[data-nosubmit]')) e.preventDefault(); });
   const store = {
@@ -347,9 +362,33 @@
   const thumbURL = (it) => `/t/${it.id}/s.jpg?v=${it.v}`;
   const largeURL = (it) => `/t/${it.id}/m.jpg?v=${it.v}`;
   const previewURL = (it) => (it.k === 2 ? `/t/${it.id}/p.mp4?v=${it.v}` : it.lv ? `/t/${it.lv}/p.mp4?v=${it.lk}` : '');
-  // the frame of a video a face was found in (quick rounds): f a quiz face { item, ms, v }
-  const frameURL = (f) => `/fr/${f.item}/${f.ms || 0}?v=${f.v}`;
-  const faceURL = (item, idx, v) => `/f/${item}/${idx}${v ? `?v=${encodeURIComponent(v)}` : ''}`; // v: the crop's version
+  // A proxy can expose the gallery under a prefix without a root /fr/
+  // alias. A missed frame would open the entire video for a still.
+  const frameURL = (f) => `${S.me?.home || '/'}fr/${f.item}/${f.ms || 0}?v=${f.v}`;
+  const faceURL = (item, idx, v = S.byId.get(item)?.v) => `/f/${item}/${idx}${v ? `?v=${encodeURIComponent(v)}` : ''}`; // v: the crop's version
+
+  // The small image is local. Keep it visible if the NAS preview is
+  // slow or unavailable. A late response cannot replace a newer photo.
+  function progressive(img, small, large, ready) {
+    if (img.dataset.large === large) return;
+    img.dataset.large = large;
+    img.src = small;
+    const full = new Image();
+    full.decoding = 'async';
+    full.onload = () => {
+      if (!img.isConnected || img.dataset.large !== large) return;
+      img.src = large;
+      ready?.();
+    };
+    full.onerror = () => { if (img.dataset.large === large) delete img.dataset.large; };
+    full.src = large;
+  }
+  function warmImage(url) {
+    if (document.hidden || navigator.connection?.saveData) return;
+    const img = new Image();
+    img.fetchPriority = 'low';
+    img.src = url;
+  }
 
   // Documents (items in folders like "Dokumente", library.documents) are a kind
   // of their own: hidden by default, any mix of photos, videos and documents.
@@ -361,8 +400,13 @@
   const kindOf = (it) => (it.dc ? 'doc' : it.k === 2 ? 'video' : 'photo');
   const shown = (it) => S.kinds.has(kindOf(it));
 
+  // A slow response from an earlier request cannot replace a newer snapshot.
+  let listRequest = 0, listApplied = 0;
   async function loadItems(quiet) {
+    const request = ++listRequest;
     const res = await api('/api/items', { quiet });
+    if (request < listApplied) return;
+    listApplied = request;
     for (const it of res.items) it.dc = !!it.dc; // the server knows the document folders
     // items deleted here whose deletion still waits in the queue stay away until it settled
     const items = S.leaving.size ? res.items.filter((it) => !S.leaving.has(it.id)) : res.items;
@@ -666,6 +710,7 @@
     }
 
     clearPreviews() {
+      clearTimeout(this.previewTimer);
       this.io.disconnect();
       this.visible.clear();
       for (const tile of this.el.querySelectorAll('.tile video')) this.stop(tile.parentElement);
@@ -869,11 +914,11 @@
       if (!it || !previewURL(it)) return;
       clearTimeout(a._hov);
       if (on) a._hov = setTimeout(() => this.play(a, it), it.k === 2 ? 120 : 250);
-      else if (!S.animate) this.stop(a);
+      else if (!S.animate || navigator.connection?.saveData) this.stop(a);
     }
 
     play(a, it) {
-      if (Viewer.open_ || document.hidden || !a.isConnected || a.querySelector('video')) return;
+      if (Viewer.open_ || document.hidden || document.body.classList.contains('locked') || !a.isConnected || a.querySelector('video')) return;
       const v = document.createElement('video');
       v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'auto';
       v.src = previewURL(it);
@@ -897,14 +942,16 @@
 
     visibleVideos(entries) {
       for (const e of entries) {
-        if (e.target.isConnected && e.isIntersecting) this.visible.add(e.target);
+        if (e.target.isConnected && e.isIntersecting && e.intersectionRatio >= 0.6) this.visible.add(e.target);
         else { this.visible.delete(e.target); this.stop(e.target); }
       }
-      this.updatePreviews();
+      // A fling across a video grid should fetch posters only.
+      clearTimeout(this.previewTimer);
+      this.previewTimer = setTimeout(() => this.updatePreviews(), 220);
     }
 
     updatePreviews() {
-      if (Viewer.open_ || document.hidden) {
+      if (Viewer.open_ || document.hidden || document.body.classList.contains('locked') || navigator.connection?.saveData) {
         for (const v of this.el.querySelectorAll('.tile video')) this.stop(v.parentElement);
         return;
       }
@@ -1187,7 +1234,8 @@
   // which phones play as sound only, without an error to fall back on).
   // play: false for a video that only stands (shows one moment)
   function videoSource(v, id, f, play = true) {
-    const original = `/v/${id}`, compatible = original + '?h264=1';
+    const key = (f?.lv === id ? f.lk : f?.v);
+    const original = `/v/${id}?v=${encodeURIComponent(key || '')}`, compatible = original + '&h264=1';
     const convert = S.config?.transcode && (f?.cv || (f?.hevc && !canHevc));
     v.onerror = () => {
       if (!S.config?.transcode || v.src.endsWith(compatible) || ![3, 4].includes(v.error?.code)) return;
@@ -1202,6 +1250,7 @@
     for (const g of extraGalleries) g.updatePreviews();
   }
   document.addEventListener('visibilitychange', updateGridPreviews);
+  new MutationObserver(updateGridPreviews).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
   const Viewer = {
     el: $('#viewer'), media: $('#vMedia'), stage: $('#vStage'),
@@ -4071,6 +4120,7 @@
       if (s.dupeMode === 'on' && Account.can('admin')) bar(t('Duplikate prüfen'), s.dupeDone, s.dupeTodo, 0, { job: 'dupes' });
       if (s.rulesRunning && Account.can('admin')) { busy = true; bar(t('Einsortieren'), s.rulesDone, s.rulesTodo, s.rulesFail || 0); }
       // what accounts asked for (deleting, moving, rotating, editing): in the queue, also after a restart
+      if (s.rotations) rows.push(`<div class="row"><span>${pl(s.rotations, '{n} Drehung zum Schreiben vorgemerkt', '{n} Drehungen zum Schreiben vorgemerkt')}</span></div>`);
       if (s.ops) { busy = true; rows.push(`<div class="row"><span>${pl(s.ops, '{n} Änderung wird ausgeführt', '{n} Änderungen werden ausgeführt')}</span></div>`); }
       if (s.offline?.length) rows.push(`<div class="row"><span class="bad" title="${esc(t('Der bisherige Stand bleibt, bis der Ordner wieder da ist.'))}">${t('Nicht erreichbar')}: ${esc(s.offline.join(', '))}</span></div>`);
       if (s.import && Account.can('admin')) {
@@ -4111,7 +4161,7 @@
       const all = document.createElement('div');
       all.innerHTML = rows.join('');
       mini.title = first === null ? '' : $$('.row', all).map((r) => [...r.children].map((c) => c.textContent).filter(Boolean).join(' · ')).join('\n');
-      if (s.version !== S.version && !(Viewer.open_ && (Viewer.it?.k === 2 || Viewer.it?.lv))) {
+      if (!document.hidden && !document.querySelector('.quiz') && s.version !== S.version && !(Viewer.open_ && (Viewer.it?.k === 2 || Viewer.it?.lv))) {
         const age = Date.now() - S.loadedAt;
         if (!S.items.length || age > (busy ? 30000 : 3000)) {
           const first = !S.items.length;
@@ -4355,15 +4405,21 @@
       this.fz = null; // zoomed by hand: none yet
       this.zoomBtn();
       const img = $('.qz-crop img', body);
-      img.onload = () => {
+      const ahead = () => {
         if (!img.isConnected) return;
         const next = this.list[this.i + 1];
-        if (next) { const im = new Image(); im.fetchPriority = 'low'; im.src = next.video ? frameURL(next) : largeURL({ id: next.item, v: next.v }); }
+        if (next) warmImage(next.video ? frameURL(next) : largeURL({ id: next.item, v: next.v }));
       };
       // the frame not made (the video's file out of reach for the moment, ffmpeg failed): the
       // video itself, standing at the face's moment
-      if (f.video) img.onerror = () => { if (img.isConnected) this.still(f); };
-      img.src = f.video ? frameURL(f) : largeURL({ id: f.item, v: f.v });
+      if (f.video) {
+        img.onload = ahead;
+        img.onerror = () => { if (img.isConnected) this.still(f); };
+        img.src = frameURL(f);
+      } else {
+        const source = { id: f.item, v: f.v };
+        progressive(img, thumbURL(source), largeURL(source), ahead);
+      }
       this.place();
       this.bindSwipe($('.qz-crop', body));
       if (this.mode === 'name') {
@@ -4416,7 +4472,7 @@
       return Account.can('admin') && !this.list[this.i]?.video ? `<button type="button" class="qz-rot" data-q="rotate" title="${t('Im Uhrzeigersinn drehen')} (R)">${icon('rotate')}</button>` : '';
     },
     async rotate(f) {
-      if (this.busy || !f || !Account.can('admin')) return;
+      if (this.busy || !f || f.video || !Account.can('admin')) return;
       const crop = $('.qz-crop', this.el);
       crop?.classList.add('turning');
       const r = await this.send(() => post(`/api/face/${f.item}/${f.idx}/rotate`, { deg: 90 }));
@@ -4494,7 +4550,7 @@
       const k = `${f.item}/${f.idx}`;
       this.suggs ||= new Map();
       if (!this.suggs.has(k)) {
-        this.suggs.set(k, api(`/api/face/${f.item}/${f.idx}/suggest`)
+        this.suggs.set(k, api(`/api/face/${f.item}/${f.idx}/suggest`, { quiet: true })
           .then((r) => { const a = r?.suggestions || r || []; return Array.isArray(a) ? a.map((s) => s.name) : []; })
           .catch(() => { this.suggs.delete(k); return []; }));
         if (this.suggs.size > 200) this.suggs.delete(this.suggs.keys().next().value);
@@ -4624,7 +4680,7 @@
         else if (k === 's' || k === 'arrowdown') { e.preventDefault(); this.stats.skipped++; this.next(); }
       }
       if (k === 'backspace' || k === 'z') { e.preventDefault(); this.back(); }
-      if (k === 'r' && f && Account.can('admin')) { e.preventDefault(); this.rotate(f); }
+      if (k === 'r' && f && !f.video && Account.can('admin')) { e.preventDefault(); this.rotate(f); }
     },
 
     // the picture by hand: two fingers zoom, one moves it once zoomed, the wheel zooms; a swipe
@@ -4728,16 +4784,12 @@
     // the round done: its summary once every answer is saved (a failed one is not counted)
     async finish() {
       const sid = this.sid;
-      if (this.pending) {
-        $('.qz-prog', this.el).textContent = '';
-        $('.qz-body', this.el).innerHTML = loading();
-        this.busy = true;
-        await this.queue;
-        if (sid !== this.sid || !this.el) return;
-        this.busy = false;
-        if (this.list[this.i]) { this.show(); return; } // gone back meanwhile
-      }
-      this.end();
+      this.end(false, !!this.pending);
+      if (!this.pending) return;
+      const list = this.list;
+      await this.queue;
+      if (sid === this.sid && this.el && list === this.list && $('.qz-end', this.el) && !this.busy)
+        this.end(); // reconcile failures without blocking the summary
     },
     // the undo of an answer given right after "no" goes with the "no"; when that one failed and
     // is out of the list, the answer becomes a step of its own
@@ -4864,7 +4916,7 @@
       this.show();
     },
 
-    end(none = false) {
+    end(none = false, saving = false) {
       const s = this.stats;
       $('.qz-prog', this.el).textContent = '';
       const parts = [s.named && pl(s.named, '{n} benannt', '{n} benannt'), s.approved && pl(s.approved, '{n} bestätigt', '{n} bestätigt'),
@@ -4877,7 +4929,7 @@
         <div class="qz-endacts">${none ? '' : `<button type="button" class="primary" data-q="again">${icon('refresh')}<span>${t('Weitere Runde')}</span></button>`}
           ${admin && (s.named || s.approved || s.rejected) ? `<button type="button" data-q="rematch">${icon('people')}<span>${t('Neu zuordnen')}</span></button>` : ''}
           <div class="qz-endrow">${this.done.length ? `<button type="button" data-q="back">${icon('left')}<span>${t('Zurück')}</span></button>` : ''}<button type="button" data-q="close">${icon('check')}<span>${t('Fertig')}</span></button></div></div></div>`;
-      scheduleReload(); // the answers stay undoable (Zurück) until the next round
+      if (!saving) scheduleReload(); // the answers stay undoable (Zurück) until the next round
     },
 
     async rematch(btn) {
@@ -4999,7 +5051,7 @@
 
   window.SK = {
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
-    fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, tileLayer, galleryView,
+    fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, progressive, warmImage, tileLayer, galleryView,
     DAMAGE, Quiz, Quick, faceJobs, faceTodo, NAV_PARENT, route: () => route, render, rerender, refreshGallery, galleryPage, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
     fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
   };
@@ -5013,6 +5065,7 @@
   $('#langBtn').onclick = () => window.skSetLang?.(LANG === 'de' ? 'en' : 'de');
 
   (async () => {
+    const initialItems = loadItems().catch((error) => error);
     S.config = await api('/api/config').catch(() => ({}));
     if ($('#navDocs')) $('#navDocs').hidden = !S.config.docs;
     if (S.config.title) {
@@ -5024,7 +5077,8 @@
       Theme.apply();
     }
     await Account.load();
-    try { await loadItems(); } catch (e) { $('#view').innerHTML = `<div class="empty"><h2>${t('Server nicht erreichbar')}</h2><p>${esc(e.message)}</p></div>`; }
+    const e = await initialItems;
+    if (e) { $('#view').innerHTML = `<div class="empty"><h2>${t('Server nicht erreichbar')}</h2><p>${esc(e.message)}</p></div>`; }
     loadPeople().catch(() => {});
     onRoute();
     pollStatus();

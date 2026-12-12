@@ -49,29 +49,38 @@
     const total = Object.values(C.counts).reduce((s, n) => s + (n || 0), 0);
     const el = $('#cleanCount');
     if (el) el.textContent = total ? num(total) : '';
+    for (const el of $$('[data-qn]')) {
+      const n = C.counts[el.dataset.qn];
+      if (n != null) { el.textContent = n ? num(n) : '✓'; el.classList.toggle('none', !n); }
+    }
     for (const b of $$('[data-ctab]')) {
       const n = C.counts[b.dataset.ctab];
       $('em', b).textContent = n ? num(n) : '';
     }
   }
   // counted here (a decision, its undo): the server's counts asked for before are older
-  let counted = 0;
+  let counted = 0, statusRequest;
+  const refreshCounts = SK.debounce(() => loadStatus(true), 1200);
   const countHere = (kind, d) => { counted++; C.counts[kind] = Math.max(0, (C.counts[kind] || 0) + d); drawCounts(); };
   async function loadStatus(force = false) {
     if (!admin()) return null;
     if (!force && C.status && Date.now() - C.at < 30000) return C.status;
+    if (statusRequest) return statusRequest;
     const was = counted;
-    const st = await api('/api/admin/cleanup', { quiet: true }).catch(() => null);
-    if (!st) return C.status;
-    C.status = st;
-    C.at = Date.now();
-    if (was !== counted) { setTimeout(() => loadStatus(true), 1500); return st; } // counted meanwhile: asked anew
-    // a kind with decisions still on their way keeps the count made here (each decision took one
-    // off): the server's may or may not count them yet; once all are through it is taken anew
-    const busy = new Set(pending.values());
-    for (const k of Object.keys(KIND)) if (!busy.has(k) || C.counts[k] == null) C.counts[k] = st.counts?.[k] || 0;
-    drawCounts();
-    return st;
+    statusRequest = api('/api/admin/cleanup', { quiet: true }).catch(() => null)
+      .then((st) => {
+        if (!st) return C.status;
+        if (was !== counted) { refreshCounts(); return C.status; }
+        C.status = st;
+        C.at = Date.now();
+        // a kind with decisions still on their way keeps the count made here (each decision took one
+        // off): the server's may or may not count them yet; once all are through it is taken anew
+        const busy = new Set(pending.values());
+        for (const k of Object.keys(KIND)) if (!busy.has(k) || C.counts[k] == null) C.counts[k] = st.counts?.[k] || 0;
+        drawCounts();
+        return st;
+      }).finally(() => { statusRequest = null; });
+    return statusRequest;
   }
 
   // ---------------------------------------------------------------------------
@@ -199,14 +208,17 @@
     SK.VIEWS[d.route] = async (view) => {
       if (!admin()) { onlyAdmins(view, d.title); return; }
       view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${esc(t('Wird geladen …'))}</div></div></div>${SK.loading()}`;
+      const gen = (view.clGen = (view.clGen || 0) + 1);
+      const here = () => SK.route().view === d.route && view.isConnected && view.clGen === gen;
       let items;
+      const status = loadStatus();
       try {
-        [items] = await Promise.all([list(kind), loadStatus(true)]);
+        items = await list(kind);
       } catch (e) {
         $('.sub', view).textContent = t('Nicht erreichbar');
         return;
       }
-      if (SK.route().view !== d.route || !view.isConnected) return;
+      if (!here()) return;
       const paint = (items, st) => {
         const hint = kind === 'small' && st ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : t(d.hint);
         view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
@@ -225,13 +237,15 @@
           if (b) review(kind, items, +b.dataset.i);
         });
       };
-      paint(items, C.status);
+      const initial = C.status;
+      paint(items, initial);
+      await status;
+      if (!here()) return;
+      if (initial !== C.status && !full && ['small', 'orient', 'docs'].includes(kind)) paint(items, C.status);
       // while the picture check works (a rescan for documents), what it finds comes into the list;
       // decisions on their way stay out (list), a decision open in front is not disturbed
       const checking = (st) => (kind === 'orient' || kind === 'docs') && st?.on && st.todo > 0 && st.done < st.todo;
       if (!checking(C.status)) return;
-      const gen = (view.clGen = (view.clGen || 0) + 1); // this page drawn anew: the older watch ends
-      const here = () => SK.route().view === d.route && view.isConnected && view.clGen === gen;
       const keyOf = (l, st) => JSON.stringify([l.map((c) => c.id), st?.done, st?.todo, st?.error]);
       let shown = keyOf(items, C.status);
       const tick = async () => {
@@ -396,7 +410,15 @@
   };
   const allSettled = () => Promise.allSettled([...acts]);
   let reload = 0;
-  const reloadSoon = () => { clearTimeout(reload); reload = setTimeout(() => SK.loadItems().catch(() => {}), 1500); };
+  const reloadSoon = () => {
+    clearTimeout(reload);
+    reload = setTimeout(async () => {
+      try {
+        await SK.loadItems(true);
+        if (!SK.Viewer.open_ && SK.galleryPage() && !SK.refreshGallery()) SK.rerender();
+      } catch { /* the next status poll retries */ }
+    }, 750);
+  };
 
   // a change that went through for the file: else its warnings are shown and it counts as not done
   const applied = (r) => {
@@ -508,7 +530,7 @@
       document.body.classList.remove('locked');
       allSettled().then(() => { // the page shows what is left once the decisions are through
         if (SK.route().view === d.route) SK.render();
-        loadStatus(true);
+        refreshCounts();
       });
     };
     SK.layer(el, close);
@@ -581,9 +603,9 @@
               if (ended && el.isConnected) end();
             }
           }
-          else reloadSoon();
+          else if (what !== 'keep' || kind === 'dates') reloadSoon();
           pending.delete(c.id); // settled: the server's list says now
-          if (!pending.size) loadStatus(true); // the counts as they are now (the quick menu, the sidebar)
+          if (!pending.size) refreshCounts(); // the counts as they are now (the quick menu, the sidebar)
           return r;
         });
       }
@@ -672,7 +694,7 @@
         : kind === 'dates' ? `<div class="cl-sugg"><div><b>${icon('cal')} ${esc(dayTime(c.taken))}</b><small>${esc(t('aus den Fotos mit den Nummern davor und danach'))}</small>
           ${c.base ? `<small>${esc(t('sonst'))}: ${esc(SK.fmtDay(c.base))} (${esc(baseWhy(c))})</small>` : ''}</div></div>` : '';
       el.innerHTML = `${top}
-        <div class="dp-stage cl-stage${kind === 'orient' ? ' cl-toggle' : ''}" title="${esc(kind === 'orient' ? t('Antippen: gedreht oder unverändert zeigen') : t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false" src="${large(c)}">
+        <div class="dp-stage cl-stage${kind === 'orient' ? ' cl-toggle' : ''}" title="${esc(kind === 'orient' ? t('Antippen: gedreht oder unverändert zeigen') : t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false">
           ${kind === 'orient' ? `<span class="cl-badge${turn ? ' on' : ''}">${esc(turn ? t('gedreht') : t('unverändert'))}</span>
             <button type="button" class="cl-open" data-open title="${esc(t('Im Betrachter öffnen (O)'))}">${icon('expand')}</button>` : ''}
           <div class="dp-info"><div class="grow"><b>${[dims(c) && `<span>${esc(dims(c))}</span>`, kind === 'small' && esc(SK.fmtSize(c.size || 0)),
@@ -686,6 +708,11 @@
       $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
       const img = $('.cl-img', el);
       img.onload = fit;
+      const upcoming = byId.get(ids[pos + 1]);
+      if (upcoming) SK.warmImage(thumb(upcoming));
+      SK.progressive(img, thumb(c), large(c), () => {
+        if (upcoming && !ended && cur() === c) SK.warmImage(large(upcoming));
+      });
       if (img.complete) fit();
       $('.dp-stage', el).onclick = (e) => {
         if (e.target.closest('[data-open]') || kind !== 'orient') { openViewer(); return; }

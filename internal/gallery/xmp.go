@@ -487,6 +487,9 @@ type xmpFailure struct {
 
 // xmpEligible: files with something to write, or with something to remove.
 func (l *Library) xmpEligible(it *Item) bool {
+	if o := l.override(it); o != nil && o.Turn != nil && l.opt.WriteFiles {
+		return false // the orientation worker kicks this job after committing
+	}
 	if !aiEligible(it) {
 		return false
 	}

@@ -100,10 +100,10 @@ func (x *nearIndex) near(it *Item) (string, *Item) {
 			best, bestD = j, d
 		}
 	}
-	for j := i; j < len(x.taken) && x.taken[j]-it.Taken <= lim; j++ {
+	for j := i; j < len(x.taken) && x.taken[j]-it.Taken < bestD; j++ {
 		consider(j, x.taken[j]-it.Taken)
 	}
-	for j := i - 1; j >= 0 && it.Taken-x.taken[j] <= lim; j-- {
+	for j := i - 1; j >= 0 && it.Taken-x.taken[j] < bestD; j-- {
 		consider(j, it.Taken-x.taken[j])
 	}
 	if best < 0 {

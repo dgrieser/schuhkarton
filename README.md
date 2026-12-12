@@ -105,10 +105,9 @@ or another one.
   swipe on a phone, Z to go back. The date and place are on the
   picture; the magnifier (key V) shows the whole photo instead of the face.
   Admins have a turn button next to the back button (key R): it rotates the
-  photo clockwise for good (like the viewer, also in *Änderungen*) and looks
-  for its faces again on the turned photo, so a face lying sideways is found
-  upright; the round goes on with that face, or skips it when it is no
-  longer found.
+  photo clockwise for good (like the viewer, also in *Änderungen*) and turns
+  the existing face boxes with it. The round continues without waiting
+  for a second face search. The faces job can refine them later.
   A name just given is offered to choose at once, here and in the name
   sheet, also while the grouping that makes a person of it is still behind. Afterwards *Neu zuordnen* matches
   the other faces against the answers.
@@ -524,8 +523,13 @@ PNG, …) keep the rotation in the cache either way. Favorites, names of
 people and cached previews follow moved and edited files.
 
 Deleting, restoring, moving, rotating, editing and resolving duplicates show
-on the page at once and run in a queue behind it, right away (not in the
-background window). The queue is kept in `ops.jsonl` in the cache: work that
+on the page at once and run in a queue behind it. When there is a scheduled
+metadata window, a standalone JPEG or TIFF turns in the gallery first.
+The target orientation stays in `edits.json` until the worker can write
+it to the original during that window. Undoing the turn before then
+cancels the write. Downloads still contain the original until write-back.
+Live Photos keep their paired photo and video edits together in the
+interactive queue. The queue is kept in `ops.jsonl` in the cache: work that
 was not done when Schuhkarton stopped, crashed or was killed goes on at the
 next start, once the folders are read, without doing anything twice. Work
 asked for before a move (also one by the filing rules) follows the files to
@@ -1086,7 +1090,7 @@ worker:                       # for "schuhkarton worker"
 Thumbnail sizes apply to new thumbnails; to rebuild all of them, delete
 `thumbs/` in the cache folder.
 
-While the gallery serves a visitor, scans, backup reads, cache copies, and media workers yield between files or blocks. Linux also runs bulk workers at nice 10 and idle I/O priority, including work requested by hand. In-flight filesystem calls can still take time to finish.
+Scans, backup reads, cache copies and media workers yield between files or blocks while the gallery serves visitors. Interaction in a visible tab and video playback extend the pause by 35 seconds, renewed at most every 15 seconds. An idle tab can stay open. Queued user edits can still proceed between requests. Linux also runs bulk workers at nice 10 and idle I/O priority, including work requested by hand. In-flight filesystem calls can still take time to finish.
 
 Browsers play supported videos directly. When a browser needs H.264, viewers of the same video share one conversion. Raspberry Pi uses a 960-pixel long edge for these playback copies. Completed copies support seeking. For HEVC originals too costly to decode in real time, enable `media.prepare_h264` alongside `media.transcode` to build copies ahead of time during the video window. This uses cache space for each prepared video, including Live Photo clips. During conversion, allow local space for both the live stream and the finished MP4. Only the finished MP4 stays in the cache and it can move to the configured overflow folder.
 

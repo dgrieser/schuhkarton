@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -96,7 +97,6 @@ func (l *Library) RotateAs(ids []string, deg int, by string, rec *Change) (EditR
 // holds opMu.
 func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (EditResult, error) {
 	var res EditResult
-	var changed []*Item
 	for _, id := range ids {
 		it := l.Get(id)
 		if it == nil {
@@ -108,14 +108,15 @@ func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (E
 		}
 		oldKey := it.key
 		written := false
-		if l.opt.WriteFiles && l.opt.ExifTool != "" && it.Rot == 0 && orientWritable(it.Ext()) {
+		deferWrite := l.deferTurn(it)
+		if !deferWrite && l.opt.WriteFiles && l.opt.ExifTool != "" && it.Rot == 0 && orientWritable(it.Ext()) {
 			no := composeOrient(it.Orient, deg)
 			if err := l.writeTags(it, []string{fmt.Sprintf("-Orientation#=%d", no)}); err != nil {
 				res.warn("%s: %v", path.Base(it.Rel), err)
 			} else {
 				written = true
 				res.Written++
-				st, serr := os.Stat(l.Path(it))
+				st, serr := l.statTurned(it)
 				l.turnCropEdit(it, deg) // the crop turns along
 				l.mu.Lock()
 				it.Orient = no
@@ -140,7 +141,15 @@ func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (E
 				o = &Override{}
 				l.edits[key] = o
 			}
-			o.Rot = (o.Rot + deg) % 360
+			o.Rot = (it.Rot + deg) % 360
+			if deferWrite {
+				if o.Rot == 0 {
+					o.Turn = nil // undo before the window: no original to write
+				} else {
+					o.Turn = &pendingTurn{Target: composeOrient(it.Orient, o.Rot), Size: it.Size, MTime: it.MTime}
+					res.Queued++
+				}
+			}
 			if o.Crop != nil {
 				c := o.Crop.turned(deg)
 				o.Crop = &c
@@ -152,15 +161,9 @@ func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (E
 			l.mu.Unlock()
 		}
 		l.mu.Lock()
-		for i := range it.Faces {
-			it.Faces[i] = rotateBox(it.Faces[i], deg)
-		}
-		for i := range it.Extra {
-			it.Extra[i] = rotateBox(it.Extra[i], deg)
-		}
+		turnFaces(it, deg)
 		l.mu.Unlock()
 		l.rekey(it, oldKey, deg)
-		changed = append(changed, it)
 		res.Changed++
 		// a Live Photo's video turns along, or it would play sideways over the photo
 		if it.LiveVideo != "" {
@@ -173,8 +176,6 @@ func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (E
 				}
 				if err := l.rotateVideo(lv, deg); err != nil {
 					res.warn("%s: %v", path.Base(lv.Rel), err)
-				} else {
-					changed = append(changed, lv)
 				}
 			}
 		}
@@ -182,7 +183,12 @@ func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (E
 	if err := l.saveEdits(); err != nil {
 		return res, err
 	}
-	l.refresh(changed)
+	// A turn cannot change sorting, inferred dates or Live Photo pairs.
+	// Rebuilding and hashing the entire library here stalled every answer.
+	if res.Changed > 0 {
+		l.bump()
+		l.saveSoon()
+	}
 	if rec != nil && res.Changed > 0 {
 		c := *rec
 		c.Kind, c.By, c.Items, c.Names = ChRotate, by, ids, l.Names(ids)
@@ -196,6 +202,17 @@ func (l *Library) rotateLocked(ids []string, deg int, by string, rec *Change) (E
 	return res, nil
 }
 
+func turnFaces(it *Item, deg int) {
+	// Grouping can still be reading a snapshot of the old slices.
+	it.Faces, it.Extra = slices.Clone(it.Faces), slices.Clone(it.Extra)
+	for i := range it.Faces {
+		it.Faces[i] = rotateBox(it.Faces[i], deg)
+	}
+	for i := range it.Extra {
+		it.Extra[i] = rotateBox(it.Extra[i], deg)
+	}
+}
+
 func nowUnix() int64 { return time.Now().Unix() }
 
 // turnCropEdit turns the crop kept for an item by deg clockwise (its
@@ -207,6 +224,20 @@ func (l *Library) turnCropEdit(it *Item, deg int) {
 		c := o.Crop.turned(deg)
 		o.Crop = &c
 	}
+}
+
+// Even a same-size edit within one second needs a new thumbnail URL.
+func (l *Library) statTurned(it *Item) (os.FileInfo, error) {
+	p := l.Path(it)
+	st, err := os.Stat(p)
+	if err != nil || st.Size() != it.Size || st.ModTime().Unix() != it.MTime {
+		return st, err
+	}
+	t := st.ModTime().Add(time.Second)
+	if err := os.Chtimes(p, t, t); err != nil {
+		return nil, err
+	}
+	return os.Stat(p)
 }
 
 // rotateVideo turns a video by deg clockwise through the rotation of its
@@ -226,14 +257,7 @@ func (l *Library) rotateVideo(it *Item, deg int) error {
 		return err
 	}
 	oldKey := it.key
-	st, serr := os.Stat(l.Path(it))
-	if serr == nil && st.Size() == it.Size && st.ModTime().Unix() == it.MTime {
-		// same size within the same second: move the time on, so the cache key changes
-		t := st.ModTime().Add(time.Second)
-		if os.Chtimes(l.Path(it), t, t) == nil {
-			st, serr = os.Stat(l.Path(it))
-		}
-	}
+	st, serr := l.statTurned(it)
 	l.mu.Lock()
 	if serr == nil {
 		it.Size, it.MTime = st.Size(), st.ModTime().Unix()

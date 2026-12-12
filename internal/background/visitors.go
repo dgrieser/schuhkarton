@@ -10,9 +10,10 @@ import (
 // Visitors counts overlapping requests. Workers wait only at boundaries
 // where a visitor cannot be waiting for a lock or result held by that worker.
 type Visitors struct {
-	mu     sync.Mutex
-	active int
-	idle   chan struct{}
+	mu         sync.Mutex
+	active     int
+	idle       chan struct{}
+	quietAfter time.Time
 }
 
 func (v *Visitors) Begin() func() {
@@ -33,7 +34,24 @@ func (v *Visitors) Begin() func() {
 	}
 }
 
+// Activity bridges gaps between requests (reading a page or playing a buffered
+// video). Idle tabs do not renew it. No goroutine or timer per visitor.
+func (v *Visitors) Activity(d time.Duration) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if until := time.Now().Add(d); until.After(v.quietAfter) {
+		v.quietAfter = until
+	}
+}
+
 type visitorsKey struct{}
+type interactiveKey struct{}
+
+// Interactive waits only for requests in flight. A person waiting for an
+// edit must not have to leave the page before it can run.
+func Interactive(ctx context.Context) context.Context {
+	return context.WithValue(ctx, interactiveKey{}, true)
+}
 
 func (v *Visitors) Background(ctx context.Context) context.Context {
 	return context.WithValue(ctx, visitorsKey{}, v)
@@ -52,9 +70,19 @@ func WaitUnless(ctx context.Context, needed <-chan struct{}) error {
 	if v != nil {
 		for {
 			v.mu.Lock()
-			idle := v.idle
+			idle, until := v.idle, v.quietAfter
 			v.mu.Unlock()
 			if idle == nil {
+				if d := time.Until(until); d > 0 && ctx.Value(interactiveKey{}) != true {
+					t := time.NewTimer(d)
+					select {
+					case <-t.C:
+						continue // activity may have extended the pause
+					case <-needed:
+					case <-ctx.Done():
+					}
+					t.Stop()
+				}
 				break
 			}
 			select {

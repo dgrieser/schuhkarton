@@ -450,6 +450,8 @@ window.I18N.en = {
   "Aufgabe unbekannt": "Unknown task",
   "Wird verschoben …": "Moving …",
   "{n} werden verschoben …": "Moving {n} …",
+  "{n} Drehung zum Schreiben vorgemerkt": "{n} rotation waiting to be written",
+  "{n} Drehungen zum Schreiben vorgemerkt": "{n} rotations waiting to be written",
   "{n} Änderung wird ausgeführt": "{n} change in progress",
   "{n} Änderungen werden ausgeführt": "{n} changes in progress",
   "Änderungen": "Changes",

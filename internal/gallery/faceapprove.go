@@ -117,6 +117,7 @@ func (l *Library) ApproveFaces(id string, idx []int, all, ok bool) (Approval, er
 	if it.FacesOK {
 		it.FaceRedo = false
 	}
+	l.bump()
 	l.saveSoon()
 	return prev, nil
 }
@@ -144,6 +145,7 @@ func (l *Library) SetApproval(id string, a Approval) error {
 	if it.FacesOK {
 		it.FaceRedo = false
 	}
+	l.bump()
 	l.saveSoon()
 	return nil
 }

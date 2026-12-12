@@ -96,6 +96,9 @@ func (l *Library) Start(ctx context.Context) {
 	// what accounts asked for: right away, also what was left when Schuhkarton stopped
 	l.opsOn.Store(true)
 	start(l.opLoop)
+	if l.opt.WriteFiles && l.opt.ExifTool != "" {
+		start(l.turnLoop)
+	}
 	// filing a stop interrupted goes on, once the folders are read again
 	l.bg.Add(1)
 	go func() {
@@ -111,7 +114,7 @@ func (l *Library) Start(ctx context.Context) {
 // queued operation still commits its progress under its usual rules.
 func (l *Library) yieldBetweenEdits() {
 	if l.bgCtx != nil {
-		background.Wait(l.bgCtx)
+		background.Wait(background.Interactive(l.bgCtx))
 	}
 }
 
@@ -188,15 +191,6 @@ func (l *Library) generate(ctx context.Context, jobs ...string) {
 		l.sweepFrames(ctx)
 	}
 	thumbs, previews, faces, compatible := l.mediaTodo(ctx, jobs...)
-	if !want(schedule.JobThumbs) {
-		thumbs = nil
-	}
-	if !want(schedule.JobVideo) {
-		previews, compatible = nil, nil
-	}
-	if !want(schedule.JobFaces) {
-		faces = nil
-	}
 	if len(thumbs)+len(previews)+len(faces)+len(compatible) == 0 {
 		l.kickDupes()
 		l.kickCheck()
@@ -350,30 +344,35 @@ func (l *Library) mediaTodo(ctx context.Context, jobs ...string) (thumbs, previe
 	items := l.Items()
 	var nThumb, nPoster, nPrev, nFace, nThumbFail, nPrevFail int64
 	var prepared, prepareFailed int64
+	want := func(job string) bool { return len(jobs) == 0 || slices.Contains(jobs, job) }
+	checkThumbs, checkVideo := want(schedule.JobThumbs), want(schedule.JobVideo)
 	fs := l.FaceStatus()
-	faceOK, recog := fs.Detection, fs.Recognition
-	has := l.haveCached(ctx) // tier 2 listed once, not asked per file
+	faceOK, recog := want(schedule.JobFaces) && fs.Detection, fs.Recognition
+	haveBad := unreadableSig() != ""
+	has := l.haveCached(ctx) // listed lazily: face-only passes need neither tier
 	for _, it := range items {
 		if background.Wait(ctx) != nil {
 			return nil, nil, nil, nil
 		}
 		// a file the share hangs on is left out: what is missing counts as failed
-		off := l.unreadable(it) != nil
-		if !has(it, VarSmall) || (l.opt.Previews && it.Kind == Photo && !has(it, VarLarge)) {
-			if off {
-				nThumbFail++
+		off := haveBad && l.unreadable(it) != nil
+		if checkThumbs {
+			if !has(it, VarSmall) || (l.opt.Previews && it.Kind == Photo && !has(it, VarLarge)) {
+				if off {
+					nThumbFail++
+				} else {
+					thumbs = append(thumbs, it)
+				}
+			} else if it.Kind == Photo {
+				nThumb++
 			} else {
-				thumbs = append(thumbs, it)
+				nPoster++
 			}
-		} else if it.Kind == Photo {
-			nThumb++
-		} else {
-			nPoster++
 		}
 		// a playable copy for every video browsers and most devices do not
 		// play (HEVC, WMV, AVI …), but not for one the re-encoding of
 		// imports is about to turn into an MP4 anyway
-		if l.opt.PrepareH264 && l.opt.Transcode && it.Kind == Video && it.NeedsPlayableCopy() && l.media.ffmpeg != "" &&
+		if checkVideo && l.opt.PrepareH264 && l.opt.Transcode && it.Kind == Video && it.NeedsPlayableCopy() && l.media.ffmpeg != "" &&
 			!l.reencodeComing(it) {
 			switch {
 			case has(it, VarH264):
@@ -384,7 +383,7 @@ func (l *Library) mediaTodo(ctx context.Context, jobs ...string) (thumbs, previe
 				compatible = append(compatible, it)
 			}
 		}
-		if it.Kind == Video && l.opt.VideoPreviews {
+		if checkVideo && it.Kind == Video && l.opt.VideoPreviews {
 			if has(it, VarPreview) {
 				nPrev++
 			} else if off {
@@ -405,8 +404,7 @@ func (l *Library) mediaTodo(ctx context.Context, jobs ...string) (thumbs, previe
 			}
 		}
 	}
-	want := func(job string) bool { return len(jobs) == 0 || slices.Contains(jobs, job) }
-	if want(schedule.JobThumbs) {
+	if checkThumbs {
 		l.cnt.thumbs.Store(nThumb)
 		l.cnt.thumbFail.Store(nThumbFail)
 		l.cnt.posters.Store(nPoster)

@@ -299,6 +299,7 @@
   }
 
   function folderStats(c) {
+    if (c?.indexed) return `<span class="muted">${t('Galerie')} · ${num(c.photos)} ${t('Fotos')} · ${num(c.videos)} ${t('Videos')}</span>`;
     if (!c) return `<span class="muted">${t('wird geprüft …')}</span>`;
     if (c.problem && !(c.photos + c.videos)) return `<span class="bad">${icon('warn')}${esc(c.problem)}</span>`;
     return `<span class="good">${icon('check')}${num(c.photos)}${c.truncated ? '+' : ''} ${t('Fotos')} · ${num(c.videos)}${c.truncated ? '+' : ''} ${t('Videos')}</span>`;
@@ -418,6 +419,7 @@
       $('#fbrowse', el).onclick = () => pick($('#fpath', el).value, (p) => add(p));
       api('/api/setup/browse').then((l) => {
         const sugg = (l.roots || []).filter((r) => /bild|pict|foto|photo/i.test(r.name) && !C.library.folders.some((f) => f.path === r.path));
+        if (!$('#fsugg', el)) return;
         $('#fsugg', el).innerHTML = sugg.map((r) => `<button class="chip" data-p="${esc(r.path)}">${icon('plus')}${esc(r.name)}</button>`).join('');
         for (const b of $$('[data-p]', el)) b.onclick = () => add(b.dataset.p);
       });
@@ -465,15 +467,7 @@
             <div class="addrow"><input id="cover" placeholder="/mnt/nas/schuhkarton-cache" value="${esc(C.cache.overflow_dir || '')}" spellcheck="false" ${dis('cache.overflow_dir')}>
             <button class="btn" id="cobrowse" ${dis('cache.overflow_dir')}>${icon('folder')}</button></div>${lockNote('cache.overflow_dir')}</label>
         </div>
-        ${caches.length ? `<h3>${t('Vorhandene Caches')}</h3><p class="muted">${t('Ein Cache von früher spart Stunden: Vorschaubilder, Gesichter und Namen sind dann sofort da. Er passt, wenn die Ordnernamen gleich sind.')}</p>
-          <div class="caches">${caches.map((c) => `
-            <div class="cache ${importPath === c.path || C.cache.dir === c.path ? 'on' : ''}">
-              <div class="grow"><b>${esc(c.path)}</b><div class="muted">${t('{n} Einträge · {f} Vorschaudateien ({b})', { n: num(c.items), f: num(c.files), b: bytes(c.bytes) })}
-              ${c.people ? ` · ${t('Personen')}` : ''}${c.favorites ? ` · ${t('Favoriten')}` : ''}</div>
-              <div class="muted">${t('Ordner')}: ${Object.entries(c.roots || {}).map(([n, k]) => `${esc(n)} (${num(k)})`).join(', ')}${c.inUse ? ` · <b>${t('wird gerade benutzt')}</b>` : ''}</div></div>
-              <div class="btns"><button class="btn" data-use="${esc(c.path)}" ${dis('cache.dir')}>${t('Verwenden')}</button>
-              <button class="btn" data-imp="${esc(c.path)}">${importPath === c.path ? t('Wird kopiert') : t('Kopieren')}</button></div>
-            </div>`).join('')}</div>` : ''}
+        <div id="availableCaches"></div>
         <details class="more" ${importPath && !caches.some((c) => c.path === importPath) ? 'open' : ''}><summary>${t('Anderen Cache übernehmen (z.B. aus einer Sicherung)')}</summary>
           <div class="addrow"><input id="ipath" placeholder="${t('/sicherung/cache')}" value="${esc(caches.some((c) => c.path === importPath) ? '' : importPath)}" spellcheck="false">
           <button class="btn" id="ibrowse">${icon('folder')}<span>${t('Durchsuchen')}</span></button><button class="btn" id="icheck">${t('Prüfen')}</button></div>
@@ -526,7 +520,11 @@
       </section>`;
     const cdir = $('#cdir', el);
     const checkC = async () => {
-      const r = await api('/api/setup/cache', { path: cdir.value });
+      const path = cdir.value;
+      const r = path === S.config.cache.dir && S.cache
+        ? { folder: S.cache, cache: S.caches?.find((c) => c.path === path) || {} }
+        : await api('/api/setup/cache', { path });
+      if (!cdir.isConnected || cdir.value !== path) return;
       const f = r.folder, c = r.cache;
       $('#cstat', el).innerHTML = f.problem ? `<span class="bad">${icon('warn')}${esc(t(f.problem))}</span>`
         : `<span class="good">${icon('check')}${t('{x} frei', { x: bytes(f.freeBytes) })}${c.valid ? ` · ${t('enthält schon {n} Einträge', { n: num(c.items) })}` : ''}</span>`;
@@ -538,12 +536,37 @@
     cmax.oninput = () => { C.cache.max_size = cmax.value.trim(); validate(); };
     cover.oninput = () => { C.cache.overflow_dir = cover.value.trim(); validate(); };
     $('#cobrowse', el).onclick = () => pick(cover.value || '/', (p) => { cover.value = p; cover.oninput(); });
-    for (const b of $$('[data-use]', el)) b.onclick = () => { C.cache.dir = b.dataset.use; importPath = ''; renderStorage(el); };
-    for (const b of $$('[data-imp]', el)) b.onclick = () => { importPath = importPath === b.dataset.imp ? '' : b.dataset.imp; renderStorage(el); };
+    const host = $('#availableCaches', el);
+    const showCaches = (caches) => {
+      host.innerHTML = `${caches.length ? `<h3>${t('Vorhandene Caches')}</h3><p class="muted">${t('Ein Cache von früher spart Stunden: Vorschaubilder, Gesichter und Namen sind dann sofort da. Er passt, wenn die Ordnernamen gleich sind.')}</p>
+          <div class="caches">${caches.map((c) => `
+            <div class="cache ${importPath === c.path || C.cache.dir === c.path ? 'on' : ''}">
+              <div class="grow"><b>${esc(c.path)}</b><div class="muted">${t('{n} Einträge · {f} Vorschaudateien ({b})', { n: num(c.items), f: num(c.files), b: bytes(c.bytes) })}
+              ${c.people ? ` · ${t('Personen')}` : ''}${c.favorites ? ` · ${t('Favoriten')}` : ''}</div>
+              <div class="muted">${t('Ordner')}: ${Object.entries(c.roots || {}).map(([n, k]) => `${esc(n)} (${num(k)})`).join(', ')}${c.inUse ? ` · <b>${t('wird gerade benutzt')}</b>` : ''}</div></div>
+              <div class="btns"><button class="btn" data-use="${esc(c.path)}" ${dis('cache.dir')}>${t('Verwenden')}</button>
+              <button class="btn" data-imp="${esc(c.path)}">${importPath === c.path ? t('Wird kopiert') : t('Kopieren')}</button></div>
+            </div>`).join('')}</div>` : ''}`;
+      for (const b of $$('[data-use]', el)) b.onclick = () => { C.cache.dir = b.dataset.use; importPath = ''; renderStorage(el); };
+      for (const b of $$('[data-imp]', el)) b.onclick = () => { importPath = importPath === b.dataset.imp ? '' : b.dataset.imp; renderStorage(el); };
+    };
+    if (S.caches) showCaches(caches);
+    else {
+      const state = S;
+      host.textContent = t('wird geprüft …');
+      state.storage ||= api('/api/setup/state?storage=1').then((r) => state.caches = r || []);
+      state.storage.then((all) => {
+        if (!host.isConnected || S !== state) return;
+        showCaches(all.filter((c) => c.items > 0));
+        if (cdir.value === state.config.cache.dir) checkC();
+      }).catch(() => { state.storage = null; host.textContent = t('Nicht erreichbar'); });
+    }
     const ip = $('#ipath', el);
     const checkI = async () => {
       if (!ip.value.trim()) { $('#istat', el).innerHTML = ''; return; }
-      const r = await api('/api/setup/cache', { path: ip.value });
+      const path = ip.value;
+      const r = await api('/api/setup/cache', { path });
+      if (!ip.isConnected || ip.value !== path) return;
       const c = r.cache;
       if (c.valid) { importPath = c.path; }
       $('#istat', el).innerHTML = c.valid ? `<span class="good">${icon('check')}${t('{n} Einträge, {f} Vorschaudateien – wird beim Speichern kopiert', { n: num(c.items), f: num(c.files) })}</span>`
@@ -1499,7 +1522,7 @@
       // the restarted gallery answers again: load what it uses now
       let fresh = null;
       for (let i = 0; i < 30 && !fresh; i++) {
-        try { fresh = await api('/api/setup/state'); } catch { await new Promise((r) => setTimeout(r, 1000)); }
+        try { fresh = await api('/api/setup/state?fast=1'); } catch { await new Promise((r) => setTimeout(r, 1000)); }
       }
       // saved, but what the gallery uses now is unknown: keep the edits
       if (!fresh) return fail('Gespeichert, aber die Galerie antwortet nicht. Bitte die Seite neu laden.');
@@ -1554,7 +1577,7 @@
   $('#prev').onclick = () => go(step - 1);
   $('#next').onclick = () => (tabs() || step === STEPS.length - 1 ? save() : go(step + 1));
   (async () => {
-    try { S = await api('/api/setup/state'); } catch (e) {
+    try { S = await api('/api/setup/state?fast=1'); } catch (e) {
       $('#step').innerHTML = `<section class="card"><h2>${t('Kein Zugriff')}</h2><p>${esc(t(e.message))}</p></section>`;
       $('.setup-foot').hidden = true;
       return;

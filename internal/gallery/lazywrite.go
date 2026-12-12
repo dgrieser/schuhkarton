@@ -26,10 +26,10 @@ var (
 	resultsEvery = 15 * time.Minute
 )
 
-// diskMu lets one write of the cache files run at a time (writeFileAtomic,
+// diskMu lets one bulk write of the cache files run at a time (writeFileAtomic,
 // the index): two at once take as long together and keep the disk busy
 // for the whole time.
-var diskMu sync.Mutex
+var diskMu, interactiveDiskMu sync.Mutex
 
 type lazyWrite struct {
 	delay time.Duration // from the first change to the write

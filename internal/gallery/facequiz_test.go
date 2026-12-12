@@ -76,6 +76,10 @@ func TestQuizRounds(t *testing.T) {
 		t.Errorf("name round after naming: %+v", q)
 	}
 
+	sample, _, _ := l.quizRankNow(1, "", 1)
+	if len(sample) != 1 {
+		t.Fatal("foreground ranking did not respect its sample size")
+	}
 	a, err := l.QuizFaces("approve", 10, "")
 	if err != nil {
 		t.Fatal(err)
@@ -200,6 +204,10 @@ func TestQuizApproveAlt(t *testing.T) {
 		if _, err := l.LabelFace(f.Item, f.Idx, name); err != nil {
 			t.Fatal(err)
 		}
+	}
+	sample, _, _ := l.quizRankNow(1, "", 1)
+	if len(sample) != 1 {
+		t.Fatal("foreground ranking did not respect its sample size")
 	}
 	a, err := l.QuizFaces("approve", 10, "")
 	if err != nil || len(a) == 0 {
