@@ -484,6 +484,10 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 		}
 		return out, nil
 	}
+	var rotating map[string]bool
+	if kind == CleanOrient {
+		rotating = l.rotating()
+	}
 	for _, it := range items {
 		if it.Kind != Photo || l.unreadable(it) != nil {
 			continue
@@ -491,7 +495,7 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 		switch kind {
 		case CleanOrient:
 			ci := l.checkOf(it)
-			if ci == nil || ci.Err != "" || ci.Turn == 0 || !ci.TurnChecked || ci.Sure < orientSure || ci.Shown != shownOrient(it) || l.kept(kind, it) {
+			if ci == nil || ci.Err != "" || ci.Turn == 0 || !ci.TurnChecked || ci.Sure < orientSure || ci.Shown != shownOrient(it) || l.kept(kind, it) || rotating[it.ID] {
 				continue
 			}
 			add(it, CleanupItem{Turn: ci.Turn, Sure: ci.Sure})

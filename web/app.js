@@ -4315,7 +4315,7 @@
       this.sid++;
       removeEventListener('keydown', this.keyFn, true);
       removeEventListener('resize', this.resizeFn);
-      if (!quiet && (this.done.length || this.turned)) this.queue.then(() => scheduleReload()); // once the answers are saved
+      if (!quiet && (this.done.length || this.turned)) this.queue.then(() => { scheduleReload(); loadPeople().catch(() => {}); }); // once the answers are saved
       this.done = [];
       this.turned = false;
     },
@@ -4972,10 +4972,14 @@
       this.bind(tools);
     },
   };
+  // the people as they are now, for the counts of the quick rounds: one request for all of them
+  // (loadPeople drops an answer older than the newest asked for)
+  let peopleNow = null;
+  const freshPeople = () => (peopleNow ||= loadPeople().catch(() => {}).finally(() => { peopleNow = null; }));
   Quick.add({ key: 'name', order: 10, icon: 'tag', label: 'Schnell benennen', hint: 'Gesichter ohne Namen benennen: wer ist das?',
-    can: () => Account.can('user') && faceRec(), run: () => Quiz.open('name'), count: async () => { if (!S.people.length) await loadPeople().catch(() => {}); return faceTodo.name(); } });
+    can: () => Account.can('user') && faceRec(), run: () => Quiz.open('name'), count: async () => { await freshPeople(); return faceTodo.name(); } });
   Quick.add({ key: 'approve', order: 20, icon: 'check', label: 'Schnell bestätigen', hint: 'Erkannte Gesichter bestätigen oder richtigstellen',
-    can: () => Account.can('user') && faceRec(), run: () => Quiz.open('approve'), count: async () => { if (!S.people.length) await loadPeople().catch(() => {}); return faceTodo.approve(); } });
+    can: () => Account.can('user') && faceRec(), run: () => Quiz.open('approve'), count: async () => { await freshPeople(); return faceTodo.approve(); } });
 
   VIEWS.schnell = (view) => {
     const qs = Quick.avail();

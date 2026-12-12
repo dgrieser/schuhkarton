@@ -524,6 +524,31 @@ func (l *Library) OpsWaiting() int {
 	return n
 }
 
+// rotating names the items a rotation waits for or is turning now: the
+// cleanup does not list them meanwhile (they are on their way).
+func (l *Library) rotating() map[string]bool {
+	q := l.ops
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var out map[string]bool
+	for _, op := range q.list {
+		if op.Kind != OpRotate || (op.State != "queued" && op.State != "running") {
+			continue
+		}
+		var a RotateArgs
+		if json.Unmarshal(op.Args, &a) != nil {
+			continue
+		}
+		if out == nil {
+			out = map[string]bool{}
+		}
+		for _, id := range a.IDs {
+			out[id] = true
+		}
+	}
+	return out
+}
+
 // opLoop does the work in the queue, one after the other, until ctx ends.
 // Work left from before the start waits until the folders are read again.
 func (l *Library) opLoop(ctx context.Context) {
