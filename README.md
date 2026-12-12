@@ -474,8 +474,14 @@ and undoes the last decision. What is left as it is (*So lassen*,
 ## Events in Memories
 
 *Erinnerungen* groups at least three photos or videos by time, place, faces
-and shared words from descriptions, notes, OCR and transcripts. Analysis
-runs in the background. Later imports can join an existing event. With AI
+and shared words from descriptions, notes, OCR and transcripts. It compares
+nearby shots on both sides of a break, discounts words common throughout
+the gallery and checks GPS when available. A date-only filename does not
+count as a precise time. Some photos may stay outside automatic events.
+
+Analysis runs in the background. Several matching German tags can give an
+event a local title before the AI window opens. Later imports can join
+an existing event. With AI
 enabled, the configured model receives a sample of capture times, places
 and descriptions to suggest a German title and refine event boundaries.
 These calls run during the AI window and can consume provider tokens.
