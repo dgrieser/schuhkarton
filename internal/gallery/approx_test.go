@@ -137,3 +137,36 @@ func TestConfirmDateUndo(t *testing.T) {
 		t.Fatalf("override left: %v", *o.Taken)
 	}
 }
+
+// Loading an old index must restore the same review data before any scan.
+func TestCachedReviewsWithoutScan(t *testing.T) {
+	l, _ := testLib(t, "2019/06 Juni Hille/IMG_0101.JPG", "2019/06 Juni Hille/b.jpg", "plain.jpg")
+	it := byRel(l, "2019/06 Juni Hille/IMG_0101.JPG")
+	folder := it.Taken
+	it.Imported = true
+	it.Taken, it.TakenSrc = time.Date(2019, 6, 3, 11, 0, 0, 0, time.UTC).Unix(), SrcNumber
+	b := byRel(l, "2019/06 Juni Hille/b.jpg")
+	b.Imported = true
+	plain := byRel(l, "plain.jpg")
+	mtime := plain.Taken
+	plain.Taken, plain.TakenSrc = it.Taken-60, SrcNumber
+	if err := l.saveIndexErr(); err != nil {
+		t.Fatal(err)
+	}
+	// A more recent place edit must still win over the cached folder.
+	place := "Bonn"
+	l.edits[l.favKey(b)] = &Override{Place: &place}
+	l.loadIndex()
+	dates, _ := l.CleanupList(CleanDates)
+	if len(dates) != 2 || dates[0].Taken != it.Taken || dates[0].Base != folder || dates[0].BaseSrc != "folder" ||
+		dates[1].Base != mtime || dates[1].BaseSrc != "mtime" {
+		t.Fatalf("cached dates: %+v", dates)
+	}
+	places, _ := l.CleanupList(CleanPlace)
+	if len(places) != 1 || places[0].ID != it.ID || places[0].From != "folder" || places[0].Place != "Hille" || l.Get(b.ID).Place != place {
+		t.Fatalf("cached places: %+v", places)
+	}
+	if _, err := l.CleanupKeep(CleanDates, []string{it.ID}, false); err != nil || l.Get(it.ID).Taken != folder {
+		t.Fatalf("reject before first scan: %v, %v", err, l.Get(it.ID).Taken)
+	}
+}

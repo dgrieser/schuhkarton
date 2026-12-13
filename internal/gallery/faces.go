@@ -262,7 +262,12 @@ func (l *Library) FacePerson(item string, idx int) (id, name string) {
 	s := l.people
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	k := FaceRef{item, idx}.key()
+	return s.facePerson(FaceRef{item, idx}.key())
+}
+
+// facePerson resolves explicit decisions before the next clustering pass.
+// The caller holds s.mu.
+func (s *peopleStore) facePerson(k string) (id, name string) {
 	label := s.labels[k]
 	id = s.byFace[k]
 	p := s.byID[id]
@@ -432,30 +437,49 @@ type SelPerson struct {
 // first, then by the number of items.
 func (l *Library) PeopleIn(ids []string) []SelPerson { return l.people.peopleIn(ids) }
 
-func (s *peopleStore) peopleIn(ids []string) []SelPerson {
+// selectedPeople uses the same live labels as the viewer. Keep the refs
+// from the last grouping as the source for undo and repeated edits, but
+// never apply a second decision to a face that has already moved away.
+// The caller holds s.mu.
+func (s *peopleStore) selectedPeople(ids []string) map[string]*Person {
 	in := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		in[id] = true
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := []SelPerson{}
+	groups := map[string]*Person{}
 	for _, p := range s.people {
-		sp := SelPerson{ID: p.ID, Name: p.Name, Cover: p.Cover}
-		seen := map[string]bool{}
 		for _, r := range p.refs {
 			if !in[r.Item] {
 				continue
 			}
-			sp.Faces++
-			if !seen[r.Item] {
-				seen[r.Item] = true
-				sp.Items++
+			id, name := s.facePerson(r.key())
+			if id == "" {
+				continue
 			}
+			g := groups[id]
+			if g == nil {
+				g = &Person{ID: id, Name: name, Cover: r, itemSt: map[string]bool{}}
+				if old := s.byID[id]; old != nil {
+					if owner, _ := s.facePerson(old.Cover.key()); owner == id {
+						g.Cover = old.Cover
+					}
+				}
+				groups[id] = g
+			}
+			g.refs = append(g.refs, r)
+			g.itemSt[r.Item] = true
 		}
-		if sp.Faces > 0 {
-			out = append(out, sp)
-		}
+	}
+	return groups
+}
+
+func (s *peopleStore) peopleIn(ids []string) []SelPerson {
+	s.mu.RLock()
+	groups := s.selectedPeople(ids)
+	s.mu.RUnlock()
+	out := make([]SelPerson, 0, len(groups))
+	for _, p := range groups {
+		out = append(out, SelPerson{ID: p.ID, Name: p.Name, Cover: p.Cover, Faces: len(p.refs), Items: len(p.itemSt)})
 	}
 	sort.SliceStable(out, func(a, b int) bool {
 		if (out[a].Name == "") != (out[b].Name == "") {
@@ -482,27 +506,22 @@ func (l *Library) LabelPersonIn(ids []string, person, name string) (map[string]s
 	if err := l.people.save(); err != nil {
 		return prev, err
 	}
-	l.recluster() // the page reloads the people right after: they must be there
-	l.bump()
+	l.regroup()
 	return prev, nil
 }
 
 func (s *peopleStore) labelPersonIn(ids []string, person, name string) (map[string]string, error) {
-	in := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		in[id] = true
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.byID[person]
+	p := s.selectedPeople(ids)[person]
 	if p == nil {
+		if s.byID[person] != nil {
+			return map[string]string{}, nil
+		}
 		return nil, fmt.Errorf("unknown person %q", person)
 	}
 	prev := map[string]string{}
 	for _, r := range p.refs {
-		if !in[r.Item] {
-			continue
-		}
 		k := r.key()
 		if rejects(s.labels[k], strings.TrimSpace(name)) {
 			continue // said not to be that person: stays apart

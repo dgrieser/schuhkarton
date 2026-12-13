@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // An edit, a move and a deletion are kept with what undoing needs, and undone.
@@ -442,4 +443,59 @@ func TestHistoryRecentMoves(t *testing.T) {
 	if h.list[0].Items[0] != "new" || !strings.Contains(string(h.list[0].Undo), "new:1") {
 		t.Fatalf("not followed: %v %s", h.list[0].Items, h.list[0].Undo)
 	}
+}
+
+type holdHistoryWrite struct {
+	started, resume chan struct{}
+}
+
+func (h *holdHistoryWrite) MarshalJSON() ([]byte, error) {
+	close(h.started)
+	<-h.resume
+	return []byte("true"), nil
+}
+
+func TestHistoryAppendDuringCompaction(t *testing.T) {
+	dir := t.TempDir()
+	h := newHistory(dir, 30)
+	first := &Change{Kind: ChFaces, Items: []string{"a"}}
+	h.add(first, nil)
+	// Block only the snapshot encoder, simulating a slow card.
+	hold := &holdHistoryWrite{make(chan struct{}), make(chan struct{})}
+	first.Info = map[string]any{"hold": hold}
+	done := make(chan error, 1)
+	go func() { done <- h.compact() }()
+	<-hold.started
+	appended := make(chan struct{})
+	go func() {
+		h.rename(map[string]string{"a": "b"})
+		h.add(&Change{Kind: ChFaces, Items: []string{"c"}}, nil)
+		close(appended)
+	}()
+	select {
+	case <-appended:
+	case <-time.After(2 * time.Second):
+		close(hold.resume)
+		t.Fatal("face edit blocked behind history compaction")
+	}
+	close(hold.resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(h.wake) == 0 {
+		t.Fatal("stale snapshot did not request another compaction")
+	}
+	check := func() {
+		t.Helper()
+		got := newHistory(dir, 30)
+		if len(got.list) != 2 || got.list[0].Items[0] != "b" || got.list[1].Items[0] != "c" {
+			t.Fatalf("lost journal changes: %+v", got.list)
+		}
+	}
+	check()
+	first.Info = nil
+	if err := h.compact(); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }

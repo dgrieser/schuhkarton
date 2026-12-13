@@ -174,7 +174,7 @@
       if (!quiet) Busy.end();
     }
   }
-  const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const post = (path, body, { quiet = false } = {}) => api(path, { quiet, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
   // ---------------------------------------------------------------------------
   // state
@@ -482,9 +482,9 @@
   // names given in a quick round whose saving is still queued: name -> { n: writes, cover }; they
   // stay offered though the server does not know them yet
   const unsaved = new Map();
-  async function loadPeople() {
+  async function loadPeople({ quiet = false } = {}) {
     const req = ++peopleReq, gen = pendingGen;
-    const res = await api('/api/people');
+    const res = await api('/api/people', { quiet });
     if (req !== peopleReq) return S.people; // a newer one is on its way
     S.people = res.people || [];
     // names given that grouping has not made a person of yet, as the server sees them now (one
@@ -514,13 +514,18 @@
   // the names waiting for grouping as the server sees them (soon, once for several answers)
   function syncPending() {
     clearTimeout(pendingT);
-    pendingT = setTimeout(() => loadPeople().catch(() => {}), 800);
+    pendingT = setTimeout(() => loadPeople({ quiet: true }).catch(() => {}), 800);
   }
 
   // the people with a name, and the names just given that are not a person yet
   function namedPeople() {
     const out = S.people.filter((p) => p.name), has = new Set(out.map((p) => p.name));
     for (const [name, cover] of S.pending) if (!has.has(name)) out.push({ name, cover, count: 1, pending: true });
+    for (const { name } of Viewer.faceWrites) {
+      if (!name || has.has(name) || S.pending.has(name)) continue;
+      out.push({ name, cover: null, count: 1, pending: true });
+      has.add(name);
+    }
     return out;
   }
 
@@ -1183,7 +1188,7 @@
       for (const b of $$('.sp', this.el)) {
         b.onclick = () => {
           const p = people[+b.dataset.i];
-          Viewer.namePop(b, { name: p.name, person: p.id, multi: { ids, person: p.id, items: p.items, cover: p.cover } });
+          Viewer.namePop(b, { name: p.name, person: p.id, multi: { chip: b, ids, person: p.id, items: p.items, cover: p.cover } });
         };
       }
     },
@@ -1408,7 +1413,9 @@
       ]);
       this.strip();
       this.detail = null;
-      const d = await api(`/api/item/${it.id}`).catch(() => null);
+      // The old panel still contains actions for the previous photo.
+      $('#vInfoPanel').inert = true;
+      const d = await this.readDetail(it).catch(() => null);
       if (!this.open_ || this.it !== it || !d) return;
       this.detail = d;
       this.renderInfo();
@@ -1494,7 +1501,7 @@
       let base = null, shown = null, n = 0, after = -1;
       const tick = async () => {
         if (!this.open_ || this.it !== it || ++n > 180 || after === 0) return; // half an hour at most
-        const d = await api(`/api/item/${it.id}`, { quiet: true }).catch(() => null);
+        const d = await this.readDetail(it, { quiet: true }).catch(() => null);
         if (!this.open_ || this.it !== it) return;
         if (d) {
           const k = key(d);
@@ -1515,6 +1522,7 @@
       this.el.classList.toggle('info', this.showInfo);
       $('#vInfo').classList.toggle('on', this.showInfo);
       if (!this.showInfo || !this.detail) return;
+      p.inert = false;
       const d = this.detail, it = this.it;
       const exp = d.exposure ? (d.exposure >= 1 ? `${d.exposure} s` : `1/${Math.round(1 / d.exposure)} s`) : '';
       const camera = [d.make, d.model].filter(Boolean).join(' ');
@@ -1545,22 +1553,6 @@
           }
         }
       }
-      // the faces of the photo (also none) approved as a whole: none comes or goes when
-      // faces are looked for again (not offered when every face is approved on its own:
-      // nothing left to approve)
-      const allOk = (d.faces || []).length > 0 && d.faces.every((f) => f.ok);
-      const approveBtn = !Account.can('user') || (it.k !== 1 && it.k !== 2) || (allOk && !d.facesMine) ? '' // photos and videos
-        : d.facesMine ? `<button type="button" class="btn ghost" data-unapprove aria-pressed="true" aria-label="${t('Bestätigung aufheben')}" title="${t('Bestätigung aufheben')}">${icon('check')}${t('Bestätigt')}</button>`
-          : `<button type="button" class="btn ghost" data-approve title="${t('Die Gesichter in diesem Bild sind vollständig (auch wenn keins da ist): keins kommt dazu oder fällt weg, wenn neu gesucht wird')}">${icon('check')}${t('Bestätigen')}</button>`;
-      const faces = (d.faces || []).map((f) => {
-        const per = f.person ? S.peopleById.get(f.person) : null;
-        const name = f.name || (per ? t('Unbenannt') : t('Unbekannt'));
-        const at = it.k === 2 ? `<small class="face-t" data-seek title="${t('Im Video zeigen')}">${icon('play', 'fill')}${fmtDur(f.t)}</small>` : '';
-        // a named face not approved yet: the tick to approve it at once (as on the picture)
-        const ok = this.tickable(f) ? `<button type="button" class="face-ok face-tick${f.ok ? ' on' : ''}" data-tick title="${f.ok ? t('Bestätigung aufheben') : t('Bestätigen')}" aria-pressed="${!!f.ok}">${icon('check')}</button>`
-          : f.ok ? `<span class="face-ok" title="${t('Bestätigt')}">${icon('check')}</span>` : '';
-        return `<a href="${f.person ? `#/person/${encodeURIComponent(f.person)}` : '#'}" data-face="${f.idx}"${ok ? ' class="ok"' : ''}><img src="${faceURL(it.id, f.idx, f.v)}" alt="">${ok}${esc(name)}${at}</a>`;
-      }).join('');
       const controls = ['vPlay', 'vFull', 'vLoop'].map((id) => document.getElementById(id));
       const faceButton = $('#vFaces');
       $('#viewControls').append(...controls, faceButton);
@@ -1574,11 +1566,7 @@
           ${d.geoPlace && d.geoPlace.toLowerCase() !== (d.place || '').toLowerCase() ? `<div class="muted">${t('Ort laut GPS')}: <a class="link" href="#/suche/${encodeURIComponent(`ort:"${d.geoPlace}"`)}">${esc(d.geoPlace)}</a></div>` : ''}
           ${d.gps ? `<div class="muted">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}${d.alt ? ` · ${Math.round(d.alt)} m` : ''}</div>` : ''}</div>
           ${d.gps ? `<div class="minimap" id="vMap"${this.mapOpen ? '' : ' hidden'}></div>` : ''}` : ''}
-        ${faces || Account.can('user') ? `<h3>${t('Personen')}</h3>
-          <div class="face-controls" role="group" aria-label="${t('Gesichter')}">
-            ${Account.can('user') ? `<button type="button" class="btn ghost" data-markface title="${t('Ein Gesicht selbst einrahmen, z.B. wenn es nicht erkannt wurde')}">${icon('face-plus')}${t('Markieren')}</button>` : ''}
-            ${approveBtn}
-          </div>${faces ? `<div class="faces">${faces}</div>` : ''}` : ''}
+        <div data-face-info></div>
         ${ai ? `<h3>${t('Beschreibung')} <span class="ai-badge" title="${t('Von einem KI-Modell geschrieben')}">${t('KI')}</span></h3>
           ${aiText ? `<div class="ai-desc">${aiText}</div>` : ''}
           ${aiTags.length ? `<div class="chips">${aiTags.map((k) => `<a class="chip" href="#/suche/${encodeURIComponent(k)}">${esc(k)}</a>`).join('')}</div>` : ''}
@@ -1600,8 +1588,7 @@
         <div class="kv">${icon('folder')}<div><a class="link" href="#/alben/${encodeURIComponent(d.album)}">${esc(d.album)}</a><div><code>${esc(d.path)}</code></div></div></div>
         <div class="kv">${icon('download')}<div><a class="link" href="/o/${it.id}?dl=1">${t('Original herunterladen')}</a>${d.mp4 ? ` · <a class="link" href="/v/${it.id}?h264=1&dl=1" title="${t('Für Geräte, die das Original nicht abspielen')}">${t('als MP4')}</a>` : ''} · <a class="link" href="/o/${it.id}" target="_blank" rel="noopener">${t('öffnen')}</a>${it.k === 2 ? '' : ` · <a class="link" href="/print/${it.id}?v=${it.v}" data-print>${t('drucken')}</a>`}</div></div>`;
       $('.view-controls', p).append(...controls);
-      $('.face-controls', p)?.prepend(faceButton);
-      faceButton.setAttribute('aria-pressed', this.showFaces);
+      this.renderFaceInfo();
       controls[0].setAttribute('aria-pressed', !!this.slideT);
       FS.sync();
       // the map: closed at first, the link next to "Ort" opens and closes it (kept for the next photos);
@@ -1624,24 +1611,61 @@
         mapBox.hidden = !this.mapOpen;
         drawMap();
       });
-      $('[data-markface]', p)?.addEventListener('click', () => this.markFace());
-      $('[data-approve]', p)?.addEventListener('click', () => this.approveFaces({ all: true, ok: true }));
-      $('[data-unapprove]', p)?.addEventListener('click', () => this.approveFaces({ all: true, ok: false }));
       $('[data-redesc]', p)?.addEventListener('click', () => window.SK?.redescribe?.([it.id]));
       $('[data-reocr]', p)?.addEventListener('click', () => window.SK?.rerecognize?.([it.id]));
       $('[data-respeech]', p)?.addEventListener('click', () => window.SK?.retranscribe?.([it.id]));
       $('[data-print]', p)?.addEventListener('click', (e) => { e.preventDefault(); printItem(it, d); });
+    },
+
+    // Update just this section. A save must not recreate the map, lose a
+    // note being typed or move the viewer to a different photo.
+    renderFaceInfo() {
+      const p = $('#vInfoPanel [data-face-info]');
+      if (!p || !this.showInfo || !this.detail) return;
+      const d = this.detail, it = this.it, rows = this.visibleFaces();
+      // the faces of the photo (also none) approved as a whole: none comes or goes when
+      // faces are looked for again (not offered when every face is approved on its own:
+      // nothing left to approve)
+      const allOk = rows.length > 0 && rows.every((f) => f.ok);
+      const approveBtn = rows.some((f) => f.saving) || !Account.can('user') || (it.k !== 1 && it.k !== 2) || (allOk && !d.facesMine) ? '' // photos and videos
+        : d.facesMine ? `<button type="button" class="btn ghost" data-unapprove aria-pressed="true" aria-label="${t('Bestätigung aufheben')}" title="${t('Bestätigung aufheben')}">${icon('check')}${t('Bestätigt')}</button>`
+          : `<button type="button" class="btn ghost" data-approve title="${t('Die Gesichter in diesem Bild sind vollständig (auch wenn keins da ist): keins kommt dazu oder fällt weg, wenn neu gesucht wird')}">${icon('check')}${t('Bestätigen')}</button>`;
+      const faces = rows.map((f) => {
+        if (f.saving) {
+          const pic = f.idx >= 0 ? faceURL(it.id, f.idx, f.v) : f.pic;
+          return `<a class="ok" aria-busy="true" title="${esc(t('Wird gespeichert …'))}">${pic ? `<img src="${esc(pic)}" alt="">` : icon('face')}<span class="face-ok">${icon('clock')}</span>${esc(f.name || t('Unbekannt'))}</a>`;
+        }
+        const per = f.person ? S.peopleById.get(f.person) : null;
+        const name = f.name || (per ? t('Unbenannt') : t('Unbekannt'));
+        const at = it.k === 2 ? `<small class="face-t" data-seek title="${t('Im Video zeigen')}">${icon('play', 'fill')}${fmtDur(f.t)}</small>` : '';
+        // a named face not approved yet: the tick to approve it at once (as on the picture)
+        const ok = this.tickable(f) ? `<button type="button" class="face-ok face-tick${f.ok ? ' on' : ''}" data-tick title="${f.ok ? t('Bestätigung aufheben') : t('Bestätigen')}" aria-pressed="${!!f.ok}">${icon('check')}</button>`
+          : f.ok ? `<span class="face-ok" title="${t('Bestätigt')}">${icon('check')}</span>` : '';
+        return `<a href="${f.person ? `#/person/${encodeURIComponent(f.person)}` : '#'}" data-face="${f.idx}"${ok ? ' class="ok"' : ''}><img src="${esc(f.pic || faceURL(it.id, f.idx, f.v))}" alt="">${ok}${esc(name)}${at}</a>`;
+      }).join('');
+      const faceButton = $('#vFaces');
+      $('#viewControls').append(faceButton);
+      p.innerHTML = `${faces || Account.can('user') ? `<h3>${t('Personen')}</h3>
+          <div class="face-controls" role="group" aria-label="${t('Gesichter')}">
+            ${Account.can('user') ? `<button type="button" class="btn ghost" data-markface title="${t('Ein Gesicht selbst einrahmen, z.B. wenn es nicht erkannt wurde')}">${icon('face-plus')}${t('Markieren')}</button>` : ''}
+            ${approveBtn}
+          </div>${faces ? `<div class="faces">${faces}</div>` : ''}` : ''}`;
+      $('.face-controls', p)?.prepend(faceButton);
+      faceButton.setAttribute('aria-pressed', this.showFaces);
+      $('[data-markface]', p)?.addEventListener('click', () => this.markFace());
+      $('[data-approve]', p)?.addEventListener('click', () => this.approveFaces({ all: true, ok: true }));
+      $('[data-unapprove]', p)?.addEventListener('click', () => this.approveFaces({ all: true, ok: false }));
       // a person: a tap opens the person (no person yet: asks for the name); a long press or
       // a right click opens the face's menu
       for (const a of $$('[data-face]', p)) {
-        const f = d.faces.find((x) => x.idx === +a.dataset.face);
+        const f = rows.find((x) => x.idx === +a.dataset.face);
         let longT = 0, press = null, held = false;
         a.onpointerdown = (e) => {
           held = false;
           if (e.pointerType === 'mouse') return;
           press = { x: e.clientX, y: e.clientY };
           clearTimeout(longT);
-          longT = setTimeout(() => { held = true; press = null; this.faceInfoMenu(a, f, e.clientX, e.clientY, true); }, 450);
+          longT = setTimeout(() => { if (!a.isConnected || this.it !== it) return; held = true; press = null; this.faceInfoMenu(a, f, e.clientX, e.clientY, true); }, 450);
         };
         a.onpointermove = (e) => { if (press && Math.abs(e.clientX - press.x) + Math.abs(e.clientY - press.y) > 8) { clearTimeout(longT); press = null; } };
         a.onpointerup = a.onpointercancel = () => { clearTimeout(longT); press = null; };
@@ -1729,9 +1753,10 @@
       $('#vFaces').setAttribute('aria-pressed', this.showFaces);
       this.el.classList.toggle('faces-on', this.showFaces);
       const d = this.detail;
-      if (this.showFaces && d) this.drawApproveAll(d);
-      if (!this.showFaces || !d?.faces?.length || (this.it.k !== 1 && this.it.k !== 2)) return;
-      let faces = d.faces;
+      if (!this.showFaces || !this.it || (this.it.k !== 1 && this.it.k !== 2)) return;
+      let faces = this.visibleFaces();
+      if (d && !faces.some((f) => f.saving)) this.drawApproveAll(d);
+      if (!faces.length) return;
       if (this.it.k === 2) { // a video: the faces of the frame it is paused at
         const v = $('video', this.media);
         if (!v || !v.paused) return;
@@ -1742,9 +1767,9 @@
       ov.className = 'v-faces';
       // a named face not approved yet gets a round tick beside its name to approve it at once; ticked,
       // it stays on this visit (to untick), and is gone once the photo is shown again
-      const tick = (f) => (this.tickable(f)
+      const tick = (f) => f.saving ? icon('clock') : (this.tickable(f)
         ? `<button type="button" class="v-tick${f.ok ? ' on' : ''}" data-tick="${f.idx}" title="${f.ok ? t('Bestätigung aufheben') : t('Bestätigen')}" aria-pressed="${!!f.ok}">${icon('check')}</button>` : '');
-      ov.innerHTML = faces.map((f) => `<div class="v-face ${f.name ? '' : 'unknown'}" data-idx="${f.idx}" style="left:${f.X * 100}%;top:${f.Y * 100}%;width:${f.W * 100}%;height:${f.H * 100}%"><span>${esc(f.name || (f.person ? t('Unbenannt') : '?'))}${tick(f)}</span></div>`).join('');
+      ov.innerHTML = faces.map((f) => `<div class="v-face ${f.name ? '' : 'unknown'}" data-idx="${f.idx}"${f.saving ? ' aria-busy="true"' : ''} style="left:${f.X * 100}%;top:${f.Y * 100}%;width:${f.W * 100}%;height:${f.H * 100}%"><span>${esc(f.name || (f.person ? t('Unbenannt') : '?'))}${tick(f)}</span></div>`).join('');
       this.media.appendChild(ov);
       this.placeTicks(ov);
       // the picture got another size (the details opened, the window): placed anew
@@ -1753,8 +1778,9 @@
       for (const b of $$('.v-face', ov)) {
         b.onclick = (e) => {
           e.stopPropagation();
+          if (b.hasAttribute('aria-busy')) return;
           const tk = e.target.closest('[data-tick]');
-          const f = d.faces.find((x) => x.idx === +b.dataset.idx);
+          const f = faces.find((x) => x.idx === +b.dataset.idx);
           if (tk) this.tickFace(f, tk);
           else this.namePop(b, f);
         };
@@ -1836,7 +1862,7 @@
       const it = this.it;
       // the last faces not approved yet: the photo is approved as a whole ("Alle bestätigen" is
       // not needed any more); taking one back takes that back too
-      if (req.ok && req.faces && !req.all && (this.detail?.faces || []).every((x) => x.ok || req.faces.includes(x.idx))) req = { ...req, all: true };
+      if (req.ok && req.faces && !req.all && this.visibleFaces().every((x) => !x.saving && (x.ok || req.faces.includes(x.idx)))) req = { ...req, all: true };
       const res = await post(`/api/faces/${it.id}/approve`, req).catch((e) => ({ error: e.message }));
       if (res.error) { toast(t('Fehler: {e}', { e: String(res.error).replace(/^\d{3} /, '') })); return false; }
       const msg = req.ok ? (req.all && !req.faces ? t('Gesichter bestätigt') : t('Gesicht bestätigt')) : t('Bestätigung aufgehoben');
@@ -1877,18 +1903,53 @@
       b.classList.add('flash');
     },
 
-    // the photo's details again after a change of its faces
+    // A GET started before a write finished can arrive after it. Never
+    // replace a confirmed label with that older snapshot, even after swiping.
+    faceRevision: 0,
+    async readDetail(it, opts) {
+      for (;;) {
+        const revision = this.faceRevision;
+        const d = await api(`/api/item/${it.id}`, opts);
+        if (this.it !== it || !this.open_ || revision === this.faceRevision) return d;
+      }
+    },
+
+    faceWrites: new Set(),
+    nextFace: -1,
+    visibleFaces() {
+      const faces = [...(this.detail?.faces || [])];
+      for (const edit of this.faceWrites) {
+        if (edit.item !== this.it.id) continue;
+        // A concurrent detail fetch can see an addition before its POST
+        // returns the index. The server stores box coordinates as float32.
+        const i = edit.idx >= 0 ? faces.findIndex((f) => f.idx === edit.idx)
+          : faces.findIndex((f) => f.manual && f.idx >= edit.firstNew &&
+            ['X', 'Y', 'W', 'H', 't'].every((k) => Math.fround(edit[k]) === Math.fround(f[k] || 0)));
+        if (i >= 0) faces[i] = edit;
+        else faces.push(edit);
+      }
+      return faces;
+    },
+
+    // The full people list is independent of the face boxes in the viewer.
     async refreshItem(it) {
-      await loadPeople();
-      // a person's page filtered by approval is shown anew once the viewer is closed (the items
-      // are loaded again meanwhile; while closed, scheduleReload shows them anew)
-      if (route.view === 'person' && this.open_ && store.get('person-approved', 'all') !== 'all') S.personStale = true;
-      const d = await api(`/api/item/${it.id}`);
-      if (this.it !== it) return;
-      this.detail = d;
-      this.renderInfo();
-      this.drawFaces();
+      syncPending();
       scheduleReload();
+      if (route.view === 'person' && this.open_ && store.get('person-approved', 'all') !== 'all') S.personStale = true;
+      // A newer save starts its own refresh, so drop older replies
+      // even if the viewer moved away and back to the same photo.
+      const revision = ++this.faceRevision, current = this.it;
+      if (!this.open_ || current?.id !== it.id) return;
+      const d = await api(`/api/item/${it.id}`, { quiet: true });
+      if (!this.open_ || this.it !== current || revision !== this.faceRevision) return;
+      if (!this.detail) {
+        this.detail = d;
+        this.renderInfo();
+      } else {
+        for (const k of ['faces', 'facesOK', 'facesMine', 'faceRedo']) this.detail[k] = d[k];
+        this.renderFaceInfo();
+      }
+      this.drawFaces();
     },
 
     // names a face: '' not this person (no person: hidden), '-' not a face (can be undone).
@@ -1902,39 +1963,87 @@
         store.set('names-used', Object.fromEntries(used));
       }
       // failed (the server busy or away): once more with a tap, as long as the photo is still shown
-      const failed = (e) => toast(t('Fehler: {e}', { e: String(e).replace(/^\d{3} /, '') }), t('Erneut versuchen'),
-        () => { if (face.multi || this.it === it) this.saveFace(face, name); }, 10000);
+      const sameTarget = () => face.multi
+        ? face.multi.chip.isConnected && !face.multi.chip.disabled
+        : this.open_ && this.it?.id === it.id && (face.add || !this.visibleFaces().some((f) => f.idx === face.idx && f.saving));
+      const failed = (e) => {
+        const msg = t('Fehler: {e}', { e: String(e).replace(/^\d{3} /, '') });
+        if (!sameTarget()) { toast(name && name !== '-' ? `${name} · ${msg}` : msg); return; }
+        toast(msg, t('Erneut versuchen'), () => { if (sameTarget()) this.saveFace(face, name); }, 10000);
+      };
       if (face.multi) { // a person in all photos of a selection
-        const m = face.multi;
+        const m = face.multi, chip = m.chip, seq = SelPeople.seq;
+        const showName = (text, saving) => {
+          if (!chip.isConnected || seq !== SelPeople.seq) return;
+          const label = $('span', chip);
+          label.textContent = text || t('Unbenannt');
+          label.classList.toggle('unnamed', !text);
+          chip.disabled = saving;
+          if (saving) chip.setAttribute('aria-busy', 'true');
+          else chip.removeAttribute('aria-busy');
+        };
+        const rename = name && name !== '-';
+        if (rename) showName(name, true);
         const res = await post(`/api/items/people/${encodeURIComponent(m.person)}`, { ids: m.ids, name }).catch((e) => ({ error: e.message }));
-        if (res.error) { failed(res.error); return; }
+        if (res.error) {
+          if (rename) showName(face.name, false);
+          failed(res.error);
+          return;
+        }
         pendingName(name);
         const faces = pl(res.n, '{n} Gesicht', '{n} Gesichter');
         const msg = name === '-' ? pl(res.n, '{n} Gesicht entfernt', '{n} Gesichter entfernt')
           : name ? t('{faces} als {name} gespeichert', { faces, name })
             : face.name ? t('{faces}: nicht {name}', { faces, name: face.name }) : t('{faces} ausgeblendet', { faces });
-        const after = async () => { await loadPeople(); scheduleReload(); SelPeople.load(); };
-        toast(msg, t('Rückgängig'), async () => { await post('/api/faces/labels', { labels: res.undo }); await after(); toast(t('Wiederhergestellt')); });
-        await after();
+        const after = () => { SelPeople.load(); syncPending(); scheduleReload(); };
+        toast(msg, t('Rückgängig'), async () => { await post('/api/faces/labels', { labels: res.undo }); after(); toast(t('Wiederhergestellt')); });
+        after();
         return;
       }
-      if (face.add) {
-        const b = face.box;
-        toast(t('Wird gespeichert …'));
-        const res = await post(`/api/face/${it.id}/add`, { X: b.x, Y: b.y, W: b.w, H: b.h, t: face.t || 0, name }).catch((e) => ({ error: e.message }));
+      if (!it || !this.open_) return;
+      if (!face.add && (!name || name === '-')) {
+        const res = await post(`/api/face/${it.id}/${face.idx}`, { name }).catch((e) => ({ error: e.message }));
         if (res.error) { failed(res.error); return; }
-        pendingName(name, it.id, res.idx);
-        toast(name ? t('Als {name} gespeichert', { name }) : t('Gesicht markiert'));
+        if (name === '-') toast(t('Kein Gesicht'), t('Rückgängig'), async () => { await post('/api/faces/labels', { labels: res.undo }); await this.refreshItem(it); });
+        else toast(t('Entfernt'));
         await this.refreshItem(it);
         return;
       }
-      const res = await post(`/api/face/${it.id}/${face.idx}`, { name }).catch((e) => ({ error: e.message }));
-      if (res.error) { failed(res.error); return; }
-      pendingName(name, it.id, face.idx);
-      if (name === '-') {
-        toast(t('Kein Gesicht'), t('Rückgängig'), async () => { await post('/api/faces/labels', { labels: res.undo }); await this.refreshItem(it); });
-      } else toast(name ? t('Als {name} gespeichert', { name }) : t('Entfernt'));
-      await this.refreshItem(it);
+
+      // An addition has no server index yet. Negative indices and the
+      // local crop belong only to the preview and never go to an API.
+      const box = face.add && { X: face.box.x, Y: face.box.y, W: face.box.w, H: face.box.h, t: face.t || 0 };
+      const preview = box ? {
+        ...box, manual: true, idx: this.nextFace--, pic: face.pic,
+        firstNew: 1 + Math.max(-1, ...(this.detail?.faces || []).map((f) => f.idx)),
+      } : face;
+      const person = name && S.people.find((p) => p.name === name)?.id;
+      const edit = { ...preview, item: it.id, name, person, saving: true };
+      this.faceWrites.add(edit);
+      if (box) this.showFaces = true;
+      this.renderFaceInfo();
+      this.drawFaces();
+      const res = await post(`/api/face/${it.id}/${box ? 'add' : face.idx}`, { ...box, name }, { quiet: true }).catch((e) => ({ error: e.message }));
+      this.faceWrites.delete(edit);
+      const here = this.open_ && this.it?.id === it.id;
+      if (res.error) {
+        if (here) { this.renderFaceInfo(); this.drawFaces(); }
+        failed(res.error);
+        return;
+      }
+      const idx = box ? res.idx : face.idx;
+      if (here && this.detail) {
+        // Keep the accepted change even if reloading the details fails.
+        const faces = this.detail.faces ||= [];
+        const row = { ...edit, saving: false, idx, ok: true };
+        const i = faces.findIndex((f) => f.idx === idx);
+        if (i < 0) faces.push(row); else faces[i] = row;
+        this.renderFaceInfo();
+        this.drawFaces();
+      }
+      pendingName(name, it.id, idx);
+      if (here) toast(name ? t('Als {name} gespeichert', { name }) : t('Gesicht markiert'));
+      await this.refreshItem(it).catch(() => {});
     },
 
     // draws a box around a face by hand (a paused video: on its frame). The box can then be
@@ -2456,8 +2565,8 @@
       // a found face has its features already. Meanwhile the list is there as always.
       const it = this.it, state = $('.np-sugstate', pop);
       const ask = () => (m || !list || !it ? null
-        : face.add ? post(`/api/face/${it.id}/suggest`, { X: face.box.x, Y: face.box.y, W: face.box.w, H: face.box.h, t: face.t || 0 })
-          : face.idx != null ? api(`/api/face/${it.id}/${face.idx}/suggest`) : null);
+        : face.add ? post(`/api/face/${it.id}/suggest`, { X: face.box.x, Y: face.box.y, W: face.box.w, H: face.box.h, t: face.t || 0 }, { quiet: true })
+          : face.idx != null ? api(`/api/face/${it.id}/${face.idx}/suggest`, { quiet: true }) : null);
       // the face service away: saving works all the same (the features come later in the
       // background), only the suggestions are missing; asked again with a tap
       const showState = (text, retry = false) => {
@@ -3889,12 +3998,12 @@
       if (route.view !== 'personen') return;
       const info = S.peopleInfo;
       const named = S.people.filter((p) => p.name), unnamed = S.people.filter((p) => !p.name);
-      let banner = '';
+      let banner = '', progress = '';
       const settings = `<a class="link" href="/setup">${t('Einstellungen')}</a>`;
       if (S.config.faces === 'off') banner = `<div class="banner">${icon('info')}<div>${t('Gesichtserkennung ist ausgeschaltet. Sie läuft in einem eigenen Container; einschalten unter {link}.', { link: `<a class="link" href="/setup">${t('Einstellungen → Gesichter')}</a>` })}</div></div>`;
       else if (!info.detection) banner = `<div class="banner">${icon('info')}<div>${t('Die Gesichtserkennung antwortet nicht')}${info.error ? `: ${esc(info.error)}` : ''}. ${t('Läuft der Container?')} ${settings}</div></div>`;
       else if (!info.recognition) banner = `<div class="banner">${icon('info')}<div>${t('{n} Fotos auf Gesichter geprüft. Zum {b} fehlt der Gesichtserkennung das Modell {m}.', { n: num(info.faces), b: `<b>${t('Gruppieren nach Personen')}</b>`, m: '<code>face_recognition_sface_2021dec.onnx</code>' })}</div></div>`;
-      else if (info.faceTodo > info.faces) banner = `<div class="banner">${icon('info')}<div>${t('Gesichter werden noch gesucht ({a} von {b}). Die Gruppen werden laufend besser.', { a: num(info.faces), b: num(info.faceTodo) })}</div></div>`;
+      else if (info.faceTodo > info.faces) progress = t('Gesichter werden noch gesucht ({a} von {b}). Die Gruppen werden laufend besser.', { a: num(info.faces), b: num(info.faceTodo) });
       const card = (p) => `<a class="person" href="#/person/${encodeURIComponent(p.id)}"><span class="face"><img src="${faceURL(p.cover.item, p.cover.idx)}" alt="" loading="lazy"></span>
         <b class="${p.name ? '' : 'unnamed'}">${esc(p.name || t('Name hinzufügen'))}</b><span>${pl(p.count, '{n} Foto', '{n} Fotos')}</span></a>`;
       // which groups show, switched like the kinds of a gallery: with names, without, hidden
@@ -3902,12 +4011,35 @@
       const kinds = [['named', 'Mit Namen', 'people'], ['unnamed', 'Ohne Namen', 'face'], ...(user ? [['hidden', 'Ausgeblendet', 'eye-off']] : [])];
       const show = new Set(store.get('people-show', ['named', 'unnamed']).filter((k) => kinds.some(([x]) => x === k)));
       if (!show.size) show.add('named');
-      view.innerHTML = `<div class="head"><div><h1>${t('Personen')}</h1><div class="sub">${t('{a} mit Namen · {b} ohne Namen', { a: pl(named.length, '{n} Person', '{n} Personen'), b: pl(unnamed.length, '{n} Gruppe', '{n} Gruppen') })}</div></div>
-        <div class="tools people-tools"><input type="search" class="filter-in" id="peopleFilter" placeholder="${t('Person filtern …')}" aria-label="${t('Person filtern …')}">${Quick.button()}${cardTools('people', [['count', 'Meiste Fotos'], ['name', 'Name']])}<div class="kindset" role="group" aria-label="${t('Anzeigen')}">${kinds.map(([k, l, ic]) =>
+      view.innerHTML = `<div class="head"><div><div class="people-title"><h1>${t('Personen')}</h1>
+          ${progress ? `<button type="button" class="scan-info" aria-label="${esc(t('Fortschritt'))}" aria-expanded="false" aria-controls="scanProgress" aria-describedby="scanProgress">${icon('info')}</button>
+            <div id="scanProgress" role="tooltip" hidden>${esc(progress)}</div>` : ''}</div>
+          <div class="sub">${t('{a} mit Namen · {b} ohne Namen', { a: pl(named.length, '{n} Person', '{n} Personen'), b: pl(unnamed.length, '{n} Gruppe', '{n} Gruppen') })}</div></div>
+        <div class="tools people-tools">${Quick.button()}<input type="search" class="filter-in" id="peopleFilter" placeholder="${t('Person filtern …')}" aria-label="${t('Person filtern …')}">${cardTools('people', [['count', 'Meiste Fotos'], ['name', 'Name']])}<div class="kindset" role="group" aria-label="${t('Anzeigen')}">${kinds.map(([k, l, ic]) =>
           `<button data-pshow="${k}" class="${show.has(k) ? 'on' : ''}" aria-pressed="${show.has(k)}" title="${t('{x} zeigen oder ausblenden', { x: t(l) })}">${icon(ic)}<span>${t(l)}</span></button>`).join('')}</div></div></div>
         ${banner}<div data-psec></div>
         ${!S.people.length && info.recognition ? `<div class="empty">${icon('people')}<h2>${t('Noch keine Personen')}</h2><p>${t('Die Gesichtssuche läuft im Hintergrund.')}</p></div>` : ''}`;
       const sec = $('[data-psec]', view), filter = $('#peopleFilter', view);
+      const infoButton = $('.scan-info', view);
+      if (infoButton) {
+        const tip = $('#scanProgress', view);
+        let pinned = false;
+        const showTip = (open) => {
+          tip.hidden = !open;
+          infoButton.setAttribute('aria-expanded', String(open));
+        };
+        const dismiss = () => { pinned = false; showTip(false); };
+        infoButton.onpointerenter = (e) => { if (e.pointerType === 'mouse') showTip(true); };
+        infoButton.onpointerleave = () => { if (!pinned) showTip(false); };
+        infoButton.onfocus = () => { if (infoButton.matches(':focus-visible')) showTip(true); };
+        infoButton.onblur = dismiss;
+        infoButton.onclick = () => {
+          infoButton.focus({ preventScroll: true });
+          pinned = !pinned;
+          showTip(pinned);
+        };
+        infoButton.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); dismiss(); } };
+      }
       filter.oninput = () => draw();
       let hidden = null; // loaded when first shown
       const draw = async () => {
