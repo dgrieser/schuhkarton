@@ -445,20 +445,30 @@ func (l *Library) mediaTodo(ctx context.Context, jobs ...string) (thumbs, previe
 // scanFaces finds the faces of one photo or video; false when ctx ended
 // first (it is scanned again later).
 func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
+	_ = l.runFaceScan(ctx, it, false)
+	return ctx.Err() == nil
+}
+
+// An explicit check reports errors to the queue and keeps the previous
+// detections on failure, even for an image with no prior background scan.
+func (l *Library) runFaceScan(ctx context.Context, it *Item, explicit bool) error {
 	if ctx.Err() != nil {
-		return false
+		return ctx.Err()
 	}
-	if l.unreadable(it) != nil {
-		return true // left out since the list was made: scanned once it is tried again
+	if err := l.unreadable(it); err != nil {
+		return err
 	}
 	// one search per photo at a time (the media job, and turning a photo in a
 	// quick round): both write the same crop files
-	sem, _ := l.faceScans.LoadOrStore(it.ID, make(chan struct{}, 1))
+	l.mu.RLock()
+	id := it.ID
+	l.mu.RUnlock()
+	sem, _ := l.faceScans.LoadOrStore(id, make(chan struct{}, 1))
 	select {
 	case sem.(chan struct{}) <- struct{}{}:
 		defer func() { <-sem.(chan struct{}) }()
 	case <-ctx.Done():
-		return false
+		return ctx.Err()
 	}
 	l.mu.RLock()
 	key := it.key
@@ -468,11 +478,11 @@ func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
 	// crops first under a name of their own: faces marked by hand or
 	// labeled keep their index and crop, found ones move to where they end up
 	tmp := prefix + "-new"
-	labeled := l.people.labeled(it.ID, false)
+	labeled := l.people.labeled(id, false)
 	twinsCleared := false
 	want := faceGenWant(l.FaceStatus(), it)
 	l.mu.RLock()
-	redo := it.FaceRedo // looked at again (RethinkFaces); approving meanwhile calls it off
+	redo := explicit || it.FaceRedo // looked at again (RethinkFaces); approving meanwhile calls it off
 	l.mu.RUnlock()
 	var faces []Face
 	var err error
@@ -482,15 +492,18 @@ func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
 		faces, err = l.faces.detect(ctx, l, it, tmp, want&genExtra != 0)
 	}
 	if err != nil {
+		if explicit {
+			return err
+		}
 		if ctx.Err() != nil {
-			return false
+			return ctx.Err()
 		}
 		if l.unreadable(it) != nil {
-			return true // the share hangs on it: scanned once it is tried again
+			return err // the share hangs on it: scanned once it is tried again
 		}
 		l.logf("faces %s: %v", it.Rel, err)
 		if isTransient(err) {
-			return true // container unreachable: try again on the next pass
+			return err // container unreachable: try again on the next pass
 		}
 		if redo { // looked at again: what was found before stays
 			l.mu.Lock()
@@ -502,7 +515,7 @@ func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
 				}
 			}
 			l.markDirty()
-			return true
+			return err
 		}
 		faces = nil
 	}
@@ -532,7 +545,7 @@ func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
 		}
 	}
 	l.mu.Lock()
-	if it.key != key {
+	if it.key != key || it.ID != id || l.byID[id] != it {
 		// turned or cropped while it ran: the boxes are of the picture before;
 		// looked for again on the next pass
 		l.mu.Unlock()
@@ -541,7 +554,7 @@ func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
 				os.Remove(c)
 			}
 		}
-		return true
+		return fmt.Errorf("Foto wurde inzwischen geändert")
 	}
 	approved := it.FacesOK
 	labeled = l.people.labeled(it.ID, false) // under l.mu: names given (or faces put aside) while the search ran count too
@@ -578,7 +591,23 @@ func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
 			}
 		}
 	}
-	merged, place, cover := mergeFacesOpt(it.Faces, faces, labeled, l.people.threshNew, it.Kind == Photo)
+	// A rejection belongs to the region, including when a different
+	// model sees it or several results overlap it. Preserve crop indices.
+	var skip map[int]bool
+	if len(labeled) > 0 {
+		skip = make(map[int]bool)
+		for i, f := range faces {
+			if l.rejectedDetection(it, f) {
+				skip[i] = true
+			}
+		}
+		for i, f := range extra {
+			if l.rejectedDetection(it, f) {
+				extra[i].Emb, extra[i].Emb2 = nil, nil
+			}
+		}
+	}
+	merged, place, cover := mergeFacesOpt(it.Faces, faces, labeled, l.people.threshNew, it.Kind == Photo, skip)
 	if approved {
 		n := len(it.Faces)
 		merged = merged[:n:n]
@@ -696,7 +725,7 @@ func (l *Library) scanFaces(ctx context.Context, it *Item) bool {
 	}
 	l.applyMetaFaces(it) // names from the file's metadata (a new cache)
 	l.markDirty()
-	return true
+	return nil
 }
 
 // ItemFaces returns a copy of the faces of an item.

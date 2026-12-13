@@ -238,3 +238,20 @@ func leftover(old []Face, labeled map[int]bool, place []int) []int {
 	}
 	return out
 }
+
+// rejectedDetection matches the closest region in this frame, regardless
+// of the embeddings: a pattern is not a person. Keep a better match to a
+// neighbouring face. Automatic twins and missed detections can come back.
+// Caller holds l.mu.
+func (l *Library) rejectedDetection(it *Item, candidate Face) bool {
+	best, rejected := float32(.4), false
+	for i, old := range it.Faces {
+		if old.Missing || old.Twin || old.Cut() || !sameFrame(candidate, old) {
+			continue
+		}
+		if overlap := boxIoU(candidate, old); overlap > best {
+			best, rejected = overlap, l.IsNoFace(it.ID, i)
+		}
+	}
+	return rejected
+}

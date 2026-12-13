@@ -579,7 +579,7 @@ func encodeJPEG(img image.Image, q int) ([]byte, error) {
 // place[i] is the index found face i got, -1 when it was dropped (for
 // moving its crop).
 func mergeFaces(old, found []Face, labeled map[int]bool, same float32) (out []Face, place []int) {
-	out, place, _ = mergeFacesOpt(old, found, labeled, same, false)
+	out, place, _ = mergeFacesOpt(old, found, labeled, same, false, nil)
 	return out, place
 }
 
@@ -588,13 +588,13 @@ func mergeFaces(old, found []Face, labeled map[int]bool, same float32) (out []Fa
 // faces found are matched to faces of other moments too, and fill in their
 // embeddings: they keep the first fit).
 func mergeFacesPhoto(old, found []Face, labeled map[int]bool, same float32) (out []Face, place []int) {
-	out, place, _ = mergeFacesOpt(old, found, labeled, same, true)
+	out, place, _ = mergeFacesOpt(old, found, labeled, same, true, nil)
 	return out, place
 }
 
 // mergeFacesOpt is mergeFaces (oneToOne: mergeFacesPhoto); cover tells for
 // each face found the old face that took it in (-1: none).
-func mergeFacesOpt(old, found []Face, labeled map[int]bool, same float32, oneToOne bool) (out []Face, place, cover []int) {
+func mergeFacesOpt(old, found []Face, labeled map[int]bool, same float32, oneToOne bool, skip map[int]bool) (out []Face, place, cover []int) {
 	cover = make([]int, len(found))
 	for i := range cover {
 		cover[i] = -1
@@ -606,7 +606,7 @@ func mergeFacesOpt(old, found []Face, labeled map[int]bool, same float32, oneToO
 		keep[i] = rescanKept(f, labeled[i])
 		kept = kept || keep[i]
 	}
-	if !kept {
+	if !kept && len(skip) == 0 {
 		for i := range place {
 			place[i] = i
 		}
@@ -632,6 +632,9 @@ func mergeFacesOpt(old, found []Face, labeled map[int]bool, same float32, oneToO
 	}
 	var fits []fit
 	for i, f := range found {
+		if skip[i] {
+			continue
+		}
 		for j, o := range old {
 			if v := boxIoU(f, o); sameFrame(f, o) && v > 0.4 && !twoPeople(f, o, same) {
 				fits = append(fits, fit{i, j, v})
@@ -660,6 +663,9 @@ func mergeFacesOpt(old, found []Face, labeled map[int]bool, same float32, oneToO
 	var fresh []int // found faces that are none of the kept ones
 	for i, f := range found {
 		place[i] = -1
+		if skip[i] {
+			continue
+		}
 		covered := false
 		for j := range out {
 			m := &out[j]

@@ -45,18 +45,77 @@ func TestEventEditsAndNewImports(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.loadEvents()
+	if links := l.EventLinks(items[5].ID); len(links) != 1 || links[0].ID != g.ID || links[0].Title != title || len(l.EventLinks(items[1].ID)) != 0 {
+		t.Fatalf("viewer links after edit and reload: %+v", links)
+	}
 	items[4].Taken += 100000
 	after := rebuild()
 	if g.ID != after.ID || after.Title != title || len(after.Items) != 5 || slices.Contains(after.Items, items[1].ID) || !slices.Contains(after.Items, items[4].ID) || !slices.Contains(after.Items, items[5].ID) {
 		t.Fatal(after)
 	}
+	if len(l.EventLinks(items[4].ID)) != 1 {
+		t.Fatal("no viewer link for late import")
+	}
 	if err := l.EditEvent(g.ID, EventEdit{Delete: true}); err != nil {
 		t.Fatal(err)
+	}
+	if len(l.EventLinks(items[4].ID)) != 0 {
+		t.Fatal("viewer link after deletion")
 	}
 	l.loadEvents()
 	f, err := l.groupEvents(context.Background(), l.events.file)
 	if err != nil || len(f.Groups) != 0 || len(l.Items()) != 6 {
 		t.Fatalf("deleted event came back or files lost: %+v", f)
+	}
+}
+
+func TestMergeEvents(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg", "i.jpg")
+	var ids []string
+	items := l.Items()
+	for i, it := range items {
+		it.Taken, it.TakenSrc = 1600000000-int64(i)*120, "exif"
+		ids = append(ids, it.ID)
+	}
+	items[2].Kind = Video
+	items[8].Taken -= 100000
+	old := eventFile{Groups: []eventRecord{
+		{Event: Event{"first", "First", ids[:2]}, Removed: []string{ids[2], ids[6]}},
+		{Event: Event{"second", "Second", ids[1:4]}, Added: ids[1:2]},
+		{Event: Event{"third", "Third", []string{ids[4], ids[5], ids[8]}}, Added: ids[8:]},
+		{Event: Event{"other", "Other", ids[8:]}, Custom: true},
+	}, Cuts: flags([]string{ids[2], ids[4]})}
+	if err := l.publishEvents(old); err != nil {
+		t.Fatal(err)
+	}
+	rev := l.events.revision
+	for _, bad := range [][]string{{"first"}, {"first", "first"}, {"first", "missing"}} {
+		if _, err := l.MergeEvents(bad, "Title"); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	selected := []string{"third", "first", "second"}
+	if _, err := l.MergeEvents(selected, "  "); err == nil || rev != l.events.revision {
+		t.Fatal("invalid merge accepted or published")
+	}
+	got, err := l.MergeEvents(selected, "  Unser  Kongress ")
+	want := append(slices.Clone(ids[:6]), ids[8])
+	if err != nil || got.ID != "third" || got.Title != "Unser Kongress" || !slices.Equal(got.Items, want) {
+		t.Fatalf("merged %+v, %v", got, err)
+	}
+	l.loadEvents()
+	if links := l.EventLinks(ids[2]); len(links) != 1 || links[0].ID != got.ID || len(l.EventLinks(ids[8])) != 2 {
+		t.Fatalf("viewer links after merge: %v", links)
+	}
+	// A later import joins the merged event even with old model cuts.
+	f, err := l.groupEvents(context.Background(), l.events.file)
+	if err != nil || len(f.Groups) != 2 || f.Groups[1].ID != "other" {
+		t.Fatalf("regrouped %+v, %v", f, err)
+	}
+	g := f.Groups[0]
+	if !g.Custom || g.Title != got.Title || !slices.Equal(g.Added, ids[8:]) || !slices.Equal(g.Removed, ids[6:7]) ||
+		!slices.Equal(g.Items, slices.Insert(want, 6, ids[7])) {
+		t.Fatalf("lost membership or overrides: %+v", g)
 	}
 }
 

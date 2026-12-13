@@ -50,6 +50,19 @@ func decode(t *testing.T, s string) map[string]any {
 	return m
 }
 
+func TestMergeEventsAPI(t *testing.T) {
+	f, _ := photoFixture(t)
+	const path = "/api/events/merge"
+	const body = `{"ids":["first","second"],"title":"Ausflug"}`
+	if got := f.do("POST", path, body, "").Code; got != 401 {
+		t.Errorf("anonymous merge: %d", got)
+	}
+	ben := f.login("Ben", "user-pass")
+	if got := f.do("POST", path, body, ben); got.Code != 400 || !strings.Contains(got.Body.String(), "Ereignis nicht gefunden") {
+		t.Errorf("missing sources: %d %s", got.Code, got.Body.String())
+	}
+}
+
 // Every account deletes into the trash and sees what it deleted; admins see
 // all. Emptying only hides: the file stays until the days are over.
 func TestTrashAPI(t *testing.T) {
@@ -156,5 +169,22 @@ func TestDupesAPIForAdmins(t *testing.T) {
 	}
 	if got := f.do("POST", "/api/admin/dupes/resolve", `{"groups":[]}`, ben).Code; got != 403 {
 		t.Errorf("resolve for a user: %d", got)
+	}
+}
+
+func TestSinglePhotoFaceCheck(t *testing.T) {
+	f, id := photoFixture(t)
+	path := "/api/faces/" + id + "/check"
+	if got := f.do("POST", path, "{}", f.login("Ben", "user-pass")).Code; got != 403 {
+		t.Errorf("user check: %d", got)
+	}
+	admin := f.login("Anna", "admin-pass")
+	if got := f.do("POST", "/api/faces/no-photo/check", "{}", admin).Code; got != 400 {
+		t.Errorf("missing photo: %d", got)
+	}
+	// No backend configured in the fixture. The queue must report failure.
+	got := decode(t, f.do("POST", path, "{}", admin).Body.String())
+	if got["state"] != "failed" || got["ok"] != false || got["op"] == nil {
+		t.Fatalf("unavailable detector: %+v", got)
 	}
 }

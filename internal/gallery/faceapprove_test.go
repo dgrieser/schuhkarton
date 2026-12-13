@@ -2,6 +2,7 @@ package gallery
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -201,4 +202,127 @@ func TestApprovalUndoAndQueued(t *testing.T) {
 	if len(l.ItemFaces(a)) != 2 || a.FaceRedo || l.IsNoFace(a.ID, 1) {
 		t.Errorf("approved photo changed: %+v", l.ItemFaces(a))
 	}
+}
+
+type checkDetector struct {
+	listFaces
+	detected []string
+	fail     bool
+}
+
+func (f *checkDetector) probe() FaceInfo {
+	return FaceInfo{Mode: "fake", Detection: true, Recognition: true, Aura: true, Extra: true}
+}
+func (f *checkDetector) detect(ctx context.Context, l *Library, it *Item, prefix string, extra bool) ([]Face, error) {
+	f.detected = append(f.detected, it.ID)
+	if f.fail {
+		return nil, errors.New("offline")
+	}
+	return f.listFaces.detect(ctx, l, it, prefix, extra)
+}
+
+func TestCheckPhotoFaces(t *testing.T) {
+	l, _ := testLib(t, "subject.jpg", "reference.jpg", "other.jpg")
+	a, b, c := byRel(l, "subject.jpg"), byRel(l, "reference.jpg"), byRel(l, "other.jpg")
+	box := func(x float32) Face { return Face{X: x, Y: .2, W: .16, H: .2, Score: .99, Emb: []float32{1, 0}} }
+	approved, manual := box(.05), box(.28)
+	approved.OK = true
+	manual.Manual = true
+	a.Faces = []Face{approved, manual, box(.5)}
+	a.Faces[2].Hint = "Old"
+	a.W, a.H = 1000, 800
+	b.Faces = []Face{box(.2)}
+	c.Faces = []Face{box(.3)}
+	c.Faces[0].Hint = "Unchanged"
+	for _, it := range l.Items() {
+		it.FacesDone = true
+	}
+	fake := &checkDetector{}
+	fake.found = []Face{box(.5), box(.8)}
+	fake.found[1].Emb = []float32{0, 1}
+	l.faces = fake
+	if _, err := l.LabelFace(b.ID, 0, "Ada"); err != nil {
+		t.Fatal(err)
+	}
+	// Keep confirmed faces separate from the open match.
+	if _, err := l.LabelFace(a.ID, 0, "Bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.LabelFace(a.ID, 1, "Cy"); err != nil {
+		t.Fatal(err)
+	}
+	op, err := l.Enqueue(OpCheckFaces, "test", true, CheckFacesArgs{IDs: []string{a.ID}})
+	if err != nil || op.State != "done" {
+		t.Fatalf("queued check %+v %v", op, err)
+	}
+	if len(fake.detected) != 1 || fake.detected[0] != a.ID || c.Faces[0].Hint != "Unchanged" {
+		t.Fatal("another photo changed")
+	}
+	if len(a.Faces) != 4 || !a.Faces[0].OK || !a.Faces[1].Manual || a.Faces[2].Hint != "Ada" || a.Faces[2].OK {
+		t.Fatalf("unexpected result %+v", a.Faces)
+	}
+	fake.fail = true
+	if err := l.checkPhotoFaces(a.ID); err == nil || len(a.Faces) != 4 {
+		t.Fatal("detector error not preserved")
+	}
+	if _, err := l.ApproveFaces(a.ID, nil, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.checkPhotoFaces(a.ID); err == nil || len(fake.detected) != 2 {
+		t.Fatal("whole photo approval ignored")
+	}
+}
+
+func TestRejectedRegionAcrossDetectorsAndRestart(t *testing.T) {
+	root := t.TempDir()
+	writeTestJPEG(t, root+"/photo.jpg", 40, 30)
+	opt := Options{Roots: []Root{{Name: "B", Path: root}}, CacheDir: t.TempDir(), Workers: 1}
+	l, err := Open(opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a := byRel(l, "photo.jpg")
+	rejected := Face{X: .1, Y: .1, W: .2, H: .2, Score: .8, Emb: []float32{1, 0}}
+	a.Faces = []Face{rejected}
+	a.FacesDone = true
+	if _, err := l.LabelFace(a.ID, 0, labelNoFace); err != nil {
+		t.Fatal(err)
+	}
+	// A shifted detection, a duplicate and a second model disagreeing about
+	// the embedding must all respect the same explicit rejection.
+	shifted := rejected
+	shifted.X += .025
+	shifted.Emb = []float32{0, 1}
+	second := shifted
+	second.Src = "retina"
+	second.Emb2 = quant2([]float32{0, 1})
+	other := shifted
+	other.X = .55
+	fake := &checkDetector{}
+	fake.found = []Face{shifted, rejected, second, other}
+	check := func(l *Library) {
+		t.Helper()
+		l.faces = fake
+		if err := l.checkPhotoFaces(a.ID); err != nil {
+			t.Fatal(err)
+		}
+		it := l.Get(a.ID)
+		if len(it.Faces) != 2 || !l.IsNoFace(it.ID, 0) || it.Faces[1].X != other.X || l.IsNoFace(it.ID, 1) {
+			t.Fatalf("rejection or neighbouring face lost: %+v", it.Faces)
+		}
+		if len(it.Extra) != 1 || it.Extra[0].Emb != nil || it.Extra[0].Emb2 != nil {
+			t.Fatal("second detector could bring a rejection back")
+		}
+	}
+	check(l)
+	l.Close()
+	again, err := Open(opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	check(again)
 }
