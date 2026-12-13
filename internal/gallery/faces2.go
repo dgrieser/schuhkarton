@@ -384,7 +384,7 @@ func (l *Library) promoteExtras(force bool) bool {
 				continue // scanned anew meanwhile
 			}
 			f := it.Extra[m.i]
-			if used[m.name] { // a person once per picture: left waiting
+			if l.rejectedDetection(it, f) || used[m.name] { // also check rejections made after detection
 				continue
 			}
 			used[m.name] = true

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -43,11 +44,37 @@ type eventFile struct {
 	Dismissed map[string]bool
 	Cuts      map[string]bool
 }
+type EventLink struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
 type eventStore struct {
+	links    atomic.Pointer[map[string][]EventLink]
 	mu       sync.Mutex
 	file     eventFile
 	revision uint64
 	ready    bool
+}
+
+// Publish a small reverse index so swiping in the viewer never scans
+// every event or waits on an events.json write.
+func (s *eventStore) set(f eventFile) {
+	links := make(map[string][]EventLink)
+	for _, g := range f.Groups {
+		for _, id := range g.Items {
+			links[id] = append(links[id], EventLink{ID: g.ID, Title: g.Title})
+		}
+	}
+	s.file = f
+	s.links.Store(&links)
+}
+
+func (l *Library) EventLinks(id string) []EventLink {
+	if links := l.events.links.Load(); links != nil {
+		return (*links)[id]
+	}
+	return nil
 }
 
 func (l *Library) loadEvents() {
@@ -55,7 +82,7 @@ func (l *Library) loadEvents() {
 	if err == nil {
 		var f eventFile
 		if json.Unmarshal(b, &f) == nil {
-			l.events.file = f
+			l.events.set(f)
 			l.events.ready = true
 		}
 	}
@@ -74,7 +101,7 @@ func (l *Library) publishEvents(f eventFile) error {
 	if err = writeFileAtomic(filepath.Join(l.opt.CacheDir, "events.json"), data); err != nil {
 		return err
 	}
-	l.events.file = f
+	l.events.set(f)
 	l.events.ready = true
 	l.events.revision++
 	return nil
@@ -96,6 +123,67 @@ type EventEdit struct {
 	Add    []string `json:"add"`
 	Remove []string `json:"remove"`
 	Delete bool     `json:"delete"`
+}
+
+// MergeEvents keeps the first selected link and publishes the whole change
+// at once. A missing source (e.g. a concurrent merge) invalidates the request.
+func (l *Library) MergeEvents(ids []string, title string) (Event, error) {
+	selected := flags(ids)
+	if len(selected) < 2 || len(selected) != len(ids) {
+		return Event{}, errors.New("Mindestens zwei verschiedene Ereignisse auswählen")
+	}
+	title = strings.Join(strings.Fields(title), " ")
+	if title == "" || utf8.RuneCountInString(title) > 120 {
+		return Event{}, errors.New("Ungültiger Titel")
+	}
+	s := &l.events
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.file
+	groups := make([]eventRecord, 0, len(f.Groups))
+	index := -1
+	items, natural, removed := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, g := range f.Groups {
+		if !selected[g.ID] {
+			groups = append(groups, g)
+			continue
+		}
+		delete(selected, g.ID)
+		if index < 0 {
+			index = len(groups) // keep the newest source's place in the timeline
+			groups = append(groups, eventRecord{})
+		}
+		// Timeline members must remain anchors for later imports. A manual
+		// addition in another source must not override that membership.
+		added := flags(g.Added)
+		for _, k := range g.Items {
+			items[k] = true
+			if !added[k] {
+				natural[k] = true
+			}
+		}
+		for _, k := range g.Removed {
+			removed[k] = true
+		}
+	}
+	if len(selected) != 0 {
+		return Event{}, errors.New("Ereignis nicht gefunden")
+	}
+	merged := Event{ID: ids[0], Title: title, Items: flagKeys(items)}
+	l.sortEvent(merged.Items)
+	var additions []string
+	for _, k := range merged.Items {
+		delete(removed, k)
+		if !natural[k] {
+			additions = append(additions, k)
+		}
+	}
+	groups[index] = eventRecord{Event: merged, Custom: true, Added: additions, Removed: flagKeys(removed)}
+	f.Groups = groups
+	if err := l.publishEvents(f); err != nil {
+		return Event{}, err
+	}
+	return merged, nil
 }
 
 func (l *Library) EditEvent(id string, change EventEdit) error {

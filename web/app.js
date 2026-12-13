@@ -291,9 +291,11 @@
     grip.className = 'sheet-grip';
     grip.title = t('Ziehen: Höhe ändern');
     box.prepend(grip);
+    const menu = box.matches('.vmenu, .adm-menu, .pw-pop');
     const set = (h) => {
-      box.style.height = `${Math.round(clamp(h, 0, innerHeight - 24))}px`;
-      box.style.maxHeight = 'none';
+      // Short menus stop at their natural height, even with a tall saved size.
+      box.style.height = `min(${Math.round(Math.max(h, 0))}px, 100dvh - 24px)`;
+      box.style.maxHeight = menu ? 'max-content' : 'none';
     };
     const saved = key ? +store.get(`dlg-h-${key}`, 0) : 0;
     if (saved && phoneMQ.matches) set(Math.max(saved * innerHeight, least()));
@@ -318,7 +320,7 @@
     if (anchor && Date.now() - (anchor.menuShut || 0) < 400) return; // its button pressed again: closed, stays closed
     $('.adm-menu')?.remove();
     const m = document.createElement('div');
-    m.className = 'adm-menu';
+    m.className = anchor?.classList?.contains('scope') ? 'adm-menu scope-menu' : 'adm-menu';
     m.setAttribute('role', 'menu');
     m.innerHTML = entries.map((e, i) => (e.head !== undefined ? `<div class="mh"><b>${esc(e.head)}</b>${e.sub ? `<small>${esc(e.sub)}</small>` : ''}</div>`
       : `<button type="button" role="menuitem" data-i="${i}" class="${e.danger ? 'danger' : ''}">${icon(e.icon)}<span>${esc(e.label)}</span></button>`)).join('');
@@ -1124,7 +1126,6 @@
     if (ps) {
       $('#selClose').insertAdjacentHTML('beforebegin', ps.actions.map((a, i) => `<button class="btn pg${a.danger ? ' adm-del' : ''}" data-pg="${i}">${icon(a.icon)}<span>${esc(a.label)}</span><span class="s">${esc(a.short || a.label)}</span></button>`).join(''));
       for (const b of $$('#selbar .pg')) b.onclick = () => { const ids = [...S.sel]; if (ids.length) ps.actions[+b.dataset.pg].run(ids); };
-      cleanup.push(() => { if (pageSel === ps) pageSelection(null); });
     }
     $('#selbar').classList.toggle('page', !!ps);
     selectionChanged();
@@ -1144,9 +1145,14 @@
   function endSelection() { S.sel.clear(); S.selecting = false; selectionChanged(); }
   // swiped away: the selection ends, the toast brings it back
   function dropSelection() {
-    const ids = [...S.sel];
+    const ids = [...S.sel], source = pageSel;
     endSelection();
-    if (ids.length) toast(pl(ids.length, '{n} Element abgewählt', '{n} Elemente abgewählt'), t('Rückgängig'), () => { for (const id of ids) S.sel.add(id); S.selecting = true; selectionChanged(); });
+    if (ids.length) toast(pl(ids.length, '{n} Element abgewählt', '{n} Elemente abgewählt'), t('Rückgängig'), () => {
+      if (source !== pageSel) return; // never restore event or trash IDs as photo IDs
+      for (const id of ids) S.sel.add(id);
+      S.selecting = true;
+      selectionChanged();
+    });
   }
   // the selection bar never smaller than its actions: a height dragged once (kept per device) must not
   // hide the second row (Löschen …) when there are more actions than then
@@ -1260,6 +1266,8 @@
       this.list = list;
       this.i = clamp(i, 0, list.length - 1);
       if (!this.open_) {
+        clearTimeout(this.idleT);
+        this.el.classList.remove('idle');
         this.open_ = true;
         updateGridPreviews();
         this.el.hidden = false;
@@ -1295,26 +1303,51 @@
       }
     },
 
-    // leaves the search, filters or the page the photo was found on: the photos page behind,
-    // swiping goes through all photos from here, closing shows them scrolled to this one
-    context() {
+    // Keep the original selection across several switches, including
+    // choosing a memory from All photos and returning to a search.
+    context(base = '/fotos') {
       const it = this.it;
-      if (!it) return;
-      // a document (or video) with its kind switched off: switched on, so the page shows it too
-      if (!shown(it)) { S.kinds.add(kindOf(it)); store.set('kinds', [...S.kinds]); updateCounts(); }
-      this.toCtx = it.id;
-      this.ctxFrom = { base: routeBase(), list: this.list }; // Back there takes this list again (the map has no page gallery)
-      location.hash = `#/fotos|${it.id}`; // onRoute draws the page behind and calls followPage
+      if (!it || base === routeBase()) return;
+      if (base === '/fotos' && !shown(it)) { S.kinds.add(kindOf(it)); store.set('kinds', [...S.kinds]); updateCounts(); }
+      if (!this.ctxFrom && !['fotos', 'ereignis'].includes(route.view)) {
+        this.ctxFrom = { base: routeBase(), list: this.list, id: it.id };
+      }
+      const from = this.ctxFrom;
+      const id = from?.base === base && !from.list.some((x) => x.id === it.id) ? from.id : it.id;
+      clearTimeout(this.idleT);
+      this.el.classList.remove('idle');
+      this.toCtx = id;
+      location.hash = `#${base}|${id}`;
+    },
+
+    renderScope(caption, events = []) {
+      const title = $('#vTitle');
+      const selection = !['fotos', 'ereignis'].includes(route.view);
+      const from = this.ctxFrom;
+      const choices = [];
+      if (selection || from) choices.push({ icon: selection ? 'check' : 'none', label: t('Gefilterte Auswahl'), run: () => { if (!selection) this.context(from.base); } });
+      choices.push({ icon: route.view === 'fotos' ? 'check' : 'none', label: t('Alle Fotos'), run: () => this.context() });
+      if (events?.length) {
+        choices.push({ head: t('Erinnerungen') });
+        for (const event of events) choices.push({
+          icon: route.view === 'ereignis' && route.arg === event.id ? 'check' : 'spark',
+          label: event.title, run: () => this.context(`/ereignis/${encodeURIComponent(event.id)}`),
+        });
+      }
+      const canSwitch = S.byId.has(this.it.id) && (choices.length > 1 || route.view === 'ereignis');
+      title.innerHTML = canSwitch ? `<button class="scope" aria-haspopup="menu"><span>${caption}</span>${icon('down')}</button>` : caption;
+      const scope = $('.scope', title);
+      if (scope) scope.onclick = () => menu(scope, choices);
     },
     // the viewer takes the list of the page now shown, at photo id: after "All photos" (ctx), or
     // back from there to the page it came from (whose list may come later: a search's results)
     followPage(id, ctx) {
       this.toCtx = null;
-      const from = !ctx && this.ctxFrom?.base === routeBase() ? this.ctxFrom.list : null;
+      const from = this.ctxFrom?.base === routeBase() ? this.ctxFrom.list : null;
       let list = from || (S.gallery?.el.isConnected ? S.gallery.items : []);
       let i = list.findIndex((x) => x.id === id);
       if (i >= 0) this.toPage = null;
-      if (i < 0) { list = S.items; i = list.findIndex((x) => x.id === id); } // hidden by a kind switch, or the page not drawn yet
+      if (i < 0) { list = route.view === 'ereignis' && S.byId.has(id) ? [S.byId.get(id)] : S.items; i = list.findIndex((x) => x.id === id); } // hidden by a kind switch, or the page not drawn yet
       if (i < 0) return;
       this.list = list;
       this.i = i;
@@ -1400,17 +1433,9 @@
       $('#vPrev').hidden = this.i === 0;
       $('#vNext').hidden = this.i >= this.list.length - 1;
       // found by a search, a filter or on a page of its own: one tap shows all photos around it
-      const title = $('#vTitle');
-      const filtered = route.view !== 'fotos';
-      const canSwitch = S.byId.has(it.id) && (filtered || (this.inCtx && this.ctxFrom));
       const subtitle = [it.ap ? t('ungefähr') : fmtTime(it.t), it.p, t('{i} von {n}', { i: num(this.i + 1), n: num(this.list.length) })].filter(Boolean).map(esc).join(' · ');
       const caption = `<b>${fmtLong(it.t)}</b><span>${subtitle}</span>`;
-      title.innerHTML = canSwitch ? `<button class="scope" aria-haspopup="menu"><span>${caption}</span>${icon('down')}</button>` : caption;
-      const scope = $('.scope', title);
-      if (scope) scope.onclick = () => menu(scope, [
-        { icon: filtered ? 'check' : 'none', label: t('Gefilterte Auswahl'), run: () => { if (!filtered) history.back(); } },
-        { icon: filtered ? 'none' : 'check', label: t('Alle Fotos'), run: () => { if (filtered) this.context(); } },
-      ]);
+      this.renderScope(caption);
       this.strip();
       this.detail = null;
       // The old panel still contains actions for the previous photo.
@@ -1418,6 +1443,7 @@
       const d = await this.readDetail(it).catch(() => null);
       if (!this.open_ || this.it !== it || !d) return;
       this.detail = d;
+      if (d.events?.length) this.renderScope(caption, d.events);
       this.renderInfo();
       this.drawFaces();
       if (it.lv && store.get('livePlay', true)) this.playLive(true);
@@ -1617,6 +1643,31 @@
       $('[data-print]', p)?.addEventListener('click', (e) => { e.preventDefault(); printItem(it, d); });
     },
 
+    faceChecks: new Set(),
+    async checkFaces() {
+      const it = this.it;
+      if (!it || this.faceChecks.has(it.id)) return;
+      if (this.detail.facesMine) { toast(t('Zuerst die Bestätigung für das Foto aufheben')); return; }
+      this.faceChecks.add(it.id);
+      this.renderFaceInfo();
+      this.drawFaces();
+      const here = () => this.open_ && this.it?.id === it.id;
+      try {
+        const job = await post(`/api/faces/${it.id}/check`, {}, { quiet: true });
+        if (job.pending && here()) toast(t('Gesichtsprüfung eingereiht'));
+        const res = await window.SK.ui.untilDone(job);
+        if (!res.ok) throw new Error(t(res.error || 'Fehler'));
+        if (here()) this.showFaces = true;
+        await this.refreshItem(it);
+        if (here()) toast(t('Gesichter geprüft'));
+      } catch (e) {
+        toast(t('Fehler: {e}', { e: e.message }));
+      } finally {
+        this.faceChecks.delete(it.id);
+        if (here()) { this.renderFaceInfo(); this.drawFaces(); }
+      }
+    },
+
     // Update just this section. A save must not recreate the map, lose a
     // note being typed or move the viewer to a different photo.
     renderFaceInfo() {
@@ -1626,6 +1677,10 @@
       // the faces of the photo (also none) approved as a whole: none comes or goes when
       // faces are looked for again (not offered when every face is approved on its own:
       // nothing left to approve)
+      const checking = this.faceChecks.has(it.id);
+      const recheck = it.k === 1 && Account.can('admin') && (checking || S.config.faces !== 'off')
+        ? `<button type="button" class="check-faces" data-checkfaces title="${t('Gesichter neu suchen und offene Namen prüfen')}"${checking || rows.some((f) => f.saving) ? ' disabled' : ''}>
+            ${icon(checking ? 'clock' : 'refresh')}${t(checking ? 'Wird geprüft …' : 'Neu prüfen')}</button>` : '';
       const allOk = rows.length > 0 && rows.every((f) => f.ok);
       const approveBtn = rows.some((f) => f.saving) || !Account.can('user') || (it.k !== 1 && it.k !== 2) || (allOk && !d.facesMine) ? '' // photos and videos
         : d.facesMine ? `<button type="button" class="btn ghost" data-unapprove aria-pressed="true" aria-label="${t('Bestätigung aufheben')}" title="${t('Bestätigung aufheben')}">${icon('check')}${t('Bestätigt')}</button>`
@@ -1645,13 +1700,19 @@
       }).join('');
       const faceButton = $('#vFaces');
       $('#viewControls').append(faceButton);
-      p.innerHTML = `${faces || Account.can('user') ? `<h3>${t('Personen')}</h3>
+      p.innerHTML = `${faces || Account.can('user') ? `<h3>${t('Personen')}${recheck}</h3>
           <div class="face-controls" role="group" aria-label="${t('Gesichter')}">
             ${Account.can('user') ? `<button type="button" class="btn ghost" data-markface title="${t('Ein Gesicht selbst einrahmen, z.B. wenn es nicht erkannt wurde')}">${icon('face-plus')}${t('Markieren')}</button>` : ''}
             ${approveBtn}
           </div>${faces ? `<div class="faces">${faces}</div>` : ''}` : ''}`;
       $('.face-controls', p)?.prepend(faceButton);
       faceButton.setAttribute('aria-pressed', this.showFaces);
+      $('[data-checkfaces]', p)?.addEventListener('click', () => this.checkFaces());
+      if (checking) {
+        for (const b of $$('[data-markface], [data-approve], [data-unapprove]', p)) b.disabled = true;
+        const faces = $('.faces', p);
+        if (faces) faces.inert = true;
+      }
       $('[data-markface]', p)?.addEventListener('click', () => this.markFace());
       $('[data-approve]', p)?.addEventListener('click', () => this.approveFaces({ all: true, ok: true }));
       $('[data-unapprove]', p)?.addEventListener('click', () => this.approveFaces({ all: true, ok: false }));
@@ -1755,7 +1816,8 @@
       const d = this.detail;
       if (!this.showFaces || !this.it || (this.it.k !== 1 && this.it.k !== 2)) return;
       let faces = this.visibleFaces();
-      if (d && !faces.some((f) => f.saving)) this.drawApproveAll(d);
+      const checking = this.faceChecks.has(this.it.id);
+      if (d && !checking && !faces.some((f) => f.saving)) this.drawApproveAll(d);
       if (!faces.length) return;
       if (this.it.k === 2) { // a video: the faces of the frame it is paused at
         const v = $('video', this.media);
@@ -1767,7 +1829,7 @@
       ov.className = 'v-faces';
       // a named face not approved yet gets a round tick beside its name to approve it at once; ticked,
       // it stays on this visit (to untick), and is gone once the photo is shown again
-      const tick = (f) => f.saving ? icon('clock') : (this.tickable(f)
+      const tick = (f) => checking || f.saving ? icon('clock') : (this.tickable(f)
         ? `<button type="button" class="v-tick${f.ok ? ' on' : ''}" data-tick="${f.idx}" title="${f.ok ? t('Bestätigung aufheben') : t('Bestätigen')}" aria-pressed="${!!f.ok}">${icon('check')}</button>` : '');
       ov.innerHTML = faces.map((f) => `<div class="v-face ${f.name ? '' : 'unknown'}" data-idx="${f.idx}"${f.saving ? ' aria-busy="true"' : ''} style="left:${f.X * 100}%;top:${f.Y * 100}%;width:${f.W * 100}%;height:${f.H * 100}%"><span>${esc(f.name || (f.person ? t('Unbenannt') : '?'))}${tick(f)}</span></div>`).join('');
       this.media.appendChild(ov);
@@ -1778,7 +1840,7 @@
       for (const b of $$('.v-face', ov)) {
         b.onclick = (e) => {
           e.stopPropagation();
-          if (b.hasAttribute('aria-busy')) return;
+          if (checking || b.hasAttribute('aria-busy')) return;
           const tk = e.target.closest('[data-tick]');
           const f = faces.find((x) => x.idx === +b.dataset.idx);
           if (tk) this.tickFace(f, tk);
@@ -1802,7 +1864,7 @@
     // a menu at that spot (above a finger, so it is not covered). False when there is none
     // (e.g. beside the picture).
     faceMenu(x, y, touch = false) {
-      if (!this.showFaces || (this.it?.k !== 1 && this.it?.k !== 2) || this.mark || !Account.can('user')) return false;
+      if (!this.showFaces || this.faceChecks.has(this.it?.id) || (this.it?.k !== 1 && this.it?.k !== 2) || this.mark || !Account.can('user')) return false;
       const r = this.media.getBoundingClientRect();
       if (x < r.left || x > r.right || y < r.top || y > r.bottom) return false;
       const at = { x: (x - r.left) / r.width, y: (y - r.top) / r.height };
@@ -3116,6 +3178,7 @@
   addEventListener('hashchange', () => { Back.stamp(); onRoute(); });
 
   function teardown() {
+    if (pageSel) pageSelection(null);
     for (const fn of cleanup) fn();
     cleanup = [];
     S.gallery?.destroy();
@@ -3371,7 +3434,7 @@
           if (!sec.search) return `<h4>${sec.title}</h4><div class="chips">${sec.items.slice(0, 200).map(chip).join('')}</div>`;
           const label = t(sec.search === 'person' ? 'Person suchen …' : 'Ort suchen …');
           return `<h4>${sec.title}</h4><input type="search" class="filt" data-ps="${sec.search}" placeholder="${label}" aria-label="${label}" value="${esc(this.queries[sec.search] || '')}">
-            <div class="chips limited"></div><button class="link facet-more" hidden></button>`;
+            <div class="chips limited"></div><button type="button" class="facet-more" hidden></button>`;
         }).join('')}
         <p class="hint">${t('Mehrere Werte einer Art bedeuten „oder“, verschiedene Arten „und“. Tippen geht auch:')}
           ${(EN ? ['summer 2019 dresden', 'place:Dresden', 'person:Anna', 'day:weekend', 'type:video', '-type:screenshot'] : ['sommer 2019 lübbecke', 'ort:Dresden', 'person:Anna', 'tag:wochenende', 'typ:video', '-typ:screenshot']).map((x) => `<code>${x}</code>`).join(', ')}.</p>`;
@@ -3397,7 +3460,7 @@
         const expand = () => {
           const all = this.expanded.has(key);
           list.classList.toggle('limited', !all);
-          more.textContent = t(all ? 'Weniger anzeigen' : 'Mehr anzeigen');
+          more.innerHTML = `${icon('down')}${esc(t(all ? 'Weniger anzeigen' : 'Mehr anzeigen'))}`;
           more.setAttribute('aria-expanded', all);
         };
         const update = () => {
@@ -3445,7 +3508,7 @@
     for (const r of $$('[data-size]')) if (r.value !== String(S.size)) r.value = S.size;
     for (const b of $$('[data-anim]')) b.classList.toggle('on', S.animate);
     for (const b of $$('[data-vmenu]')) b.innerHTML = icon(S.layout) + icon('down');
-    // every gallery of the page (memories have three); a gallery with a scrubber renews it in onLayout
+    // Every gallery of the page. A gallery with a scrubber renews it in onLayout.
     g?.relayout();
     for (const x of extraGalleries) if (x !== g) x.relayout();
   }
@@ -3640,35 +3703,208 @@
     return `${fmtDay(first.t)}${end} · ${pl(items.length, '{n} Element', '{n} Elemente')}`;
   }
 
-  async function showEvents(host) {
+  async function showEvents(host, input, count) {
     const res = await api('/api/events').catch(() => null);
     if (!host.isConnected) return;
     if (!res?.ready) {
       host.textContent = t(res ? 'Ereignisse werden im Hintergrund zusammengestellt.' : 'Ereignisse konnten nicht geladen werden.');
-      const timer = setTimeout(() => { if (host.isConnected) showEvents(host); }, 20000);
+      const timer = setTimeout(() => { if (host.isConnected) showEvents(host, input, count); }, 20000);
       cleanup.push(() => clearTimeout(timer));
       return;
     }
-    const events = res.events.map((g) => ({ ...g, items: g.items.map((id) => S.byId.get(id)).filter(Boolean) })).filter((g) => g.items.length);
-    host.innerHTML = `<div class="head"><h2>${t('Ereignisse')} · ${num(events.length)}</h2>
-      <input type="search" class="filter-in" aria-label="${t('Ereignisse filtern …')}" placeholder="${t('Ereignisse filtern …')}"></div>
-      <div class="cards"></div><button class="btn" data-more>${t('Mehr anzeigen')}</button>`;
-    const cards = $('.cards', host), more = $('[data-more]', host), input = $('input', host);
-    let limit = 8;
-    const draw = () => {
-      const q = input.value.toLowerCase().trim();
-      const list = q ? events.filter((g) => `${g.title} ${eventCaption(g.items)} ${g.items[0].p || ''}`.toLowerCase().includes(q)) : events;
-      cards.innerHTML = list.slice(0, limit).map((g) => `<a class="card" href="#/ereignis/${encodeURIComponent(g.id)}">
-        <div class="cv"><img loading="lazy" src="${thumbURL(g.items[0])}" alt=""></div>
-        <b>${esc(g.title)}</b><small>${eventCaption(g.items)}</small></a>`).join('') || esc(t('Keine Treffer'));
-      more.hidden = limit >= list.length;
+    const editable = Account.can('user');
+    const entry = ({ id, title, items }) => {
+      const photos = items.map((key) => S.byId.get(key)).filter(Boolean);
+      if (!photos.length) return null;
+      const cover = photos[0], caption = eventCaption(photos);
+      return { id, title, items, caption, cover, search: `${title} ${caption} ${cover.p || ''}`.toLowerCase() };
     };
-    input.oninput = () => { limit = 8; draw(); };
-    more.onclick = () => { limit += 24; draw(); };
-    draw();
+    let events = res.events.map(entry).filter(Boolean);
+    const cardHTML = (g) => `<a class="card" data-event="${esc(g.id)}" href="#/ereignis/${encodeURIComponent(g.id)}">
+      <div class="cv"><img loading="lazy" decoding="async" src="${thumbURL(g.cover)}" alt="">
+        ${editable ? `<span class="check" title="${t('Auswählen')}">${icon('check')}</span>` : ''}</div>
+      <b>${esc(g.title)}</b><small>${g.caption}</small></a>`;
+    host.innerHTML = `<div class="cards">${events.map(cardHTML).join('')}</div>
+      <p data-empty hidden>${esc(t('Keine Treffer'))}</p>`;
+    const empty = $('[data-empty]', host);
+    $$('.card', host).forEach((card, i) => { events[i].card = card; });
+    const filter = () => {
+      const q = input.value.toLowerCase().trim();
+      let found = false;
+      for (const g of events) {
+        const hide = !g.search.includes(q);
+        if (!hide) found = true;
+        if (g.card.hidden !== hide) g.card.hidden = hide;
+      }
+      empty.hidden = found;
+    };
+    const update = () => {
+      count.textContent = pl(events.length, '{n} Ereignis', '{n} Ereignisse');
+      filter();
+    };
+    update();
+    input.oninput = filter;
+    if (!editable) return;
+    const byId = new Map(events.map((g) => [g.id, g]));
+    const merge = (ids) => {
+      if (ids.length < 2) return;
+      mergeEvents(ids.map((id) => byId.get(id)), (result) => {
+        if (!host.isConnected) return;
+        const merged = entry(result);
+        if (!merged) { rerender(); return; }
+        endSelection();
+        // Keep the newest card's position and leave unrelated covers mounted.
+        const sources = new Set(ids);
+        const first = events.find((g) => sources.has(g.id));
+        first.card.insertAdjacentHTML('beforebegin', cardHTML(merged));
+        merged.card = first.card.previousElementSibling;
+        for (const id of ids) {
+          byId.get(id).card.remove();
+          byId.delete(id);
+        }
+        byId.set(merged.id, merged);
+        events = events.filter((g) => g === first || !sources.has(g.id));
+        events[events.indexOf(first)] = merged;
+        update();
+        if (!merged.card.hidden) merged.card.scrollIntoView({ block: 'nearest' });
+      });
+    };
+    bindEventSelection(host, byId, merge);
   }
 
-  function editEvent(event, items) {
+  function bindEventSelection(host, byId, merge) {
+    const trigger = $('#memMenu'), panel = $('#memPanel');
+    let last = null, marked = new Set();
+    const ps = {
+      actions: [{ icon: 'merge', label: t('Zusammenführen'), run: merge }],
+      sync() {
+        const active = S.selecting || S.sel.size > 0;
+        host.classList.toggle('picking', active);
+        if (trigger) trigger.disabled = active;
+        const action = $('#selbar .pg');
+        action.disabled = S.sel.size < 2;
+        action.classList.add('primary');
+        for (const id of marked) if (!S.sel.has(id)) byId.get(id)?.card.classList.remove('sel');
+        for (const id of S.sel) byId.get(id)?.card.classList.add('sel');
+        marked = new Set(S.sel);
+        if (!active) last = null;
+      },
+    };
+    // Highlights still use normal photo actions. Don't mix their IDs with events.
+    host.selectEvents = () => {
+      if (pageSel !== ps) pageSelection(ps);
+    };
+    if (panel.hidden) host.selectEvents();
+    const pick = (card, range) => {
+      if (pageSel !== ps && (S.selecting || S.sel.size)) return;
+      panel.hidden = true;
+      host.selectEvents();
+      S.selecting = true;
+      const id = card.dataset.event;
+      if (range && last && !last.hidden) {
+        const cards = [...card.parentNode.children];
+        const a = cards.indexOf(last), b = cards.indexOf(card);
+        for (const c of cards.slice(Math.min(a, b), Math.max(a, b) + 1)) if (!c.hidden) S.sel.add(c.dataset.event);
+      } else if (!S.sel.delete(id)) S.sel.add(id);
+      last = card;
+      selectionChanged();
+    };
+    let press, held;
+    const cancel = () => { clearTimeout(press?.timer); press = null; };
+    host.onpointerdown = (e) => {
+      cancel();
+      held = null;
+      const card = e.target.closest('[data-event]');
+      if (!card || !e.isPrimary || e.pointerType !== 'touch') return;
+      press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+        held = card;
+        pick(card, false);
+        navigator.vibrate?.(12);
+      }, 550) };
+    };
+    host.onpointermove = (e) => {
+      if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) cancel();
+    };
+    host.onpointerup = host.onpointercancel = cancel;
+    cleanup.push(cancel);
+    host.oncontextmenu = (e) => { if (press || held) e.preventDefault(); };
+    host.onclick = (e) => {
+      const card = e.target.closest('[data-event]');
+      if (!card) return;
+      if (held === card) { held = null; e.preventDefault(); return; }
+      if ((pageSel === ps && (S.selecting || S.sel.size)) || e.target.closest('.check') || e.ctrlKey || e.metaKey || e.shiftKey) {
+        e.preventDefault();
+        pick(card, e.shiftKey);
+      }
+    };
+  }
+
+  function mergeEvents(events, done) {
+    const n = new Set(events.flatMap((g) => g.items)).size;
+    const dlg = window.SK.ui.dialog(t('Ereignisse zusammenführen'), `<div class="event-form">
+      <label>${t('Titel')}<input class="filter-in" maxlength="120" required value="${esc(events[0].title)}"></label>
+      <div>${t('Titel auswählen oder oben anpassen. Die bisherigen Ereignisse werden für alle durch ein gemeinsames ersetzt.')}</div>
+      <div class="merge-list">${events.map((g) => `<button type="button"><img loading="lazy" src="${thumbURL(g.cover)}" alt=""><span>${esc(g.title)}<small>${g.caption}</small></span></button>`).join('')}</div>
+      <b>${pl(n, '{n} Element', '{n} Elemente')}</b></div>`);
+    const input = $('input', dlg.body);
+    const titles = $$('.merge-list button', dlg.body);
+    dlg.foot.innerHTML = `<button class="btn" data-x>${t('Abbrechen')}</button><span class="grow"></span>
+      <button class="btn primary" data-merge>${t('Zusammenführen')}</button>`;
+    const submit = $('[data-merge]', dlg.foot);
+    input.oninput = () => { submit.disabled = !input.value.trim(); };
+    titles.forEach((b, i) => {
+      b.onclick = () => { input.value = events[i].title; input.oninput(); };
+    });
+    submit.onclick = async () => {
+      const controls = [input, submit, ...titles];
+      for (const control of controls) control.disabled = true;
+      let result;
+      try {
+        result = await post('/api/events/merge', { ids: events.map((g) => g.id), title: input.value.trim() });
+      } catch (e) {
+        for (const control of controls) control.disabled = false;
+        toast(t('Nicht gespeichert: {e}', { e: e.message }));
+        return;
+      }
+      if (dlg.el.isConnected) dlg.close();
+      done(result);
+      toast(t('Ereignisse zusammengeführt'), t('Öffnen'), () => { location.hash = '#/ereignis/' + encodeURIComponent(result.id); });
+    };
+  }
+
+  function bindEventTitle(view, event, items) {
+    const input = $('.event-title', view);
+    let saved = event.title, pending = Promise.resolve();
+    input.onkeydown = (e) => {
+      if (e.isComposing || !['Enter', 'Escape'].includes(e.key)) return;
+      e.preventDefault();
+      if (e.key === 'Escape') input.value = event.title;
+      input.blur();
+    };
+    input.onblur = () => {
+      const title = input.value.trim().replace(/\s+/g, ' ');
+      input.value = title || event.title;
+      if (!title || title === event.title) return;
+      // Show the new title immediately, but write consecutive edits in order.
+      event.title = title;
+      const write = pending.then(async () => {
+        try {
+          await post(`/api/events/${encodeURIComponent(event.id)}`, { title });
+          saved = title;
+          if (pending === write && input.isConnected) toast(t('Gespeichert: {name}', { name: title }));
+        } catch (e) {
+          if (pending !== write) return;
+          event.title = saved;
+          if (input.value === title) input.value = saved;
+          toast(t('Nicht gespeichert: {e}', { e: e.message }));
+        }
+      });
+      pending = write;
+    };
+    $('[data-edit-event]', view).onclick = () => editEvent(event, items, pending);
+  }
+
+  function editEvent(event, items, pendingTitle) {
     const dlg = window.SK.ui.dialog(t('Ereignis bearbeiten'), `<div class="event-form">
       <label>${t('Titel')}<input class="filter-in" required maxlength="120" data-title value="${esc(event.title)}"></label>
       <div class="chips"><button class="chip on" data-members>${t('Auswahl')}</button><button class="chip" data-library>${icon('plus')}${t('Fotos und Videos hinzufügen')}</button></div>
@@ -3731,6 +3967,8 @@
     const submit = async (change) => {
       save.disabled = true;
       try {
+        await pendingTitle;
+        if (change.title === event.title) delete change.title;
         await post(`/api/events/${encodeURIComponent(event.id)}`, change);
         dlg.close();
         if (route.view !== 'ereignis' || route.arg !== event.id) return;
@@ -3740,7 +3978,7 @@
     };
     save.onclick = () => {
       const title = $('[data-title]', el).value.trim();
-      submit({ title: title === event.title ? undefined : title,
+      submit({ title,
         add: [...selected].filter((id) => !initial.has(id)), remove: [...initial].filter((id) => !selected.has(id)) });
     };
     $('[data-delete]', dlg.foot).onclick = async () => {
@@ -3858,50 +4096,89 @@
     },
 
     async ereignis(view, id) {
-      const result = await api('/api/events').catch(() => null);
+      const event = await api(`/api/events/${encodeURIComponent(id)}`).catch(() => null);
       if (route.view !== 'ereignis' || route.arg !== id) return;
-      const event = result?.events.find((x) => x.id === id);
       if (!event) {
         view.innerHTML = `<a class="link" href="#/erinnerungen">${t('Erinnerungen')}</a><p>${t('Ereignis nicht gefunden')}</p>`;
         return;
       }
       const items = event.items.map((key) => S.byId.get(key)).filter(Boolean);
-      galleryView(view, { title: esc(event.title), items, sub: eventCaption(items),
-        before: `<div class="event-actions"><a class="link" href="#/erinnerungen">${icon('left')}${t('Erinnerungen')}</a>${Account.can('user') ? `<button class="btn" data-edit-event>${t('Ereignis bearbeiten')}</button>` : ''}</div>` });
-      $('[data-edit-event]', view)?.addEventListener('click', () => editEvent(event, items));
+      const editable = Account.can('user');
+      const title = editable ? `<input class="name-in event-title" aria-label="${t('Titel')}" maxlength="120" enterkeyhint="done" value="${esc(event.title)}">` : esc(event.title);
+      galleryView(view, { title, items, sub: eventCaption(items),
+        before: `<div class="event-actions"><a class="link" href="#/erinnerungen">${icon('left')}${t('Erinnerungen')}</a>${editable ? `<button class="btn" data-edit-event>${t('Ereignis bearbeiten')}</button>` : ''}</div>` });
+      if (editable) bindEventTitle(view, event, items);
     },
 
     erinnerungen(view) {
       const today = new Date();
-      const mem = memoriesFor(today);
-      const week = [];
+      const days = new Map();
       for (let k = -3; k <= 3; k++) {
-        if (!k) continue;
         const d = new Date(today); d.setDate(d.getDate() + k);
-        for (const m of memoriesFor(d)) week.push(...m.items);
+        days.set(d.getMonth() * 32 + d.getDate(), { year: d.getFullYear(), today: k === 0 });
       }
-      week.sort((a, b) => b.t - a.t);
-      const shuffled = S.items.filter((it) => it.k === 1).sort(() => Math.random() - 0.5).slice(0, 40).sort((a, b) => b.t - a.t);
-      view.innerHTML = `<div class="head"><div><h1>${t('Erinnerungen')}</h1><div class="sub">${fmtLong(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 1000)}</div></div>
-        <div class="tools"><button class="btn" id="shuffle">${icon('shuffle')}<span>${t('Neu mischen')}</span></button>${galleryTools({ group: false })}</div></div>
-        ${mem.length ? '' : `<div class="banner">${icon('cal')}<div>${t('Heute vor einem Jahr oder länger gibt es keine Fotos – unten die Woche drumherum und zufällige Momente.')}</div></div>`}
-        <section id="eventList"></section>
-        <div id="memDay"></div><div class="head"><div><h1 style="font-size:20px">${t('Diese Woche in früheren Jahren')}</h1></div></div><div id="memWeek"></div>
-        <div class="head"><div><h1 style="font-size:20px">${t('Zufällige Momente')}</h1></div></div><div id="memRand"></div>`;
-      const mk = (sel, items, group) => {
-        if (!items.length) return;
-        const g = new Gallery($(sel, view), { group });
-        g.setItems(items);
-        extraGalleries.push(g);
+      const day = [], week = [], photos = [];
+      for (const it of S.items) {
+        if (it.k === 1) photos.push(it);
+        if (!shown(it)) continue;
+        const d = dt(it.t), match = days.get(d.getUTCMonth() * 32 + d.getUTCDate());
+        if (match && d.getUTCFullYear() < match.year) (match.today ? day : week).push(it);
+      }
+      // Draw only the sample we need, without sorting the whole library.
+      const randomPhotos = () => {
+        const n = Math.min(40, photos.length);
+        for (let i = 0; i < n; i++) {
+          const j = i + Math.floor(Math.random() * (photos.length - i));
+          [photos[i], photos[j]] = [photos[j], photos[i]];
+        }
+        return photos.slice(0, n).sort((a, b) => b.t - a.t);
       };
-      showEvents($('#eventList', view));
-      mk('#memDay', mem.flatMap((m) => m.items), 'year');
-      mk('#memWeek', week, 'day');
-      mk('#memRand', shuffled, 'none');
-      S.gallery = extraGalleries[0] || null;
-      extraGalleries.shift();
-      bindTools(view, S.gallery); // layout and size for all three
-      $('#shuffle').onclick = () => rerender();
+      const choices = [
+        { label: t('Heute in früheren Jahren'), icon: 'cal', items: day, group: 'year' },
+        { label: t('Diese Woche in früheren Jahren'), icon: 'cal', items: week, group: 'day' },
+        { label: t('Zufällige Momente'), icon: 'shuffle', items: randomPhotos(), group: 'none' },
+      ].filter((c) => c.items.length);
+      view.innerHTML = `<div class="head mem-head"><div>
+          <h1>${choices.length ? `<button id="memMenu" aria-haspopup="menu">${t('Erinnerungen')}${icon('down')}</button>` : t('Erinnerungen')}</h1>
+          <div class="sub">${t('Ereignisse')}</div></div>
+        <input id="eventFilter" type="search" class="filter-in" aria-label="${t('Ereignisse filtern …')}" placeholder="${t('Filtern …')}">
+        <div class="tools">${galleryTools({ group: false })}</div></div>
+        <section id="memPanel" hidden><div class="mem-bar"><h2></h2>
+          <button class="btn" id="shuffle">${icon('shuffle')}${t('Neu mischen')}</button>
+          <button class="btn ghost icon" data-close aria-label="${t('Schließen')}">${icon('x')}</button></div></section>
+        <section id="eventList"></section>`;
+      const input = $('#eventFilter', view);
+      const list = $('#eventList', view);
+      showEvents(list, input, $('.mem-head .sub', view));
+      const panel = $('#memPanel', view), trigger = $('#memMenu', view), shuffle = $('#shuffle', view);
+      const g = new Gallery(panel, { group: 'none' });
+      S.gallery = g;
+      bindTools(view, g);
+      if (!trigger) return;
+      // The slideshow also works before the first panel is expanded.
+      g.setItems(choices[0].items, { group: choices[0].group });
+      const show = (choice) => {
+        if (pageSel) pageSelection(null);
+        $('h2', panel).textContent = choice.label;
+        shuffle.hidden = choice.group !== 'none';
+        shuffle.onclick = () => {
+          choice.items = randomPhotos();
+          g.setItems(choice.items);
+        };
+        panel.hidden = false;
+        g.setItems(choice.items, { group: choice.group });
+      };
+      trigger.onclick = () => menu(trigger, [
+        { head: fmtLong(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 1000) },
+        ...choices.map((c) => ({ icon: c.icon, label: c.label, run: () => show(c) })),
+      ]);
+      const collapse = () => {
+        if (panel.hidden || S.sel.size || S.selecting) return;
+        panel.hidden = true;
+        list.selectEvents?.();
+      };
+      $('[data-close]', panel).onclick = () => { collapse(); trigger.focus(); };
+      input.onfocus = collapse;
     },
 
     suche(view, q) {
@@ -4713,7 +4990,7 @@
       const el = (this.el = document.createElement('div'));
       el.className = 'quiz';
       layer(el, () => this.close());
-      el.innerHTML = `<div class="qz-top"><b>${mode === 'name' ? t('Schnell benennen') : t('Schnell bestätigen')}${this.person ? `: ${esc(this.person.name)}` : ''}</b><span class="qz-prog"></span>${Busy.mark()}
+      el.innerHTML = `<div class="qz-top"><button type="button" class="btn ghost icon qz-x cl-back" data-q="back" data-back disabled title="${esc(t('Zurück'))} (Z)" aria-label="${esc(t('Zurück'))}">${icon('left')}</button><b>${mode === 'name' ? t('Schnell benennen') : t('Schnell bestätigen')}${this.person ? `: ${esc(this.person.name)}` : ''}</b><span class="qz-prog"></span>${Busy.mark()}
         <button type="button" class="btn ghost icon qz-x" data-q="close" title="${t('Schließen')} (Esc)">${icon('x')}</button></div>
         <div class="qz-body">${loading()}</div>`;
       document.body.appendChild(el);
@@ -4745,6 +5022,7 @@
     async round() {
       const body = $('.qz-body', this.el), sid = this.sid;
       body.innerHTML = loading();
+      $('[data-back]', this.el).disabled = true;
       await this.queue; // the answers given first: their faces are not asked again
       if (!this.el || sid !== this.sid) return;
       const res = await api(`/api/faces/quiz?mode=${this.mode}&n=12${this.person ? `&person=${encodeURIComponent(this.person.id)}` : ''}`).catch((e) => ({ error: e.message }));
@@ -4760,6 +5038,7 @@
 
     show() {
       const f = this.list[this.i];
+      this.updateBack();
       this.stopVideo(); // the face before played its video
       for (const v of $$('video.qz-still', this.el)) releaseVideo(v);
       if (!f) { this.finish(); return; }
@@ -4835,7 +5114,7 @@
       $('.qz-acts', this.el).innerHTML = `<div class="qz-yesno${alt ? ' alt' : ''}">
           ${alt ? `<button type="button" class="qz-alt" data-q="alt" title="${esc(t('Nein, das ist {name}', { name: alt }))} (A)">${pic(alt) || icon('user')}<span>${esc(alt)}</span></button>` : ''}
           <button type="button" class="qz-yes" data-q="yes" title="${esc(t('Ja, das ist {name}', { name: f.name }))} (J, Enter, →)">${pic(f.name) || icon('check')}<span>${esc(f.name)}</span></button></div>
-        <div class="qz-more"><button type="button" class="qz-back" data-q="back" title="${t('Zurück')} (Z)"${this.done.length ? '' : ' disabled'}>${icon('left')}</button>${this.rotBtn()}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button><button type="button" data-q="nonenamed" title="${t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button><button type="button" class="qz-no" data-q="no" title="${t('Jemand anders')} (N, ←)">${icon('user')}<span>${t('Jemand anders …')}</span></button><button type="button" data-q="skip" title="S">${icon('right')}<span>${t('Überspringen')}</span></button></div>`;
+        <div class="qz-more">${this.rotBtn()}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button><button type="button" data-q="nonenamed" title="${t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button><button type="button" class="qz-no" data-q="no" title="${t('Jemand anders')} (N, ←)">${icon('user')}<span>${t('Jemand anders …')}</span></button><button type="button" data-q="skip" title="S">${icon('right')}<span>${t('Überspringen')}</span></button></div>`;
     },
 
     // admins: the photo turned clockwise, its faces looked for again (a face lying sideways)
@@ -4887,10 +5166,10 @@
       };
       const draw = () => {
         // the names in one row that scrolls sideways, the typed name below, the other answers as
-        // a row of equal buttons (the back arrow only as a symbol)
+        // a row of equal buttons
         acts.innerHTML = `${cover.size ? '<div class="qz-chips"></div>' : ''}
           <form class="qz-form"><input class="qz-name" list="qzNames" placeholder="${t('Name eingeben …')}" autocomplete="off" enterkeyhint="done"><datalist id="qzNames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><button class="btn primary" title="Enter">${icon('check')}</button></form>
-          <div class="qz-more"><button type="button" class="qz-back" data-q="back" title="${t('Zurück')} (Z)"${this.done.length ? '' : ' disabled'}>${icon('left')}</button>${this.rotBtn()}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button>${this.mode === 'name'
+          <div class="qz-more">${this.rotBtn()}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button>${this.mode === 'name'
             ? `<button type="button" data-q="hide" title="${t('Ausblenden')}">${icon('eye-off')}<span>${t('Ausblenden')}</span></button>` : ''}${named.length
             ? `<button type="button" data-q="nonenamed" title="${this.mode === 'name' ? t('Unbekannt: keine der Personen mit Namen (die ganze Gruppe)') : t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button>` : ''}<button type="button" data-q="skip">${icon('right')}<span>${this.mode === 'name' ? t('Überspringen') : t('Weiter')}</span></button></div>`;
         const form = $('.qz-form', acts), inp = $('.qz-name', acts), row = $('.qz-chips', acts);
@@ -5022,7 +5301,7 @@
       else if (q === 'yes') this.approve(f);
       else if (q === 'no') this.reject(f);
       else if (q === 'alt') this.altAnswer(f);
-      else if (q === 'skip') { this.stats.skipped++; this.next(); }
+      else if (q === 'skip') this.skip();
       else if (q === 'back') this.back();
       else if (q === 'rotate') this.rotate(f);
       else if (q === 'play') this.play(f);
@@ -5048,7 +5327,7 @@
         if (k === 'j' || k === 'y' || k === 'enter' || k === 'arrowright') { e.preventDefault(); this.approve(f); }
         else if (k === 'n' || k === 'arrowleft') { e.preventDefault(); this.reject(f); }
         else if (k === 'a' && f.alt) { e.preventDefault(); this.altAnswer(f); }
-        else if (k === 's' || k === 'arrowdown') { e.preventDefault(); this.stats.skipped++; this.next(); }
+        else if (k === 's' || k === 'arrowdown') { e.preventDefault(); this.skip(); }
       }
       if (k === 'backspace' || k === 'z') { e.preventDefault(); this.back(); }
       if (k === 'r' && f && !f.video && Account.can('admin')) { e.preventDefault(); this.rotate(f); }
@@ -5169,11 +5448,13 @@
       if (this.done.includes(prev)) { prev.labels2 = labels; return; }
       const at = this.done.findIndex((d) => d.i > prev.i); // in its place among the answers
       this.done.splice(at < 0 ? this.done.length : at, 0, { f: prev.f, i: prev.i, labels, stat });
+      this.updateBack();
     },
     // an answer taken back out of the round's list
     drop(d, counted = true) {
       const k = this.done.indexOf(d);
       if (k >= 0) this.done.splice(k, 1);
+      this.updateBack();
       if (counted) this.stats[d.stat] = Math.max(0, this.stats[d.stat] - 1);
     },
 
@@ -5196,6 +5477,7 @@
       this.later(() => post(`/api/face/${f.item}/${f.idx}`, { not: f.name }).then((r) => { d.labels = r.undo; }), () => this.drop(d)); // the name shown
       if (!pick) return;
       $('.qz-q', this.el).innerHTML = t('Wer ist das dann?');
+      this.updateBack();
       this.namePicker(f, false, f.name); // not the name it was said not to be
     },
 
@@ -5253,6 +5535,22 @@
       this.next();
     },
 
+    updateBack() {
+      if (this.el) $('[data-back]', this.el).disabled = !this.done.length;
+    },
+
+    skip() {
+      if (this.busy) return;
+      const f = this.list[this.i];
+      // After choosing “no”, skipping the name is part of that same
+      // answer. A plain skip is its own step with nothing to undo.
+      if (this.done.at(-1)?.f !== f) {
+        this.done.push({ f, i: this.i, stat: 'skipped' });
+        this.stats.skipped++;
+      }
+      this.next();
+    },
+
     next() {
       this.i++;
       this.show();
@@ -5288,6 +5586,7 @@
     },
 
     end(none = false, saving = false) {
+      this.updateBack();
       const s = this.stats;
       $('.qz-prog', this.el).textContent = '';
       const parts = [s.named && pl(s.named, '{n} benannt', '{n} benannt'), s.approved && pl(s.approved, '{n} bestätigt', '{n} bestätigt'),

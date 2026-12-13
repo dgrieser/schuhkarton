@@ -52,16 +52,20 @@ type Op struct {
 
 // The kinds of work.
 const (
-	OpDelete  = "delete"
-	OpRestore = "restore"
-	OpMove    = "move"
-	OpRotate  = "rotate"
-	OpEdit    = "edit"
-	OpDupes   = "dupes"
+	OpDelete     = "delete"
+	OpRestore    = "restore"
+	OpMove       = "move"
+	OpRotate     = "rotate"
+	OpEdit       = "edit"
+	OpDupes      = "dupes"
+	OpCheckFaces = "check-faces"
 )
 
 // What each kind is asked with.
 type (
+	CheckFacesArgs struct {
+		IDs []string `json:"ids"`
+	}
 	DeleteArgs struct {
 		IDs   []string `json:"ids"`
 		Names []string `json:"names"` // for the history, taken when asked
@@ -378,6 +382,13 @@ func (q *opQueue) followArgsSince(kind string, args json.RawMessage, have func(s
 	}
 	var v any
 	switch kind {
+	case OpCheckFaces:
+		var a CheckFacesArgs
+		if json.Unmarshal(args, &a) != nil {
+			return nil
+		}
+		fix(a.IDs)
+		v = a
 	case OpDelete:
 		var a DeleteArgs
 		if json.Unmarshal(args, &a) != nil {
@@ -628,7 +639,7 @@ func (l *Library) opStep() bool {
 	// rotations and moves look the items up in the same locked step). Only
 	// moves while it ran count: its own items gone (deleted) stay gone.
 	for range 3 {
-		if op.Kind != OpDelete && op.Kind != OpEdit && op.Kind != OpDupes {
+		if op.Kind != OpDelete && op.Kind != OpEdit && op.Kind != OpDupes && op.Kind != OpCheckFaces {
 			break
 		}
 		// the items it moved itself (an edit the rules filed at once) are done
@@ -823,6 +834,15 @@ func (l *Library) runOp(op *Op) (res EditResult, err error) {
 		}
 	}()
 	switch op.Kind {
+	case OpCheckFaces:
+		var a CheckFacesArgs
+		if !op.Admin || json.Unmarshal(op.Args, &a) != nil || len(a.IDs) != 1 {
+			return res, errors.New("Ungültiger Auftrag")
+		}
+		err = l.checkPhotoFaces(a.IDs[0])
+		if err == nil {
+			res.Changed = 1
+		}
 	case OpDelete:
 		var a DeleteArgs
 		if err = json.Unmarshal(op.Args, &a); err != nil {

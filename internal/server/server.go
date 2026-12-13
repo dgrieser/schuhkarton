@@ -75,6 +75,8 @@ func New(ctx context.Context, o Options) http.Handler {
 	mux.HandleFunc("GET /api/search", s.search)
 	mux.HandleFunc("GET /api/suggest", s.suggest)
 	mux.HandleFunc("GET /api/events", s.events)
+	mux.HandleFunc("POST /api/events/merge", s.requireUser(s.mergeEvents))
+	mux.HandleFunc("GET /api/events/{id}", s.event)
 	mux.HandleFunc("POST /api/events/{id}", s.requireUser(s.editEvent))
 	mux.HandleFunc("GET /api/facets", s.facets)
 	mux.HandleFunc("GET /api/places", s.places)
@@ -92,6 +94,7 @@ func New(ctx context.Context, o Options) http.Handler {
 	mux.HandleFunc("POST /api/items/people", s.itemsPeople)
 	mux.HandleFunc("POST /api/items/people/{id}", s.requireUser(s.labelPersonIn))
 	mux.HandleFunc("POST /api/face/{id}/add", s.requireUser(s.addFace))
+	mux.HandleFunc("POST /api/faces/{id}/check", s.requireAdmin(s.checkPhotoFaces))
 	mux.HandleFunc("POST /api/faces/{id}/approve", s.requireUser(s.approveFaces))
 	mux.HandleFunc("GET /api/faces/rethink", s.requireAdmin(s.rethinkCount))
 	mux.HandleFunc("POST /api/faces/rethink", s.requireAdmin(s.rethinkFaces))
@@ -431,6 +434,7 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 		"duration": it.Duration, "codec": it.Codec, "ext": ext,
 		"desc": it.Desc, "keywords": it.Keywords, "place": it.Place, "category": it.Category,
 		"live": it.LiveVideo, "fav": s.lib.IsFav(userName(r), it), "faces": faces, "v": it.Key()[:8],
+		"events":  s.lib.EventLinks(it.ID),
 		"facesOK": itemOK, "facesMine": whole, "faceRedo": redo,
 	}
 	if ed := s.lib.EditedFields(it); len(ed) > 0 {
@@ -493,6 +497,33 @@ func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	events, ready := s.lib.Events()
 	writeJSON(w, r, map[string]any{"events": events, "ready": ready})
+}
+func (s *Server) mergeEvents(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs   []string `json:"ids"`
+		Title string   `json:"title"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, "Invalid event", http.StatusBadRequest)
+		return
+	}
+	event, err := s.lib.MergeEvents(req.IDs, req.Title)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, r, event)
+}
+
+func (s *Server) event(w http.ResponseWriter, r *http.Request) {
+	events, _ := s.lib.Events()
+	for _, e := range events {
+		if e.ID == r.PathValue("id") {
+			writeJSON(w, r, e)
+			return
+		}
+	}
+	http.NotFound(w, r)
 }
 func (s *Server) editEvent(w http.ResponseWriter, r *http.Request) {
 	var req gallery.EventEdit
@@ -775,6 +806,16 @@ func (s *Server) approveFaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, r, map[string]any{"ok": true, "undo": prev})
+}
+
+func (s *Server) checkPhotoFaces(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	it := s.lib.Get(id)
+	if it == nil || it.Kind != gallery.Photo {
+		http.Error(w, "Unbekanntes Foto", http.StatusBadRequest)
+		return
+	}
+	s.queue(w, r, gallery.OpCheckFaces, gallery.CheckFacesArgs{IDs: []string{id}})
 }
 
 // rethinkCount tells how many photos "Gesichter neu suchen" would look at.

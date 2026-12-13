@@ -195,6 +195,15 @@ func TestExtraFacesTakenIn(t *testing.T) {
 	if l.promoteExtras(true) {
 		t.Error("taken in twice after looking again")
 	}
+	// An extra result cached before a user rejection must not bring the
+	// rejected region back, even when it would now match a known person.
+	if _, err := l.LabelFace(a.ID, 1, labelNoFace); err != nil {
+		t.Fatal(err)
+	}
+	a.Extra = []Face{a.Faces[1]}
+	if l.promoteExtras(true) || len(a.Faces) != 2 {
+		t.Fatal("cached extra revived a rejected detection")
+	}
 }
 
 // boxFaces finds no face; asked with a box it embeds the box itself

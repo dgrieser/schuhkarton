@@ -1,12 +1,14 @@
 package gallery
 
 import (
+	"context"
 	"errors"
 	"math"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/dgrieser/schuhkarton/internal/background"
 )
@@ -22,6 +24,7 @@ import (
 
 // rematchFace is a face looked at by RematchNames, with what was found.
 type rematchFace struct {
+	id    string // item id when the matching snapshot was taken
 	it    *Item
 	idx   int
 	f     Face // as it was, to see whether it changed meanwhile
@@ -47,7 +50,7 @@ type rematchRef struct {
 
 // RematchCount returns how many faces RematchNames would look at.
 func (l *Library) RematchCount() int {
-	_, faces, _ := l.rematchSnapshot("")
+	_, faces, _ := l.rematchSnapshot("", nil)
 	return len(faces)
 }
 
@@ -85,7 +88,7 @@ func (l *Library) RematchNames() (int, error) {
 	if !l.rematching.CompareAndSwap(false, true) {
 		return 0, errors.New("names are already being matched")
 	}
-	_, faces, _ := l.rematchSnapshot("")
+	_, faces, _ := l.rematchSnapshot("", nil)
 	if len(faces) == 0 {
 		l.rematching.Store(false)
 		return 0, nil
@@ -100,7 +103,71 @@ func (l *Library) RematchNames() (int, error) {
 // rematch is RematchNames (person: RematchPerson), right here; it returns
 // the faces looked at and the faces whose name changed.
 func (l *Library) rematch(person string) (looked, changed int) {
-	refs, faces, here := l.rematchSnapshot(person)
+	return l.rematchScope(person, nil)
+}
+
+// Only the requested image is scanned. Its open faces are matched against
+// approved references across the library, without waiting for a full regroup.
+func (l *Library) checkPhotoFaces(id string) error {
+	it := l.Get(id)
+	if it == nil || it.Kind != Photo {
+		return errors.New("Unbekanntes Foto")
+	}
+	if whole, _ := l.FaceFlags(it); whole {
+		return errors.New("Zuerst die Bestätigung für das Foto aufheben")
+	}
+	st := l.FaceStatus()
+	if !st.Detection {
+		return errors.New("Gesichtserkennung nicht verfügbar")
+	}
+	ctx := l.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(background.Interactive(ctx), 2*time.Minute)
+	defer cancel()
+	if err := l.runFaceScan(ctx, it, true); err != nil {
+		l.logf("faces: single photo check: %v", err)
+		return errors.New("Gesichter konnten nicht geprüft werden")
+	}
+	if st.Recognition {
+		// With no open candidate there is no need to read all references.
+		approved, _ := l.FaceApproval(it)
+		for _, ok := range approved {
+			if !ok {
+				l.rematchScope("", it)
+				break
+			}
+		}
+	}
+	// Until the full clustering pass, avoid showing the former occupant
+	// of a reused index. Hints are suggestions and never grant approval.
+	l.mu.RLock()
+	if it.ID != id || l.byID[id] != it {
+		l.mu.RUnlock()
+		return errors.New("Foto wurde inzwischen geändert")
+	}
+	s := l.people
+	s.mu.Lock()
+	for i, f := range it.Faces {
+		k := FaceRef{id, i}.key()
+		if it.FacesOK || faceKept(f, approvedLabel(s.labels[k])) {
+			continue
+		}
+		delete(s.byFace, k)
+		if f.Hint != "" && !rejects(s.labels[k], f.Hint) {
+			s.byFace[k] = "n-" + slug(f.Hint)
+		}
+	}
+	s.mu.Unlock()
+	l.mu.RUnlock()
+	l.saveSoon()
+	l.regroup()
+	return nil
+}
+
+func (l *Library) rematchScope(person string, photo *Item) (looked, changed int) {
+	refs, faces, here := l.rematchSnapshot(person, photo)
 	if len(faces) == 0 {
 		return 0, 0
 	}
@@ -134,7 +201,7 @@ func (l *Library) rematch(person string) (looked, changed int) {
 	}
 	byFrame := map[frame][]*rematchFace{}
 	for k := range faces {
-		fr := frame{faces[k].it.ID, faces[k].f.T}
+		fr := frame{faces[k].id, faces[k].f.T}
 		byFrame[fr] = append(byFrame[fr], &faces[k])
 	}
 	for fr, fs := range byFrame {
@@ -169,11 +236,11 @@ func (l *Library) rematch(person string) (looked, changed int) {
 		}
 		var out []Face
 		for _, f := range fs {
-			if f.idx >= len(it.Faces) {
+			if f.id != it.ID || f.idx >= len(it.Faces) {
 				continue
 			}
 			cur := it.Faces[f.idx]
-			if !sameBox(cur, f.f) || cur.OK || cur.Manual || cur.Hint == f.hint {
+			if !sameBox(cur, f.f) || cur.OK || cur.Manual || cur.Hint == f.hint || l.people.labelOf(FaceRef{it.ID, f.idx}.key()) != f.label {
 				continue
 			}
 			if out == nil {
@@ -190,7 +257,7 @@ func (l *Library) rematch(person string) (looked, changed int) {
 	l.logf("faces: names of %d faces not approved matched anew, %d changed", len(faces), changed)
 	if changed > 0 {
 		l.markDirty()
-		if person == "" { // one person: RematchPerson groups anew itself, at once
+		if person == "" && photo == nil { // one person: RematchPerson groups anew itself, at once
 			l.regroup()
 		}
 	}
@@ -200,7 +267,7 @@ func (l *Library) rematch(person string) (looked, changed int) {
 // rematchSnapshot lists the named people with their approved faces, the
 // faces not approved (with an embedding, in items not approved as a
 // whole), and per picture the names approved faces have there.
-func (l *Library) rematchSnapshot(person string) ([]*rematchRef, []rematchFace, map[frame]map[string]bool) {
+func (l *Library) rematchSnapshot(person string, photo *Item) ([]*rematchRef, []rematchFace, map[frame]map[string]bool) {
 	s := l.people
 	s.mu.RLock()
 	labels := make(map[string]string, len(s.labels))
@@ -222,17 +289,37 @@ func (l *Library) rematchSnapshot(person string) ([]*rematchRef, []rematchFace, 
 	byName := map[string]*rematchRef{}
 	var faces []rematchFace
 	here := map[frame]map[string]bool{}
+	// Faces are copy-on-write. Release the library lock before normalizing
+	// thousands of reference vectors, especially on the single-photo path.
+	type snapshot struct {
+		id       string
+		item     *Item
+		faces    []Face
+		w, h     int
+		approved bool
+	}
 	l.mu.RLock()
+	var items []snapshot
 	for _, it := range l.items {
-		for i, f := range it.Faces {
-			key := FaceRef{it.ID, i}.key()
+		if len(it.Faces) != 0 {
+			items = append(items, snapshot{it.ID, it, it.Faces, it.W, it.H, it.FacesOK})
+		}
+	}
+	l.mu.RUnlock()
+	for _, snap := range items {
+		it := snap.item
+		for i, f := range snap.faces {
+			key := FaceRef{snap.id, i}.key()
 			label := labels[key]
 			if !faceKept(f, approvedLabel(label)) {
+				if photo != nil && photo != it {
+					continue
+				}
 				if person != "" && !inPerson[key] {
 					// not asked about: the name it has now (as grouped, its hint counted)
 					// stays, and is taken in its picture
 					if n := personOf[key]; n != "" {
-						fr := frame{it.ID, f.T}
+						fr := frame{snap.id, f.T}
 						if here[fr] == nil {
 							here[fr] = map[string]bool{}
 						}
@@ -240,10 +327,10 @@ func (l *Library) rematchSnapshot(person string) ([]*rematchRef, []rematchFace, 
 					}
 					continue
 				}
-				if it.FacesOK || (f.Emb == nil && f.Emb2 == nil) {
+				if snap.approved || (f.Emb == nil && f.Emb2 == nil) {
 					continue
 				}
-				r := rematchFace{it: it, idx: i, f: f, hint: "", label: label}
+				r := rematchFace{id: snap.id, it: it, idx: i, f: f, hint: "", label: label}
 				if f.Emb != nil {
 					r.emb = normalize(f.Emb)
 				}
@@ -251,8 +338,8 @@ func (l *Library) rematchSnapshot(person string) ([]*rematchRef, []rematchFace, 
 					r.emb2 = unit2(f.Emb2)
 				}
 				short := float32(-1)
-				if it.W > 0 && it.H > 0 {
-					short = min(f.W*float32(it.W), f.H*float32(it.H))
+				if snap.w > 0 && snap.h > 0 {
+					short = min(f.W*float32(snap.w), f.H*float32(snap.h))
 				}
 				r.weak = f.Score < weakScore || (short >= 0 && short < weakPx)
 				faces = append(faces, r)
@@ -269,11 +356,13 @@ func (l *Library) rematchSnapshot(person string) ([]*rematchRef, []rematchFace, 
 			if name == "" {
 				continue
 			}
-			fr := frame{it.ID, f.T}
-			if here[fr] == nil {
-				here[fr] = map[string]bool{}
+			if photo == nil || photo == it {
+				fr := frame{snap.id, f.T}
+				if here[fr] == nil {
+					here[fr] = map[string]bool{}
+				}
+				here[fr][name] = true
 			}
-			here[fr][name] = true
 			ref := byName[name]
 			if ref == nil {
 				ref = &rematchRef{name: name}
@@ -287,7 +376,6 @@ func (l *Library) rematchSnapshot(person string) ([]*rematchRef, []rematchFace, 
 			}
 		}
 	}
-	l.mu.RUnlock()
 
 	refs := make([]*rematchRef, 0, len(byName))
 	for _, r := range byName {
