@@ -454,11 +454,15 @@ and undoes the last decision. What is left as it is (*So lassen*,
   place is only the name of their folder (not metadata, not an edit, not
   what their position says): *Stimmt* (Enter) confirms it; when the
   position, or the positions of the photos of the same time, give another
-  place, a button with that place (A) takes it instead.
-- **Ungefähre Daten:** dates from the numbered photos around a file (see
-  [Data](#data)): *Stimmt* (Enter) keeps the date as an edit (exact from then
-  on, also when the photos around go), *Datum falsch* (K) brings back the
-  date of the folder or the file and keeps it.
+  place, a button with that place (A) takes it instead. *Ort ändern* lets
+  you type a city or full address as the visible place name, tap the map
+  or enter coordinates. Text alone does not move the pin. The optional
+  lookup searches towns offline or addresses in online mode.
+- **Ungefähre Daten:** review and edit the date and time estimated from
+  surrounding numbered photos (see [Data](#data)). *Speichern* (Enter)
+  saves the displayed values as a manual edit. *Verwerfen* (K) discards
+  the suggestion and uses the fallback shown with its source. *Später*
+  leaves the decision open.
 
   The same review also offers dates from yellow or orange camera stamps
   when capture metadata is missing or suspect. The background check screens
@@ -469,7 +473,9 @@ and undoes the last decision. What is left as it is (*So lassen*,
   document-only OCR setups and leaves full-photo OCR settings unchanged.
   The review prefers day/month/year for ambiguous dates, checks calendar
   bounds and shows conflicting readings. Correct the fields before confirming.
-  A date without a time is saved at noon.
+  For stamps without a time, the picker suggests the local modification
+  time from the file index, or noon if unavailable. This is a starting
+  value, not evidence of the original capture time.
 
 ## Events in Memories
 

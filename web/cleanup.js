@@ -195,7 +195,54 @@
   const placeWhy = (c) => (c.from === 'near' ? t('aus Fotos derselben Zeit') : t('aus dem Ordnernamen beim Import'));
   const altWhy = (c) => (c.altFrom === 'gps' ? t('laut GPS') : t('laut Fotos derselben Zeit'));
   const dayTime = (ts) => `${SK.fmtDay(ts)} ${SK.fmtTime(ts)}`;
-  const baseWhy = (c) => (c.baseSrc === 'folder' ? t('Ordner') : t('Dateidatum'));
+  const baseWhy = (c) => t(({ folder: 'Ordner', mtime: 'Änderungsdatum der Datei', name: 'Dateiname', exif: 'Kamera' })[c.baseSrc] || 'Bisheriges Datum');
+  // The native picker follows the browser locale. Spell out the selected
+  // month beside it and use the exact same wall clock for preview and save.
+  function dateReview(c) {
+    const now = new Date();
+    const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    return `<div class="cl-sugg cl-date"><div>
+      <b>${icon('cal')}<span data-preview aria-live="polite"></span></b>
+      <div class="stamp-fields">
+        <label><small data-day-source></small><input type="date" required min="1900-01-01" max="${today}" aria-label="${esc(t('Datum'))}"></label>
+        <label><small data-time-source></small><input type="time" required step="1" aria-label="${esc(t('Uhrzeit'))}"></label>
+      </div>
+      ${c.alternative ? '<button type="button" class="link" data-other-date></button>' : ''}
+      ${c.base ? `<small>${esc(t('Bei „Verwerfen“'))} · ${esc(baseWhy(c))} · ${esc(dayTime(c.base))}</small>` : ''}
+    </div></div>`;
+  }
+
+  function bindDateReview(el, c, fit) {
+    const fields = $('.stamp-fields', el), date = $('input[type=date]', fields), time = $('input[type=time]', fields);
+    const other = $('[data-other-date]', el);
+    let alternative = false;
+    const select = () => {
+      const iso = new Date((alternative ? c.alternative : c.taken) * 1000).toISOString();
+      const clock = !c.stamp || (alternative ? c.altClock : c.clock);
+      date.value = iso.slice(0, 10);
+      time.value = clock ? iso.slice(11, 19) : c.modTime || '12:00';
+      const initialDay = date.value, initialTime = time.value;
+      const daySource = c.stamp ? t('Datumsstempel im Bild') : t('Datum aus Nachbarfotos');
+      if (c.agreed) $('[data-day-source]', fields).title = t('Beide Lesungen stimmen überein');
+      const timeSource = !c.stamp ? t('Geschätzte Uhrzeit') : clock ? t('Uhrzeit im Bild')
+        : c.modTime ? t('Änderungszeit der Datei') : t('Standardzeit');
+      if (other) {
+        const ts = alternative ? c.taken : c.alternative;
+        other.textContent = `${t('Abweichende Lesung')} · ${(alternative ? c.clock : c.altClock) ? dayTime(ts) : SK.fmtDay(ts)}`;
+      }
+      fields.oninput = () => {
+        $('[data-day-source]', fields).textContent = date.value === initialDay ? daySource : t('Datum');
+        $('[data-time-source]', fields).textContent = time.value === initialTime ? timeSource : t('Uhrzeit');
+        $('[data-preview]', el).textContent = date.validity.valid && time.validity.valid
+          ? `${SK.fmtDay(date.valueAsNumber / 1000)} · ${time.value.replace(/^(..:..):00$/, '$1')}` : t('Datum und Uhrzeit prüfen');
+        fit();
+      };
+      fields.oninput();
+    };
+    if (other) other.onclick = () => { alternative = !alternative; select(); };
+    select();
+  }
+
   const cardLine = (kind, c) => {
     if (kind === 'place') return c.from === 'near' ? `${icon('right')} ${esc(c.place)}` : `${esc(c.place)}${c.alt ? ` · ${esc(c.alt)}?` : ''}`;
     if (kind === 'dates') return esc(SK.fmtDay(c.taken));
@@ -479,9 +526,9 @@
     };
   };
   // the place: only while the file still has none, when it had none
-  ACTS.place = (c, place) => editAct(c, { place, noPlaceOnly: c.from === 'near' });
+  ACTS.place = (c, fields) => editAct(c, { ...fields, noPlaceOnly: c.from === 'near' });
   // the date confirmed: kept as an edit (exact from now on, also when the photos around go)
-  ACTS.date = (c, value) => editAct(c, { taken: value || new Date(c.taken * 1000).toISOString().slice(0, 19) });
+  ACTS.date = (c, taken) => editAct(c, { taken });
 
   // the files of a quick round: the first dozen, those put off for later last
   const putOff = new Map(); // id -> order put off
@@ -542,7 +589,8 @@
       const left = (L[kind] || []).filter((c) => !done.some((x) => x.id === c.id && x.what !== 'later' && !x.failed)).length;
       const parts = [stats.rotate && t('{n} gedreht', { n: num(stats.rotate) }), stats.trash && t('{n} gelöscht', { n: num(stats.trash) }),
         stats.move && t('{n} zu den Dokumenten', { n: num(stats.move) }), stats.place && t('{n} Orte übernommen', { n: num(stats.place) }),
-        stats.date && t('{n} Daten bestätigt', { n: num(stats.date) }), stats.keep && t('{n} bleiben so', { n: num(stats.keep) }),
+        stats.date && t('{n} Daten gespeichert', { n: num(stats.date) }),
+        stats.keep && t(kind === 'dates' ? '{n} Vorschläge verworfen' : '{n} bleiben so', { n: num(stats.keep) }),
         stats.later && t('{n} für später', { n: num(stats.later) })].filter(Boolean);
       el.innerHTML = `${top}<div class="qz-body"><div class="qz-end">${icon('check')}<h2>${esc(isRound ? t('Runde fertig') : t('Alle durchgesehen'))}</h2>
           <p>${esc(parts.join(' · ') || t('Nichts entschieden'))}</p>
@@ -673,40 +721,28 @@
     // the main button: orientation as the picture is shown (turned: turn it, as it is: keep it)
     const yesOf = () => kind === 'orient' ? (turn ? [t('Drehen'), 'rotate'] : [t('So lassen'), 'check'])
       : kind === 'small' ? [t('Löschen'), 'trash'] : kind === 'docs' ? [t('Dokument'), 'file']
-        : kind === 'place' && cur()?.from === 'near' ? [t('Übernehmen'), 'pin'] : [t('Stimmt'), 'check'];
+        : kind === 'dates' ? [t('Speichern'), 'check']
+          : kind === 'place' && cur()?.from === 'near' ? [t('Übernehmen'), 'pin'] : [t('Stimmt'), 'check'];
     const yesHTML = () => { const [l, ic] = yesOf(); return `${icon(ic)}<span>${esc(l)}</span>`; };
     const render = () => {
       if (ended) { end(); return; }
       const c = cur();
       if (!c) { end(); return; }
       if (kind === 'orient' && turn === null) turn = picked = c.turn;
-      const when = c.stamp && !c.clock ? SK.fmtDay(c.taken) : c.taken ? `${SK.fmtDay(c.taken)} ${SK.fmtTime(c.taken)}` : '';
+      const when = kind !== 'dates' && c.taken ? dayTime(c.taken) : '';
       // the turns: a toggle each (pressed again: as it is), right above the button that turns
       const turns = kind === 'orient' ? `<div class="cl-turnrow"><div class="cl-turns" role="group" aria-label="${esc(t('Drehen'))}">${[[270, 'rotl', '90° nach links', 'L'], [180, 'refresh', '180°', 'U'], [90, 'rotate', '90° nach rechts', 'R']].map(([deg, ic, l, key]) =>
         `<button type="button" data-turn="${deg}" class="${turn === deg ? 'on' : ''}" aria-pressed="${turn === deg}" title="${esc(t(l))} (${key})">${icon(ic)}${deg === c.turn ? `<em>${esc(t('Vorschlag'))}</em>` : ''}</button>`).join('')}</div></div>` : '';
       // orientation has no button of its own to keep it: the main one does as the picture shows
-      const noLabel = { small: t('Behalten'), docs: t('Kein Dokument'), dates: t('Datum falsch') }[kind]
+      const noLabel = { small: t('Behalten'), docs: t('Kein Dokument'), dates: t('Verwerfen') }[kind]
         || (kind === 'place' && c.from === 'near' ? t('Ohne Ort lassen') : '');
       // places and dates: what is suggested, and where from; the photo of the same time beside it
       const nearPic = c.nearId ? `<img class="cl-nearpic" alt="" src="${(() => { const it = S.byId.get(c.nearId); return it ? SK.thumbURL(it) : `/t/${c.nearId}/s.jpg`; })()}" title="${esc(nearLine(c))}">` : '';
-      const stampFields = (ts, clock) => {
-        const iso = new Date(ts * 1000).toISOString();
-        const now = new Date();
-        const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-        return `<input type="date" required min="1900-01-01" max="${today}" value="${iso.slice(0, 10)}" aria-label="${t('Datum')}">
-          <input type="time" step="1" value="${clock ? iso.slice(11, 19) : ''}" aria-label="${t('Aufnahmezeit')}">`;
-      };
-      const sugg = kind === 'place' ? `<div class="cl-sugg">${nearPic}<div><b>${icon('pin')} ${esc(c.place)}</b><small>${esc(placeWhy(c))}${c.from === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>
+      const sugg = kind === 'place' ? `<div class="cl-sugg">${nearPic}<div>
+          <div class="cl-place"><b>${icon('pin')} ${esc(c.place)}</b><button type="button" class="btn" data-change-place>${icon('edit')}${esc(t('Ort ändern'))}</button></div>
+          <small>${esc(placeWhy(c))}${c.from === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>
           ${c.alt ? `<small>${esc(altWhy(c))}: <b>${esc(c.alt)}</b>${c.altFrom === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>` : ''}</div></div>`
-        : c.stamp ? `<div class="cl-sugg"><div>
-          <small>${t('Datumsstempel im Bild')} · ${t(c.agreed ? 'Beide Lesungen stimmen überein' : 'Vorschlag prüfen')}</small>
-          <div class="stamp-fields">${stampFields(c.stamp, c.clock)}</div>
-          ${c.alternative ? `<button type="button" class="link" data-other-date>${t('Abweichende Lesung')} · ${c.altClock ? dayTime(c.alternative) : SK.fmtDay(c.alternative)}</button>` : ''}
-          <small data-no-clock ${c.clock ? 'hidden' : ''}>${t('Nur Datum, gespeichert mit 12:00 Uhr')}</small>
-          ${c.base ? `<small>${t('Bisheriges Datum')} · ${dayTime(c.base)}</small>` : ''}
-        </div></div>`
-        : kind === 'dates' ? `<div class="cl-sugg"><div><b>${icon('cal')} ${esc(dayTime(c.taken))}</b><small>${esc(t('aus den Fotos mit den Nummern davor und danach'))}</small>
-          ${c.base ? `<small>${esc(t('sonst'))}: ${esc(SK.fmtDay(c.base))} (${esc(baseWhy(c))})</small>` : ''}</div></div>` : '';
+        : kind === 'dates' ? dateReview(c) : '';
       el.innerHTML = `${top}
         <div class="dp-stage cl-stage${kind === 'orient' ? ' cl-toggle' : ''}" title="${esc(kind === 'orient' ? t('Antippen: gedreht oder unverändert zeigen') : t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false">
           ${kind === 'orient' ? `<span class="cl-badge${turn ? ' on' : ''}">${esc(turn ? t('gedreht') : t('unverändert'))}</span>
@@ -717,21 +753,15 @@
         <div class="dp-qacts">${turns}${sugg}${kind === 'docs' ? `<span class="dp-sum">${esc(t('Nach {d}', { d: `${c.root}/${c.dir}` }))}</span>` : ''}
           <div class="dp-qbtns ${kind}">${kind === 'docs' ? `<button type="button" data-del title="${esc(t('In den Papierkorb (Entf)'))}">${icon('trash')}</button>` : ''}${noLabel ? `<button type="button" data-keep title="${esc(noLabel)} (K)">${esc(noLabel)}</button>` : ''}${kind === 'place' && c.alt ? `<button type="button" data-alt title="${esc(t('{p} übernehmen', { p: c.alt }))} (A)">${icon('pin')}<span>${esc(c.alt)}</span></button>` : ''}
           <button type="button" data-later title="${esc(t('Später entscheiden'))} (→)">${esc(t('Später'))}</button>
-          <button type="button" class="primary" data-yes title="${esc(t('Bestätigen'))} (Enter)">${yesHTML()}</button></div></div>`;
+          <button type="button" class="primary" data-yes title="${esc(yesOf()[0])} (Enter)">${yesHTML()}</button></div></div>`;
       bindTop();
       $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
-      if (c.stamp) {
-        const fields = $('.stamp-fields', el);
-        fields.oninput = () => { $('[data-no-clock]', el).hidden = !!$('input[type=time]', fields).value; };
-        let other = true;
-        $('[data-other-date]', el)?.addEventListener('click', (e) => {
-          fields.innerHTML = other ? stampFields(c.alternative, c.altClock) : stampFields(c.stamp, c.clock);
-          fields.oninput();
-          const stamp = other ? c.stamp : c.alternative;
-          e.currentTarget.textContent = `${t('Abweichende Lesung')} · ${(other ? c.clock : c.altClock) ? dayTime(stamp) : SK.fmtDay(stamp)}`;
-          other = !other;
+      if (kind === 'dates') bindDateReview(el, c, fit);
+      $('[data-change-place]', el)?.addEventListener('click', () => {
+        ui.editPlace(c, (fields) => {
+          if (el.isConnected && cur() === c) decide('place', fields);
         });
-      }
+      });
       const img = $('.cl-img', el);
       img.onload = fit;
       const upcoming = byId.get(ids[pos + 1]);
@@ -749,18 +779,17 @@
       if (keepB) keepB.onclick = () => decide('keep');
       if (delB) delB.onclick = () => decide('trash');
       const altB = $('[data-alt]', el);
-      if (altB) altB.onclick = () => decide('place', c.alt);
+      if (altB) altB.onclick = () => decide('place', { place: c.alt });
       $('[data-later]', el).onclick = () => decide('later');
       $('[data-yes]', el).onclick = yes;
     };
     const yes = () => {
       if (kind === 'orient') { if (turn) decide('rotate', turn); else decide('keep'); }
-      else if (kind === 'place') { const c = cur(); if (c?.from === 'near') decide('place', c.place); else decide('keep'); } // the folder's place: confirmed
+      else if (kind === 'place') { const c = cur(); if (c?.from === 'near') decide('place', { place: c.place }); else decide('keep'); } // the folder's place: confirmed
       else if (kind === 'dates') {
         const date = $('.stamp-fields input[type=date]', el), time = $('.stamp-fields input[type=time]', el);
-        if (!date) decide('date');
-        else if (date.reportValidity() && time.reportValidity()) {
-          const clock = time.value || '12:00';
+        if (date.reportValidity() && time.reportValidity()) {
+          const clock = time.value;
           decide('date', `${date.value}T${clock}${clock.length === 5 ? ':00' : ''}`);
         }
       }
@@ -783,9 +812,9 @@
       if (e.key === 'Escape') close();
       else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') { if (done.length) stepBack(); }
       else if (ended) return;
-      else if (e.key === 'Enter') yes();
+      else if (e.key === 'Enter' && !e.target.closest?.('button')) yes();
       else if (e.key === 'k' || e.key === 'K') { if (kind === 'orient' || $('[data-keep]', el)) decide('keep'); }
-      else if ((e.key === 'a' || e.key === 'A') && kind === 'place' && cur()?.alt) decide('place', cur().alt);
+      else if ((e.key === 'a' || e.key === 'A') && kind === 'place' && cur()?.alt) decide('place', { place: cur().alt });
       else if (e.key === 'ArrowRight') decide('later');
       else if (kind === 'docs' && e.key === 'Delete') decide('trash');
       else if (e.key === 'o' || e.key === 'O') openViewer();

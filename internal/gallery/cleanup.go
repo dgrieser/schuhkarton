@@ -320,10 +320,11 @@ type CleanupItem struct {
 	NearID   string `json:"nearId,omitempty"`
 	NearDiff int64  `json:"nearDiff,omitempty"`
 	NearSame bool   `json:"nearSame,omitempty"`
-	// dates: the date by the folder or the file instead (Src "folder" or
-	// "mtime")
+	// dates: the date and source left after rejecting the suggestion.
+	// ModTime is the file's local clock, never a change to the suggested day.
 	Base        int64  `json:"base,omitempty"`
 	BaseSrc     string `json:"baseSrc,omitempty"`
+	ModTime     string `json:"modTime,omitempty"`
 	Stamp       int64  `json:"stamp,omitempty"`
 	Clock       bool   `json:"clock,omitempty"`
 	Alternative int64  `json:"alternative,omitempty"`
@@ -494,6 +495,16 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 		if c.Stamp != 0 {
 			c.Taken = c.Stamp
 		}
+		if kind == CleanDates {
+			c.Base, c.BaseSrc = it.Taken, it.TakenSrc
+			if it.TakenSrc == SrcNumber {
+				// Rejecting a stamp also rejects interpolation for this file.
+				c.Base, c.BaseSrc = it.dateBase, it.dateBaseSrc
+			}
+			if it.MTime > 0 {
+				c.ModTime = time.Unix(it.MTime, 0).Format("15:04")
+			}
+		}
 		out = append(out, c)
 	}
 	items := l.Items()
@@ -516,12 +527,12 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 					s = parseStamp(l.OCRText(it))
 				}
 				if s.Time != 0 && (s.Time/86400 != it.Taken/86400 || s.Clock && s.Time/60 != it.Taken/60 || ApproxDate(it.TakenSrc)) {
-					add(it, CleanupItem{Stamp: s.Time, Clock: s.Clock, Alternative: s.Alternative, AltClock: s.AltClock, Agreed: s.Agreed, Base: it.Taken, BaseSrc: it.TakenSrc})
+					add(it, CleanupItem{Stamp: s.Time, Clock: s.Clock, Alternative: s.Alternative, AltClock: s.AltClock, Agreed: s.Agreed})
 					continue
 				}
 			}
 			if it.TakenSrc == SrcNumber {
-				add(it, CleanupItem{Base: it.dateBase, BaseSrc: it.dateBaseSrc})
+				add(it, CleanupItem{})
 			}
 		}
 		return out, nil
