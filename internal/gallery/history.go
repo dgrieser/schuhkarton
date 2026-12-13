@@ -77,6 +77,7 @@ type history struct {
 	path    string
 	days    int
 	appends int
+	wake    chan struct{} // coalesce requests to rewrite the journal when idle
 	// recent moves (old id -> new id): a change recorded right after its
 	// operation takes along a move that slipped in between
 	recent []recentRename
@@ -88,17 +89,18 @@ type recentRename struct {
 }
 
 func newHistory(dir string, days int) *history {
-	h := &history{byID: map[string]*Change{}, path: filepath.Join(dir, "history.jsonl"), days: days}
+	h := &history{wake: make(chan struct{}, 1), byID: map[string]*Change{}, path: filepath.Join(dir, "history.jsonl"), days: days}
 	h.load()
 	return h
 }
 
 type histEvent struct {
-	C   *Change           `json:"c,omitempty"`
-	U   string            `json:"u,omitempty"`
-	At  int64             `json:"at,omitempty"`
-	By  string            `json:"by,omitempty"`
-	Ren map[string]string `json:"rn,omitempty"`
+	C       *Change           `json:"c,omitempty"`
+	U       string            `json:"u,omitempty"`
+	At      int64             `json:"at,omitempty"`
+	By      string            `json:"by,omitempty"`
+	Ren     map[string]string `json:"rn,omitempty"`
+	Expired []string          `json:"expired,omitempty"`
 }
 
 // keepFrom is the oldest time still kept.
@@ -117,7 +119,9 @@ func (h *history) load() {
 	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 64<<20)
+	lines := 0
 	for sc.Scan() {
+		lines++
 		var ev histEvent
 		if json.Unmarshal(sc.Bytes(), &ev) != nil {
 			continue
@@ -126,7 +130,9 @@ func (h *history) load() {
 	}
 	f.Close()
 	h.prune()
-	h.compact()
+	if sc.Err() == nil && lines != len(h.list) {
+		h.compact()
+	}
 }
 
 // apply takes one event into the list; the caller holds mu (or loads).
@@ -145,6 +151,14 @@ func (h *history) apply(ev histEvent) {
 		}
 	case len(ev.Ren) > 0:
 		h.renameItems(ev.Ren)
+	case len(ev.Expired) > 0:
+		// prune removes these in one pass after replay, even if the
+		// retention period has since increased.
+		for _, id := range ev.Expired {
+			if c := h.byID[id]; c != nil {
+				c.At = 0
+			}
+		}
 	}
 }
 
@@ -165,28 +179,71 @@ func (h *history) prune() int {
 	return n
 }
 
-// compact writes the file anew with what is kept; the caller holds mu.
-func (h *history) compact() {
-	var b strings.Builder
-	for _, c := range h.list {
-		if line, err := json.Marshal(histEvent{C: c}); err == nil {
-			b.Write(line)
-			b.WriteByte('\n')
-		}
-	}
-	if err := writeFileAtomic(h.path, []byte(b.String())); err == nil {
-		h.appends = 0
+// Keep the journal append-only on the request path. Encoding thousands of
+// changes, or waiting behind an index save, used to stall unrelated edits.
+func (h *history) requestCompact() {
+	select {
+	case h.wake <- struct{}{}:
+	default:
 	}
 }
 
-// write appends one event; now and then the file is written anew instead.
-// The caller holds mu.
+// snapshot copies the only slice changed in place by renameChange.
+// Undo is replaced wholesale, and Names and Info are immutable.
+func (h *history) snapshot() []Change {
+	list := make([]Change, len(h.list))
+	for i, c := range h.list {
+		list[i] = *c
+		list[i].Items = slices.Clone(c.Items)
+	}
+	return list
+}
+
+func (h *history) compact() error {
+	h.mu.Lock()
+	list, version := h.snapshot(), h.appends
+	h.mu.Unlock()
+
+	f, err := os.CreateTemp(filepath.Dir(h.path), "history.jsonl.*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	w := bufio.NewWriterSize(f, 64<<10)
+	enc := json.NewEncoder(w)
+	for i := range list {
+		if err = enc.Encode(histEvent{C: &list[i]}); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	err = w.Flush()
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// An edit, undo or rename landed while writing. The old file already
+	// includes it. Discard this snapshot and try again after the visit.
+	if h.appends != version {
+		h.requestCompact()
+		return nil
+	}
+	if err := os.Rename(f.Name(), h.path); err != nil {
+		return err
+	}
+	h.appends = 0
+	return nil
+}
+
+// write appends one event. The caller holds mu.
 func (h *history) write(ev histEvent) {
 	h.appends++
 	if h.appends > 500 {
-		h.prune()
-		h.compact()
-		return
+		h.requestCompact()
 	}
 	line, err := json.Marshal(ev)
 	if err != nil {
@@ -257,11 +314,21 @@ func (h *history) add(c *Change, alive func(string) bool) {
 	h.mu.Unlock()
 }
 
-// expire forgets what has become too old (and writes the file anew then);
-// the caller holds mu.
+// Entries are sorted on load and appended oldest first. Evict just the
+// expired prefix, even when the journal has reached its size limit.
 func (h *history) expire() {
-	if len(h.list) > 0 && (h.list[0].At < h.keepFrom() || len(h.list) > historyMax) && h.prune() > 0 {
-		h.compact()
+	from := h.keepFrom()
+	var expired []string
+	for len(h.list) > 0 && (h.list[0].At < from || len(h.list) > historyMax) {
+		id := h.list[0].ID
+		delete(h.byID, id)
+		expired = append(expired, id)
+		h.list[0] = nil
+		h.list = h.list[1:]
+	}
+	if len(expired) > 0 {
+		h.write(histEvent{Expired: expired})
+		h.requestCompact()
 	}
 }
 
@@ -643,33 +710,21 @@ func (l *Library) History(before string, limit int, kind, by string) (out []Chan
 	if l.hist == nil {
 		return nil, 0, false
 	}
-	// copies: moves and undos change the kept ones meanwhile
-	l.hist.mu.Lock()
-	l.hist.expire()
-	list := make([]*Change, len(l.hist.list))
-	for i, c := range l.hist.list {
-		cp := *c
-		cp.Items = append([]string(nil), c.Items...)
-		list[i] = &cp
-	}
-	days = l.hist.days
-	l.hist.mu.Unlock()
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
+	// Copy only the requested page while holding the journal lock. Quick
+	// rounds look up a small page after every edit to find its undo entry.
+	l.hist.mu.Lock()
+	l.hist.expire()
+	days = l.hist.days
+	list := l.hist.list
 	start := len(list) - 1
 	if before != "" {
-		start = -1 // forgotten meanwhile: nothing older to show
-		for i, c := range list {
-			if c.ID == before {
-				start = i - 1
-				break
-			}
+		for start >= 0 && list[start].ID != before {
+			start--
 		}
-	}
-	inTrash := map[string]bool{}
-	for _, e := range l.TrashList() {
-		inTrash[e.ID] = true
+		start--
 	}
 	for i := start; i >= 0; i-- {
 		c := list[i]
@@ -683,7 +738,18 @@ func (l *Library) History(before string, limit int, kind, by string) (out []Chan
 			more = true
 			break
 		}
-		v := ChangeView{Change: c}
+		cp := *c
+		cp.Items = slices.Clone(c.Items)
+		out = append(out, ChangeView{Change: &cp})
+	}
+	l.hist.mu.Unlock()
+	inTrash := map[string]bool{}
+	for _, e := range l.TrashList() {
+		inTrash[e.ID] = true
+	}
+	for i := range out {
+		v := &out[i]
+		c := v.Change
 		v.CanUndo, v.Why = l.canUndo(c, inTrash)
 		if c.Kind == ChDelete {
 			var entries []string
@@ -694,7 +760,6 @@ func (l *Library) History(before string, limit int, kind, by string) (out []Chan
 				}
 			}
 		}
-		out = append(out, v)
 	}
 	return out, days, more
 }

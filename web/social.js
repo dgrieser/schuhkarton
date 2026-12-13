@@ -53,7 +53,7 @@
   }
 
   async function reloadDetail(it) {
-    const d = await api(`/api/item/${it.id}`).catch(() => null);
+    const d = await V.readDetail(it).catch(() => null);
     if (!d || V.it !== it) return;
     V.detail = d;
     const local = S.byId.get(it.id);

@@ -26,6 +26,23 @@ func (l *Library) Start(ctx context.Context) {
 			loop(ctx)
 		}()
 	}
+	// The journal stays usable through a restart, even if a pending
+	// compaction never ran. Only rewrite it between visits.
+	l.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-l.hist.wake:
+			}
+			if background.Wait(ctx) != nil {
+				return
+			}
+			if err := l.hist.compact(); err != nil {
+				l.logf("history: %v", err)
+			}
+		}
+	})
 	// the first quick round need not wait for the ranking either
 	l.bg.Add(1)
 	go func() {

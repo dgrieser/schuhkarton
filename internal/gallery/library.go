@@ -935,15 +935,6 @@ func (l *Library) loadIndex() {
 			it.MetaSig = "" // written into the file before; a sidecar now
 			moved++
 		}
-		// edits.json is committed before the next batched index save.
-		if o := l.override(it); o != nil && (o.Turn != nil || it.Rot != o.Rot) {
-			old := shownOrient(it)
-			l.applyOverride(it)
-			d := (orientMR[shownOrient(it)][1] - orientMR[old][1] + 360) % 360
-			if d != 0 {
-				turnFaces(it, d)
-			}
-		}
 		items = append(items, it)
 	}
 	if moved > 0 {
@@ -953,6 +944,20 @@ func (l *Library) loadIndex() {
 	if n := l.addedFromImports(items); n > 0 {
 		l.logf("index: import date or mark of %d files taken from the import folder's records", n)
 		l.markDirty()
+	}
+	// Gob omits the private date fallback and folder-place flags. Rebuild
+	// them from cached metadata before serving reviews, even with the NAS
+	// offline. Import records above can add the Imported flag on restart.
+	for _, it := range items {
+		// edits.json can also be newer than the batched index save.
+		if !it.Imported && !ApproxDate(it.TakenSrc) && l.override(it) == nil {
+			continue
+		}
+		old := shownOrient(it)
+		l.finishItem(it)
+		if d := (orientMR[shownOrient(it)][1] - orientMR[old][1] + 360) % 360; d != 0 {
+			turnFaces(it, d)
+		}
 	}
 	l.setItems(items)
 	l.formatsKnown.Store(idx.Formats)

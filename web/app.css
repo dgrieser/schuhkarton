@@ -527,6 +527,9 @@ body.has-scrubber .view { padding-right: 64px; }
   position: absolute; left: -2px; top: 100%; margin-top: 4px; white-space: nowrap;
   background: rgba(0, 0, 0, .72); padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600;
 }
+.v-face[aria-busy] { border-style: dashed; cursor: progress; }
+.v-face[aria-busy] span { display: inline-flex; align-items: center; gap: 4px; }
+.v-face[aria-busy] span .i { width: 13px; height: 13px; }
 .v-face.unknown { border-style: dashed; border-color: rgba(255, 255, 255, .6); }
 /* names (and their ticks) lie above the frames of other faces, the one pointed at above the others */
 .v-face span { z-index: 1; }
@@ -590,6 +593,7 @@ body.has-scrubber .view { padding-right: 64px; }
 }
 .v-info h3 { margin: 22px 0 8px; font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: #8b919a; font-weight: 700; }
 .v-info h3:first-child { margin-top: 4px; }
+.v-info [data-face-info] h3 { margin-top: 22px; }
 .v-info .big { font-size: 18px; font-weight: 700; letter-spacing: -.01em; }
 .v-info .muted { color: #9aa1ab; }
 .v-info .kv { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start; margin: 8px 0; }
@@ -601,6 +605,8 @@ body.has-scrubber .view { padding-right: 64px; }
 .v-info .faces { display: flex; flex-wrap: wrap; gap: 10px; }
 .v-info .faces a { display: grid; justify-items: center; gap: 4px; width: 64px; font-size: 11.5px; text-align: center; color: #c9ccd1;
   -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; } /* a long press opens the face's menu */
+.v-info .faces a[aria-busy] { cursor: progress; }
+.v-info .faces a[aria-busy] > .i { width: 52px; height: 52px; padding: 10px; }
 .v-info .faces img { -webkit-user-drag: none; }
 .v-info .faces img { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; background: #222; }
 /* an approved face: a small check on its picture */
@@ -1972,18 +1978,34 @@ a.bg-n { color: var(--accent); text-decoration: none; }
 .fpanel [data-ps] + .chips .chip { height:32px; white-space:nowrap; max-width:100%; overflow:hidden; }
 .fpanel .chips.limited { max-height:222px; overflow:clip; }
 .facet-more { margin-top:8px; padding:6px 0; }
-.head .tools.people-tools { flex-wrap:wrap; }
+.people-title { display: flex; position: relative; align-items: center; gap: 2px; }
+.scan-info { border-radius: 50%; display: grid; place-items: center; width: 36px; height: 36px; margin-block: -6px; padding: 0; border: 0; background: none; color: var(--accent); }
+.scan-info .i { width: 19px; height: 19px; }
+#scanProgress { position: absolute; z-index: 4; left: 0; top: calc(100% + 6px); width: min(340px, 100%); background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 24px #0004; padding: 12px 14px; font-size: 14px; line-height: 1.45; }
+.head .tools.people-tools { flex-wrap: nowrap; max-width: 100%; min-width: 0; }
+.people-tools .filter-in { flex: 1 1 190px; width: 190px; min-width: 0; }
 .portrait-edit { padding:0; position:relative; }
 .portrait-edit svg { position:absolute; bottom:0; left:0; width:100%; height:34%; background:#0009; color:white; padding:2px; }
 .portrait-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(68px,1fr)); gap:8px; margin-bottom:12px; }
 .portrait-grid button { padding:0; border-radius:50%; overflow:hidden; aspect-ratio:1; }
 .portrait-grid img { display:block; width:100%; height:100%; object-fit:cover; }
 .portrait-grid button[aria-pressed=true] { outline:3px solid var(--accent); }
+@media (max-width: 940px) {
+  .people-tools .kindset button span { display: none; }
+}
 @media (max-width:760px) {
   .head:has(.people-tools), #eventList .head { flex-wrap:wrap; }
   #eventList .filter-in { flex:1 1 200px; min-width:0; }
-  .head .tools.people-tools { width:100%; flex:1 0 100%; margin:0; justify-content:space-between; }
-  .people-tools .filter-in { flex:1 0 100%; min-width:0; order:2; }
+  .head .tools.people-tools { width: 100%; flex: 1 0 100%; margin: 0; }
+  .people-tools .quick-btn { gap: 2px; padding: 0 8px; }
+  .people-tools .filter-in { width: 0; padding: 0 8px; }
+  .people-tools .kindset button { padding: 0 7px; }
+  .head .people-tools .zoom { display: none; }
+}
+@media (max-width: 355px) {
+  .people-tools .quick-btn { width: 38px; }
+  .people-tools .quick-btn .i:last-child { display: none; }
+  .people-tools .filter-in::placeholder { font-size: 13px; }
 }
 
 #eventList { margin:18px 0; }
