@@ -189,3 +189,36 @@ func TestKeepNumberDateOnMove(t *testing.T) {
 		}
 	}
 }
+
+func TestDateReviewSources(t *testing.T) {
+	l, _ := testLib(t, "Screenshot_20220710_001039.jpg")
+	it := l.Items()[0]
+	it.MTime = time.Date(2022, 7, 11, 23, 58, 42, 0, time.Local).Unix()
+	l.finishItem(it)
+	l.setOCR(it, &OCRInfo{Text: "12/11/2010"})
+	review := func() CleanupItem {
+		t.Helper()
+		list, err := l.CleanupList(CleanDates)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("date candidates: %v, %v", list, err)
+		}
+		return list[0]
+	}
+	c := review()
+	if c.BaseSrc != "name" || c.Base != time.Date(2022, 7, 10, 0, 10, 39, 0, time.UTC).Unix() ||
+		c.ModTime != "23:58" || c.Clock || c.Taken != time.Date(2010, 11, 12, 12, 0, 0, 0, time.UTC).Unix() {
+		t.Fatalf("filename, file clock and printed date must stay distinct: %+v", c)
+	}
+
+	// Rejecting a stamp also removes any number estimate underneath it.
+	it.TakenSrc = SrcNumber
+	it.dateBase, it.dateBaseSrc = c.Base-86400, "folder"
+	if got := review(); got.Base != it.dateBase || got.BaseSrc != "folder" || got.Stamp == 0 {
+		t.Fatalf("wrong fallback behind stamp: %+v", got)
+	}
+	it.MTime = 0
+	l.setOCR(it, &OCRInfo{})
+	if got := review(); got.ModTime != "" || got.Taken != it.Taken || got.Stamp != 0 || got.Base != it.dateBase {
+		t.Fatalf("estimate without file clock: %+v", got)
+	}
+}

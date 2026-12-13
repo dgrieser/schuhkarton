@@ -177,25 +177,33 @@
     else SK.rerender();
   }
 
-  async function editDialog(ids) {
+  // A quick round uses the same place and GPS controls, but queues the edit
+  // through its own history/undo flow. Open from the index without an item fetch.
+  SK.ui.editPlace = (c, save) => editDialog([c.id], { c, save });
+
+  async function editDialog(ids, review) {
     if (!admin() || !ids.length) return;
     const single = ids.length === 1;
-    const [d, places, facets] = await Promise.all([
+    const it = review && S.byId.get(ids[0]);
+    const placesRequest = api('/api/places').catch(() => []);
+    const [d, facets] = review ? [{
+      place: review.c.from === 'folder' ? review.c.place : '',
+      gps: it?.la !== undefined, lat: it?.la, lon: it?.lo,
+    }, {}] : await Promise.all([
       single ? api(`/api/item/${ids[0]}`).catch(() => null) : null,
-      api('/api/places').catch(() => []),
       api('/api/facets').catch(() => ({})),
     ]);
     if (single && !d) { toast(t('Element nicht gefunden')); return; }
     const ed = new Set(d?.edited || []);
     const badge = (f) => (ed.has(f) ? `<em class="adm-badge" title="${esc(t('Von Hand geändert'))}">${esc(t('geändert'))}</em>` : '');
-    const placeList = (places || []).map((p) => `<option value="${esc(p.name)}">`).join('');
+    let places = [];
     const catList = (facets.categories || []).map((c) => `<option value="${esc(c.label)}">`).join('');
     const bulkHint = single ? '' : `placeholder="${esc(t('unverändert'))}"`;
     const clearBox = (name) => (single ? '' : `<label class="adm-clear"><input type="checkbox" name="${name}Clear"> ${esc(t('leeren'))}</label>`);
-    const title = single ? t('Bearbeiten') : t('{n} Elemente bearbeiten', { n: num(ids.length) });
+    const title = review ? t('Ort ändern') : single ? t('Bearbeiten') : t('{n} Elemente bearbeiten', { n: num(ids.length) });
     const geoOn = !!S.config.geo && S.config.geo !== 'off';
     const dlg = dialog(title, `<form class="adm-form" autocomplete="off">
-      <div class="adm-f"><span class="lbl">${esc(t('Datum und Uhrzeit'))}${badge('taken')}</span>
+      ${review ? '' : `<div class="adm-f"><span class="lbl">${esc(t('Datum und Uhrzeit'))}${badge('taken')}</span>
         ${single ? `<input type="datetime-local" name="taken" value="${wall(d.taken)}" step="60">`
           : `<div class="seg adm-seg"><button type="button" data-dm="keep" class="on">${esc(t('Unverändert'))}</button><button type="button" data-dm="set">${esc(t('Festlegen'))}</button><button type="button" data-dm="shift">${esc(t('Verschieben'))}</button></div>
           <div class="adm-pane" data-pane="set" hidden><input type="datetime-local" name="taken" step="60"></div>
@@ -205,22 +213,24 @@
             <label><input type="number" name="sh" min="0" inputmode="numeric" placeholder="0"> ${esc(t('Std.'))}</label>
             <label><input type="number" name="sm" min="0" inputmode="numeric" placeholder="0"> ${esc(t('Min.'))}</label>
           </div>`}
-      </div>
-      <div class="adm-f"><span class="lbl">${esc(t('Ort'))}${badge('place')}</span>
-        <div class="adm-row2"><input name="place" list="admPlaces" value="${esc(d?.place || '')}" ${bulkHint}>${clearBox('place')}</div>
+      </div>`}
+      <div class="adm-f"><label for="admPlace" class="lbl">${esc(review ? t('Stadt oder Adresse') : t('Ort'))}${badge('place')}</label>
+        <div class="adm-row2"><input id="admPlace" name="place" list="admPlaces" value="${esc(d?.place || '')}" ${bulkHint}>${clearBox('place')}</div>
+        ${review ? `<small class="muted">${esc(t('Als Ortsname sichtbar. Für eine genaue Position auf die Karte tippen.'))}</small>` : ''}
         <button type="button" class="link adm-usepos" hidden></button>
-        <datalist id="admPlaces">${placeList}</datalist></div>
-      <div class="adm-f"><span class="lbl">${esc(t('Kategorie'))}${badge('category')}</span>
+        <datalist id="admPlaces"></datalist></div>
+      ${review ? '' : `<div class="adm-f"><span class="lbl">${esc(t('Kategorie'))}${badge('category')}</span>
         <div class="adm-row2"><input name="category" list="admCats" value="${esc(d?.category || '')}" ${bulkHint}>${clearBox('category')}</div>
-        <datalist id="admCats">${catList}</datalist></div>
+        <datalist id="admCats">${catList}</datalist></div>`}
       <div class="adm-f"><span class="lbl">${esc(t('Position'))}${badge('gps')}</span>
-        ${geoOn ? `<div class="adm-geo"><input name="geoq" type="search" enterkeyhint="search" placeholder="${esc(S.config.geo === 'online' ? t('Ort oder Adresse suchen, mit Enter') : t('Ort suchen'))}">
+        ${geoOn ? `<div class="adm-geo"><div class="adm-row2"><input name="geoq" type="search" enterkeyhint="search" placeholder="${esc(S.config.geo === 'online' ? t('Ort oder Adresse suchen') : t('Ort suchen'))}">
+            <button type="button" class="btn" data-search-place>${esc(t('Suchen'))}</button></div>
           <div class="adm-geo-list"></div></div>` : ''}
         <div class="adm-map" id="admMap"></div>
         <button type="button" class="link adm-geoplace" hidden></button>
-        <div class="adm-row2"><input name="coords" placeholder="${esc(single ? t('Breite, Länge – oder auf die Karte tippen') : t('unverändert – auf die Karte tippen'))}" inputmode="decimal">
+        <div class="adm-row2"><input name="coords" aria-label="${esc(t('Breite, Länge'))}" placeholder="${esc(review ? t('Breite, Länge') : single ? t('Breite, Länge – oder auf die Karte tippen') : t('unverändert – auf die Karte tippen'))}" inputmode="decimal">
           <button type="button" class="btn" data-gpsclear>${esc(t('Entfernen'))}</button></div></div>
-      ${single ? `<div class="adm-f"><span class="lbl">${esc(t('Text im Bild'))}${badge('desc')}</span><textarea name="desc" rows="4">${esc(d.desc || '')}</textarea></div>` : ''}
+      ${single && !review ? `<div class="adm-f"><span class="lbl">${esc(t('Text im Bild'))}${badge('desc')}</span><textarea name="desc" rows="4">${esc(d.desc || '')}</textarea></div>` : ''}
       <p class="adm-note">${esc(S.config.writeFiles === false ? t('Änderungen bleiben in Schuhkarton; die Dateien bleiben unverändert.') : t('Änderungen werden auch in die Dateien geschrieben (falls möglich).'))}</p>
     </form>`, { wide: true });
     const f = $('form', dlg.body);
@@ -242,52 +252,78 @@
 
     // position: map, coordinates, place suggestion
     let gps; // undefined: unchanged, null: remove, {lat, lon}
+    let coordsDirty = false;
     const coords = f.coords;
     let map = null, mark = null;
     const fmt = (v) => (Math.round(v * 1e5) / 1e5).toString();
-    let setPos = (lat, lon, pan = false) => {
+    const setPos = (lat, lon, pan = false, knownName = '') => {
       gps = { lat, lon };
+      coordsDirty = false;
       coords.value = `${fmt(lat)}, ${fmt(lon)}`;
-      coords.classList.remove('bad');
+      coords.setCustomValidity('');
+      usePos.hidden = true;
+      geoPlace.hidden = true;
+      if (!knownName) nameOf(lat, lon);
       if (map) {
         if (!mark) mark = L.circleMarker([lat, lon], { radius: 8, color: '#fff', weight: 2, fillColor: '#f3b549', fillOpacity: 1 }).addTo(map);
         else mark.setLatLng([lat, lon]);
         if (pan) map.setView([lat, lon], Math.max(map.getZoom(), 12));
       }
     };
-    $('[data-gpsclear]', f).onclick = () => {
+    const clearPos = () => {
       gps = null;
+      coordsDirty = false;
       coords.value = '';
+      coords.setCustomValidity('');
+      geoPlace.hidden = true;
       coords.placeholder = t('Position wird entfernt');
       if (mark) { mark.remove(); mark = null; }
     };
-    coords.onchange = () => {
+    $('[data-gpsclear]', f).onclick = clearPos;
+    coords.oninput = () => {
+      coordsDirty = true;
+      coords.setCustomValidity('');
+    };
+    const readCoords = () => {
+      if (!coordsDirty) return;
+      if (!coords.value.trim()) { clearPos(); return; }
       const m = coords.value.trim().match(/^(-?\d+(?:[.,]\d+)?)\s*[,; ]\s*(-?\d+(?:[.,]\d+)?)$/);
-      if (!coords.value.trim()) return;
-      if (!m) { coords.classList.add('bad'); return; }
+      if (!m) { coords.setCustomValidity(t('Ungültige Koordinaten')); return; }
       const lat = parseFloat(m[1].replace(',', '.')), lon = parseFloat(m[2].replace(',', '.'));
-      if (Math.abs(lat) > 90 || Math.abs(lon) > 180) { coords.classList.add('bad'); return; }
+      if (Math.abs(lat) > 90 || Math.abs(lon) > 180) { coords.setCustomValidity(t('Ungültige Koordinaten')); return; }
       setPos(lat, lon, true);
     };
-    const placeAt = (name) => (places || []).find((p) => p.name.toLowerCase() === String(name).trim().toLowerCase() && (p.lat || p.lon));
+    coords.onchange = readCoords;
+    const placeAt = (name) => places.find((p) => p.name.toLowerCase() === String(name).trim().toLowerCase() && (p.lat || p.lon));
     const usePos = $('.adm-usepos', f);
     const offerPos = () => {
       const p = placeAt(f.place.value);
       usePos.hidden = !p || gps !== undefined || (single && d.gps);
       if (p) {
         usePos.textContent = t('Position von {p} übernehmen', { p: p.name });
-        usePos.onclick = () => { setPos(p.lat, p.lon, true); usePos.hidden = true; };
+        usePos.onclick = () => setPos(p.lat, p.lon, true, p.name);
       }
     };
     f.place.addEventListener('input', offerPos);
-    offerPos();
+    placesRequest.then((rows) => {
+      if (!f.isConnected) return;
+      places = rows || [];
+      $('#admPlaces', f).innerHTML = places.map((p) => `<option value="${esc(p.name)}">`).join('');
+      offerPos();
+      const p = placeAt(f.place.value || review?.c.place || '');
+      if (p && map && !mapMoved && gps === undefined && !d?.gps) map.setView([p.lat, p.lon], 11);
+    });
+    let mapMoved = false;
     if (window.L) {
       let start = [51.2, 10.4], zoom = 5;
-      const p = placeAt(d?.place || '');
-      if (single && d.gps) { start = [d.lat, d.lon]; zoom = 13; } else if (p) { start = [p.lat, p.lon]; zoom = 11; }
+      if (single && d.gps) { start = [d.lat, d.lon]; zoom = 13; }
       map = L.map($('#admMap', f), { attributionControl: false }).setView(start, zoom);
       SK.tileLayer().addTo(map);
-      map.on('click', (e) => setPos(e.latlng.lat, e.latlng.lng));
+      map.on('dragstart zoomstart', () => { mapMoved = true; });
+      map.on('click', (e) => {
+        const { lat, lng } = e.latlng.wrap();
+        if (Math.abs(lat) <= 90) setPos(lat, lng);
+      });
       if (single && d.gps) mark = L.circleMarker(start, { radius: 8, color: '#fff', weight: 2, fillColor: '#f3b549', fillOpacity: 1 }).addTo(map);
       setTimeout(() => map.invalidateSize(), 60);
     } else {
@@ -309,27 +345,28 @@
       if (!geoOn) return;
       const n = ++nameReq;
       const r = await api(`/api/admin/geo/name?lat=${lat}&lon=${lon}`).catch(() => null);
-      if (n === nameReq && gps && gps.lat === lat && gps.lon === lon) offerName(r?.name || '');
+      if (n === nameReq && f.isConnected && gps && gps.lat === lat && gps.lon === lon) offerName(r?.name || '');
     };
-    const setPos0 = setPos;
-    setPos = (lat, lon, pan) => { setPos0(lat, lon, pan); geoPlace.hidden = true; nameOf(lat, lon); };
     if (single && d.gps && d.geoPlace) offerName(d.geoPlace);
     const gq = f.geoq;
     if (gq) {
       const list = $('.adm-geo-list', f);
       let found = [], timer = 0, req = 0;
       const pick = (p) => {
-        setPos(p.lat, p.lon, false);
+        setPos(p.lat, p.lon, false, p.name);
         if (map) map.setView([p.lat, p.lon], Math.max(map.getZoom(), p.detail ? 16 : 13));
         list.innerHTML = '';
+        found = [];
         gq.value = p.name;
-        if (!f.place.value.trim() && !f.placeClear?.checked) f.place.value = p.name; else offerName(p.name);
+        const current = f.place.value.trim();
+        if ((review && current === d.place) || (!current && !f.placeClear?.checked)) f.place.value = p.name;
+        else offerName(p.name);
         offerPos();
       };
       const search = async () => {
         const q = gq.value.trim();
         const n = ++req;
-        if (q.length < 2) { list.innerHTML = ''; found = []; return; }
+        if (!f.isConnected || q.length < 2) { list.innerHTML = ''; found = []; return; }
         const r = await api(`/api/admin/geo/search?q=${encodeURIComponent(q)}`).catch((e) => ({ places: [], error: e.message }));
         if (n !== req) return;
         found = r.places || [];
@@ -337,7 +374,8 @@
           : `<span class="muted small">${esc(r.error ? t(r.error) : t('Nichts gefunden'))}</span>`;
       };
       // what was found for another text is not picked any more; the online service is asked only
-      // on Enter (the public Nominatim allows no search while typing)
+      // on explicit search (the public Nominatim allows no search while typing)
+      $('[data-search-place]', f).onclick = () => { clearTimeout(timer); search(); };
       gq.addEventListener('input', () => {
         clearTimeout(timer);
         req++;
@@ -355,7 +393,25 @@
     }
 
     const save = async () => {
-      const body = { ids };
+      readCoords(); // Ctrl+Enter can submit before change/blur
+      if (!coords.reportValidity()) return;
+      const body = {};
+      if (gps === null) body.clearGps = true;
+      else if (gps) { body.lat = gps.lat; body.lon = gps.lon; }
+      if (review) {
+        const name = f.place.value.trim();
+        if (!name && !gps) {
+          f.place.setCustomValidity(t('Ort eingeben oder Position wählen'));
+          f.place.reportValidity();
+          f.place.setCustomValidity('');
+          return;
+        }
+        if (name || d.place) body.place = name;
+        dlg.close();
+        review.save(body);
+        return;
+      }
+      body.ids = ids;
       if (single) {
         if (f.taken.value && f.taken.value !== wall(d.taken)) body.taken = f.taken.value;
         if (f.place.value.trim() !== (d.place || '')) body.place = f.place.value.trim();
@@ -375,8 +431,6 @@
           else if (f[k].value.trim()) body[k] = f[k].value.trim();
         }
       }
-      if (gps === null) body.clearGps = true;
-      else if (gps) { body.lat = gps.lat; body.lon = gps.lon; }
       if (Object.keys(body).length === 1) { toast(t('Nichts geändert')); return; }
       dlg.close();
       if (!single) SK.endSelection();
@@ -392,7 +446,10 @@
     $('[data-save]', dlg.foot).onclick = save;
     f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } });
     f.onsubmit = (e) => { e.preventDefault(); save(); };
-    (single ? f.taken : $('[data-dm="set"]', f))?.focus();
+    // On touch devices leave room for the map until the user taps a field.
+    if (!review || !matchMedia('(pointer: coarse)').matches) {
+      (review ? f.place : single ? f.taken : $('[data-dm="set"]', f))?.focus();
+    }
   }
 
   // ---------------------------------------------------------------------------
