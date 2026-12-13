@@ -2050,11 +2050,15 @@ a.bg-n { color: var(--accent); text-decoration: none; }
 #eventList small { color:var(--muted); }
 #eventList .card { min-width:0; scroll-margin-block:calc(var(--top) + 10px) 100px; }
 #eventList .card:has(.check) { -webkit-touch-callout:none; user-select:none; -webkit-user-select:none; }
-#eventList .card:hover .check, #eventList.picking .check { opacity:1; }
+#eventList.picking .check { opacity:1; }
 #eventList .card.sel .cv { background:color-mix(in srgb, var(--accent) 18%, var(--tile)); }
 #eventList .card.sel b { color:var(--accent); }
-@media (pointer:coarse) {
-  #eventList .card .check { opacity:1; width:28px; height:28px; }
+@media (hover:hover) and (pointer:fine) {
+  #eventList .card:hover .check { opacity:1; }
+}
+@media (hover:none), (pointer:coarse) {
+  #eventList:not(.picking) .check { display:none; }
+  #eventList.picking .check { width:28px; height:28px; }
 }
 .merge-list { display:grid; gap:4px; }
 .adm-box:has(.merge-list) > header b { white-space:normal; }
