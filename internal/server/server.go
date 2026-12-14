@@ -483,11 +483,11 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	t0 := time.Now()
-	hits := s.lib.Search(q, userName(r), r.URL.Query().Get("lang"))
+	hits, events := s.lib.SearchGallery(q, userName(r), r.URL.Query().Get("lang"))
 	if len(hits) > 20000 {
 		hits = hits[:20000]
 	}
-	writeJSON(w, r, map[string]any{"q": q, "hits": hits, "ms": time.Since(t0).Milliseconds()})
+	writeJSON(w, r, map[string]any{"q": q, "hits": hits, "events": events, "ms": time.Since(t0).Milliseconds()})
 }
 
 func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {

@@ -859,11 +859,22 @@
       return a;
     }
 
-    // swallowClick drops the click that follows a tap handled on pointerup, wherever it lands
+    // The opening tap's click can land on the newly opened viewer or never
+    // arrive. A new press always belongs to a different gesture.
     swallowClick() {
-      const stop = (ev) => { ev.preventDefault(); ev.stopPropagation(); done(); };
-      const done = () => { clearTimeout(timer); removeEventListener('click', stop, true); };
+      const stop = (ev) => {
+        if (!ev.detail) return; // keyboard or programmatic activation
+        ev.preventDefault();
+        ev.stopPropagation();
+        done();
+      };
+      const done = () => {
+        clearTimeout(timer);
+        removeEventListener('click', stop, true);
+        removeEventListener('pointerdown', done, true);
+      };
       const timer = setTimeout(done, 700);
+      addEventListener('pointerdown', done, true);
       addEventListener('click', stop, true);
     }
 
@@ -3081,28 +3092,34 @@
   // ---------------------------------------------------------------------------
   // search box with suggestions
   // ---------------------------------------------------------------------------
+  function memoryLabel(o) {
+    const ts = S.byId.get(o.cover)?.t;
+    return `<span class="memory-label">${esc(o.label)}${ts ? `<small>${fmtDay(ts)}</small>` : ''}</span>`;
+  }
+
   {
     const q = $('#q'), box = $('#suggest');
     let opts = [], on = -1;
-    const TYPES = { ort: 'Ort', person: 'Person', kategorie: 'Kategorie', kamera: 'Kamera', jahr: 'Jahr', monat: 'Monat', wochentag: 'Wochentag', jahreszeit: 'Jahreszeit', tageszeit: 'Tageszeit', tag: 'Stichwort' };
+    const TYPES = { ereignis: 'Erinnerung', ort: 'Ort', person: 'Person', kategorie: 'Kategorie', kamera: 'Kamera', jahr: 'Jahr', monat: 'Monat', wochentag: 'Wochentag', jahreszeit: 'Jahreszeit', tageszeit: 'Tageszeit', tag: 'Stichwort' };
     const SYNTAX = EN ? ['place:', 'person:', 'year:2019', 'month:june', 'type:video', 'type:selfie', 'text:', '-word'] : ['ort:', 'person:', 'jahr:2019', 'monat:juni', 'typ:video', 'typ:selfie', 'text:', '-wort'];
     const draw = () => {
       if (!q.value.trim()) {
-        box.innerHTML = `<div class="hint">${t('Suche in Ort, Personen, Datum, Ordnern, Kamera und im {b}.', { b: `<b>${t('Text in Bildern')}</b>` })}<br>
+        box.innerHTML = `<div class="hint">${t('Suche in Orten, Personen, Erinnerungen, Datum, Ordnern, Kamera und im {b}.', { b: `<b>${t('Text in Bildern')}</b>` })}<br>
           ${t('Filter')}: ${SYNTAX.map((x) => `<code>${x}</code>`).join(' ')}</div>`;
       } else {
-        box.innerHTML = opts.map((o, i) => `<button data-i="${i}" class="${i === on ? 'on' : ''}"><span class="t">${esc(TYPES[o.type] ? t(TYPES[o.type]) : o.type)}</span>${esc(o.label)}<span class="n">${o.count ? num(o.count) : ''}</span></button>`).join('')
+        box.innerHTML = opts.map((o, i) => `<button data-i="${i}" class="${i === on ? 'on' : ''}"><span class="t">${esc(TYPES[o.type] ? t(TYPES[o.type]) : o.type)}</span>${o.event ? memoryLabel(o) : esc(o.label)}<span class="n">${o.count ? num(o.count) : ''}</span></button>`).join('')
           + `<button data-i="-1" class="${on === opts.length ? 'on' : ''}"><span class="t">${t('Suche')}</span>${t('„{q}“ überall', { q: esc(q.value) })}</button>`;
       }
       box.hidden = false;
     };
     const fetchS = debounce(async () => {
       const v = q.value.trim();
-      if (!v) { opts = []; draw(); return; }
-      const last = v.split(/\s+/).pop();
-      opts = (await api(`/api/suggest?q=${encodeURIComponent(last)}&lang=${LANG}`, { quiet: true }).catch(() => [])) || [];
+      if (!v) return;
+      const results = await api(`/api/suggest?q=${encodeURIComponent(v)}&lang=${LANG}`, { quiet: true }).catch(() => []);
+      if (q.value.trim() !== v || document.activeElement !== q) return;
+      opts = results || [];
       on = -1;
-      if (document.activeElement === q) draw();
+      draw();
     }, 120);
     const go = (query) => {
       box.hidden = true;
@@ -3111,15 +3128,22 @@
     };
     const pick = (i) => {
       if (i < 0 || i >= opts.length) { go(q.value); return; }
+      if (opts[i].event) {
+        box.hidden = true;
+        q.blur();
+        location.hash = `#/ereignis/${encodeURIComponent(opts[i].event)}`;
+        return;
+      }
       const words = q.value.trim().split(/\s+/);
       words.pop();
       words.push(opts[i].query);
       q.value = words.join(' ');
       go(q.value);
     };
-    q.addEventListener('input', fetchS);
-    q.addEventListener('focus', () => { fetchS(); draw(); });
-    q.addEventListener('blur', () => setTimeout(() => (box.hidden = true), 150));
+    const update = () => { opts = []; on = -1; draw(); fetchS(); };
+    q.addEventListener('input', update);
+    q.addEventListener('focus', update);
+    q.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== q) box.hidden = true; }, 150));
     q.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') { on = Math.min(on + 1, opts.length); draw(); e.preventDefault(); }
       else if (e.key === 'ArrowUp') { on = Math.max(on - 1, -1); draw(); e.preventDefault(); }
@@ -4203,6 +4227,10 @@
         const text = parsed.words.join(' ').toLowerCase();
         const people = text ? S.people.filter((p) => p.name && p.name.toLowerCase().includes(text)).slice(0, 6) : [];
         const places = text ? [...new Set(items.map((it) => it.p).filter((p) => p && p.toLowerCase().includes(text)))].slice(0, 6) : [];
+        const memories = (res.events || []).map((o) => {
+          const cover = S.byId.get(o.cover);
+          return `<a href="#/ereignis/${encodeURIComponent(o.event)}">${cover ? `<img loading="lazy" src="${thumbURL(cover)}" alt="">` : icon('spark')}${memoryLabel(o)}</a>`;
+        }).join('');
         const jump = [...people.map((p) => `<a class="chip" href="#/person/${encodeURIComponent(p.id)}"><img src="${faceURL(p.cover.item, p.cover.idx)}" alt="">${esc(p.name)}</a>`),
           ...places.map((p) => `<a class="chip" href="#/ort/${encodeURIComponent(p)}">${icon('pin')}${esc(p)}</a>`)].join('');
         const active = parsed.filters.map((f, i) => `<button class="chip" data-rmf="${i}" title="${t('Filter entfernen')}">${f.neg ? `${t('ohne')} ` : ''}${esc(filterLabel(f))}${icon('x')}</button>`)
@@ -4215,7 +4243,8 @@
           items, kinds: !docQuery, group: sort === 'date' ? S.group : 'none', snips, scrub: sort === 'date',
           before: `<div class="active-filters">${active}${hiddenDocs ? `<button class="chip docs-hint" data-showdocs>${icon('file')}${pl(hiddenDocs, '{n} Dokument ausgeblendet', '{n} Dokumente ausgeblendet')} · ${t('zeigen')}</button>` : ''}<button class="chip" data-addf>${icon('sliders')}<span class="hide-m">${parsed.filters.length ? t('Filter ändern') : t('Filter hinzufügen')}</span><span class="only-m">${t('Filter')}</span></button>
             ${parsed.filters.length + parsed.words.length > 1 ? `<button class="chip" data-clear>${t('Alle entfernen')}</button>` : ''}</div>
-            ${jump ? `<div class="chips" style="margin-bottom:14px">${jump}</div>` : ''}`,
+            ${jump ? `<div class="chips" style="margin-bottom:14px">${jump}</div>` : ''}
+            ${memories ? `<section class="memory-results"><h2>${t('Erinnerungen')} · ${num(res.events.length)}</h2><div>${memories}</div></section>` : ''}`,
           emptyText: t('Andere Schreibweise, weniger Wörter oder weniger Filter probieren.'), tools: { group: false },
         });
         $('.head', view).classList.add('compact');
