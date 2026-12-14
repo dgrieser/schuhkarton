@@ -3832,7 +3832,8 @@
       const card = e.target.closest('[data-event]');
       if (!card) return;
       if (held === card) { held = null; e.preventDefault(); return; }
-      if ((pageSel === ps && (S.selecting || S.sel.size)) || e.target.closest('.check') || e.ctrlKey || e.metaKey || e.shiftKey) {
+      const check = e.pointerType !== 'touch' && e.target.closest('.check');
+      if ((pageSel === ps && (S.selecting || S.sel.size)) || check || e.ctrlKey || e.metaKey || e.shiftKey) {
         e.preventDefault();
         pick(card, e.shiftKey);
       }
@@ -4170,6 +4171,7 @@
       };
       trigger.onclick = () => menu(trigger, [
         { head: fmtLong(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 1000) },
+        ...(panel.hidden && pageSel ? [{ icon: 'select', label: t('Auswählen'), run: () => $('#selectBtn').click() }] : []),
         ...choices.map((c) => ({ icon: c.icon, label: c.label, run: () => show(c) })),
       ]);
       const collapse = () => {
