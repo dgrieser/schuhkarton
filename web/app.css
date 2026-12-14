@@ -178,10 +178,26 @@ body:has(#view .loading) .top .activity { opacity: 0; visibility: hidden; }
   border: 0; background: none; padding: 8px 10px; border-radius: 8px;
 }
 .suggest button.on, .suggest button:hover { background: var(--surface2); }
-.suggest .t { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); width: 72px; }
+.suggest .t { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); flex: 0 0 82px; }
 .suggest .n { margin-left: auto; color: var(--faint); font-size: 12px; }
 .suggest .hint { padding: 8px 10px; font-size: 12px; color: var(--faint); }
 .suggest .hint code { color: var(--muted); }
+.memory-label { min-width: 0; overflow-wrap: anywhere; }
+.memory-label small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
+.memory-results { margin-bottom: 14px; }
+.memory-results h2 { font-size: 14px; margin: 0 0 6px; }
+.memory-results > div { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.memory-results a {
+  display: flex; flex: none; align-items: center; gap: 10px; max-width: min(90%, 320px);
+  padding: 5px 12px 5px 5px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  font-size: 14px; font-weight: 600;
+}
+.memory-results a:is(:hover, :focus-visible) { border-color: var(--accent); }
+.memory-results img { width: 46px; height: 46px; flex: none; object-fit: cover; border-radius: 8px; }
+@media (max-width: 600px) {
+  .search { position: static; }
+  .suggest { top: 100%; left: 10px; right: 10px; }
+}
 .top-tools { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 
 .btn {

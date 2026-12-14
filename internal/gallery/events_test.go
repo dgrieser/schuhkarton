@@ -401,3 +401,65 @@ func TestEventSampledSplit(t *testing.T) {
 		t.Fatalf("missed actual break between samples: %s %v", cut, err)
 	}
 }
+
+func TestMemorySearch(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg")
+	items := l.Items()
+	items[0].Kind = Video
+	a, b, c := items[0].ID, items[1].ID, items[2].ID
+	if err := l.publishEvents(eventFile{Groups: []eventRecord{
+		{Event: Event{"first", "Am Mühlensee", []string{a, b}}},
+		{Event: Event{"second", "Mühlensee", []string{b, c}}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if hits := l.Search("muehlensee", "", "de"); len(hits) != 0 {
+		t.Fatal("memory titles changed rule matches", hits)
+	}
+	check := func(q string, n int, ids ...string) {
+		t.Helper()
+		hits, groups := l.SearchGallery(q, "", "de")
+		if len(hits) != n || len(groups) != len(ids) {
+			t.Fatalf("%q: hits %+v, memories %+v", q, hits, groups)
+		}
+		for i, id := range ids {
+			if groups[i].Event != id {
+				t.Fatal(q, groups)
+			}
+		}
+	}
+	check("MÜHLENSEE", 3, "second", "first")
+	check("muehlensee am", 2, "first")
+	check("typ:video muehlen", 1, "first")
+	check("typ:video -muehlen", 0)
+	check("typ:video", 1)
+	check("ort:muehlen", 0)
+	suggestions := l.Suggest("am muehl", "de")
+	if len(suggestions) != 1 || suggestions[0].Event != "first" || suggestions[0].Count != 2 || suggestions[0].Cover != a {
+		t.Fatal(suggestions)
+	}
+	same := "Mühlensee"
+	if err := l.EditEvent("first", EventEdit{Title: &same}); err != nil {
+		t.Fatal(err)
+	}
+	check("Mühlensee", 3, "first", "second")
+	title := "Bootsfahrt"
+	if err := l.EditEvent("first", EventEdit{Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	check("Mühlensee", 2, "second")
+	check("Boots", 2, "first")
+	if _, err := l.MergeEvents([]string{"second", "first"}, "Segeltörn"); err != nil {
+		t.Fatal(err)
+	}
+	check("Boots", 0)
+	check("Mühlensee", 0)
+	check("segeltoern", 3, "second")
+	if err := l.EditEvent("second", EventEdit{Delete: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("Segeltörn", 0)
+	if got := l.Suggest("Segeltörn", "de"); len(got) != 0 {
+		t.Fatal(got)
+	}
+}

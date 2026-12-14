@@ -120,6 +120,8 @@ type facet struct {
 	Label string `json:"label"`
 	Query string `json:"query"`
 	Count int    `json:"count"`
+	Event string `json:"event,omitempty"`
+	Cover string `json:"cover,omitempty"`
 	f     string
 }
 
@@ -393,7 +395,81 @@ func parseQuery(q string) []term {
 // the field, a leading "-" excludes. user's favorites match typ:favorit;
 // lang picks the language of snippets from AI descriptions.
 func (l *Library) Search(q, user, lang string) []Hit {
+	return l.searchItems(parseQuery(q), user, lang, nil)
+}
+
+// SearchGallery includes memory titles in interactive searches. Keep Search
+// independent of editable/generated groups for automated library rules.
+func (l *Library) SearchGallery(q, user, lang string) ([]Hit, []facet) {
 	terms := parseQuery(q)
+	idx := l.events.index.Load()
+	hits := l.searchItems(terms, user, lang, idx)
+	if len(hits) == 0 {
+		return hits, nil
+	}
+	return hits, idx.matches(terms, hits)
+}
+
+// Match all plain words in one title. For filtered searches, only link
+// memories with at least one matching item. Autocomplete has no item hits
+// and skips filtered queries rather than running a full search per key.
+func (idx *eventIndex) matches(terms []term, hits []Hit) []facet {
+	if idx == nil {
+		return nil
+	}
+	var words []term
+	var parts []string
+	for _, t := range terms {
+		if t.field == "" && !t.neg {
+			words = append(words, t)
+			parts = append(parts, t.words[0])
+		}
+	}
+	filtered := len(terms) != len(words)
+	if len(words) == 0 || filtered && hits == nil {
+		return nil
+	}
+	var allowed map[string]bool
+	if filtered {
+		allowed = make(map[string]bool)
+		for _, h := range hits {
+			for _, link := range idx.links[h.ID] {
+				allowed[link.ID] = true
+			}
+		}
+	}
+	// Prefer exact matches, then prefixes. Bound each bucket while typing.
+	limit := len(idx.titles)
+	if hits == nil {
+		limit = 4
+	}
+	var ranked [3][]facet
+	phrase := strings.Join(parts, " ")
+next:
+	for _, g := range idx.titles {
+		if filtered && !allowed[g.Event] {
+			continue
+		}
+		for _, t := range words {
+			if !contains(g.f, t.words) {
+				continue next
+			}
+		}
+		rank := 2
+		if g.f == phrase {
+			rank = 0
+		} else if strings.HasPrefix(g.f, phrase) {
+			rank = 1
+		}
+		if len(ranked[rank]) < limit {
+			ranked[rank] = append(ranked[rank], g)
+		}
+	}
+	out := append(append(ranked[0], ranked[1]...), ranked[2]...)
+	return out[:min(len(out), limit)]
+}
+
+func (l *Library) searchItems(terms []term, user, lang string, events *eventIndex) []Hit {
 	if len(terms) == 0 {
 		return nil
 	}
@@ -454,7 +530,16 @@ func (l *Library) Search(q, user, lang string) []Hit {
 				}
 				return 0, ""
 			}
-			return matchTerm(d, people[it.ID], it, t)
+			score, snippet := matchTerm(d, people[it.ID], it, t)
+			if events != nil && t.field == "" {
+				for _, link := range events.links[it.ID] {
+					if contains(link.folded, t.words) {
+						score += 8
+						break
+					}
+				}
+			}
+			return score, snippet
 		}
 		// plain words and exclusions: all must hold
 		for _, t := range terms {
@@ -741,15 +826,14 @@ func snippet(text, word string) string {
 	return out
 }
 
-// Suggest returns places, people, categories, cameras and years starting
-// with (or containing) the prefix.
-// Suggest completes a search word: people, places, categories, cameras,
-// years and date words. lang "en" suggests English words and syntax.
-func (l *Library) Suggest(prefix, lang string) []facet {
-	p := fold(strings.TrimSpace(prefix))
-	if p == "" {
+// Suggest matches memory titles against the whole input, and completes
+// the last word for ordinary filters.
+func (l *Library) Suggest(q, lang string) []facet {
+	fields := strings.Fields(q)
+	if len(fields) == 0 {
 		return nil
 	}
+	p := fold(fields[len(fields)-1])
 	si := l.index()
 	var out, weak []facet
 	for _, per := range l.People() {
@@ -763,6 +847,9 @@ func (l *Library) Suggest(prefix, lang string) []facet {
 		} else if strings.Contains(fn, p) {
 			weak = append(weak, f)
 		}
+	}
+	if utf8.RuneCountInString(q) >= 2 {
+		out = append(out, l.events.index.Load().matches(parseQuery(q), nil)...)
 	}
 	for _, f := range si.facets {
 		if strings.HasPrefix(f.f, p) {

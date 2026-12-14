@@ -45,34 +45,48 @@ type eventFile struct {
 	Cuts      map[string]bool
 }
 type EventLink struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	folded string
+}
+
+type eventIndex struct {
+	links  map[string][]EventLink
+	titles []facet
 }
 
 type eventStore struct {
-	links    atomic.Pointer[map[string][]EventLink]
+	index    atomic.Pointer[eventIndex]
 	mu       sync.Mutex
 	file     eventFile
 	revision uint64
 	ready    bool
 }
 
-// Publish a small reverse index so swiping in the viewer never scans
-// every event or waits on an events.json write.
+// Publish viewer links and searchable titles together. Neither the viewer
+// nor autocomplete needs the event lock while events.json is being saved.
 func (s *eventStore) set(f eventFile) {
-	links := make(map[string][]EventLink)
+	idx := &eventIndex{links: make(map[string][]EventLink), titles: make([]facet, 0, len(f.Groups))}
 	for _, g := range f.Groups {
+		if len(g.Items) == 0 {
+			continue
+		}
+		link := EventLink{ID: g.ID, Title: g.Title, folded: fold(g.Title)}
+		idx.titles = append(idx.titles, facet{
+			Type: "ereignis", Event: g.ID, Label: g.Title, Query: quoteIf(g.Title),
+			Count: len(g.Items), Cover: g.Items[0], f: link.folded,
+		})
 		for _, id := range g.Items {
-			links[id] = append(links[id], EventLink{ID: g.ID, Title: g.Title})
+			idx.links[id] = append(idx.links[id], link)
 		}
 	}
 	s.file = f
-	s.links.Store(&links)
+	s.index.Store(idx)
 }
 
 func (l *Library) EventLinks(id string) []EventLink {
-	if links := l.events.links.Load(); links != nil {
-		return (*links)[id]
+	if idx := l.events.index.Load(); idx != nil {
+		return idx.links[id]
 	}
 	return nil
 }
