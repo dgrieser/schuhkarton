@@ -8,8 +8,7 @@ import (
 	"github.com/mittwald/cli-kit/ai"
 )
 
-// rateWindow is how long the service counts requests; rateKeep is how many
-// of them are left for other programs on the account.
+// rateWindow is how long the service counts requests.
 var (
 	rateWindow = 61 * time.Second
 

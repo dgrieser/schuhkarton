@@ -8,9 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-
-	"github.com/mittwald/cli-kit/ai"
-
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+
+	"github.com/mittwald/cli-kit/ai"
 
 	"github.com/dgrieser/schuhkarton/internal/background"
 )
@@ -418,8 +417,17 @@ func lastLine(s string) string {
 
 // transcribe sends audio to /audio/transcriptions.
 func (c *aiClient) transcribe(ctx context.Context, audio []byte, name, model string) (*SpeechInfo, error) {
-
-	resp, err := c.getEndpoint().Transcribe(ctx, ai.AudioRequest{Data: audio, Filename: name, Model: model, Temperature: new(0.0)})
+	endpoint, err := c.getEndpoint()
+	if err != nil {
+		return nil, err
+	}
+	contentType := "audio/mpeg"
+	if strings.HasSuffix(name, ".wav") {
+		contentType = "audio/wav"
+	}
+	resp, err := endpoint.Transcribe(ctx, ai.AudioRequest{
+		Data: audio, Filename: name, ContentType: contentType, Model: model, Temperature: new(0.0),
+	})
 	if err != nil {
 		return nil, galleryError(ctx, err)
 	}

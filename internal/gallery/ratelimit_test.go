@@ -49,8 +49,7 @@ func TestRateBudget(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 5 {
-				var out map[string]any
-				if err := c.send(context.Background(), "POST", "/x", "application/json", []byte(`{}`), &out); err != nil {
+				if _, err := c.Models(context.Background()); err != nil {
 					errs <- err
 				}
 			}
@@ -84,8 +83,7 @@ func TestRateBudgetGivesUp(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := newAIClient(AIOptions{URL: srv.URL})
-	var out map[string]any
-	err := c.send(context.Background(), "POST", "/x", "application/json", []byte(`{}`), &out)
+	_, err := c.Models(context.Background())
 	if !rateLimited(err) || calls.Load() != int64(rateRetries) {
 		t.Errorf("err %v after %d calls", err, calls.Load())
 	}

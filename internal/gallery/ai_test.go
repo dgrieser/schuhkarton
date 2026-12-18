@@ -155,10 +155,16 @@ func (f *fakeAI) server(t *testing.T) *httptest.Server {
 				io.WriteString(w, `{"error":{"message":"bad form"}}`)
 				return
 			}
-			if _, _, err := r.FormFile("file"); err != nil {
+			file, h, err := r.FormFile("file")
+			if err != nil {
 				w.WriteHeader(400)
 				io.WriteString(w, `{"error":{"message":"no file"}}`)
 				return
+			}
+			defer file.Close()
+			want := map[string]string{"audio.mp3": "audio/mpeg", "test.wav": "audio/wav"}
+			if got := h.Header.Get("Content-Type"); got != want[h.Filename] {
+				t.Errorf("unexpected audio type for %s: %s", h.Filename, got)
 			}
 			switch r.FormValue("model") {
 			case "whisper-silent": // heard nothing it was sure of
@@ -182,6 +188,36 @@ func (f *fakeAI) server(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func TestAIClientEndpoint(t *testing.T) {
+	for _, address := range []string{"", " / ", "localhost:8000/v1", "https://", "http://[bad"} {
+		c := newAIClient(AIOptions{URL: address})
+		endpoint, err := c.getEndpoint()
+		var ae *aiError
+		if endpoint != nil || !errors.As(err, &ae) || !ae.fatal {
+			t.Errorf("expected a configuration error for %q, got %v", address, err)
+		}
+	}
+}
+
+func TestAIJobErrorScope(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"choices":false}`)
+	}))
+	defer srv.Close()
+	c := newAIClient(AIOptions{URL: srv.URL, Model: "vision"})
+	for _, img := range [][]byte{testPicture(), nil} {
+		_, err := c.describe(ctx, img, "", false)
+		if err == nil || jobStop(ctx, err) != nil {
+			t.Errorf("one bad response or image must not stop the queue: %v", err)
+		}
+	}
+	srv.Close()
+	if _, err := c.describe(ctx, testPicture(), "", false); jobStop(ctx, err) == nil {
+		t.Errorf("network failure must pause the queue: %v", err)
+	}
 }
 
 func TestAIClientErrors(t *testing.T) {

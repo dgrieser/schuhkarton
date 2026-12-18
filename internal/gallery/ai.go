@@ -10,7 +10,9 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -348,7 +350,7 @@ func (l *Library) jobImage(ctx context.Context, it *Item, n int, original bool) 
 type aiClient struct {
 	opt         AIOptions
 	http        *http.Client
-	getEndpoint func() *ai.Endpoint
+	getEndpoint func() (*ai.Endpoint, error)
 	video       ai.VideoSupport // the service takes no videos: frames instead (video.go)
 }
 
@@ -359,10 +361,19 @@ func newAIClient(o AIOptions) *aiClient {
 	if len(o.Languages) == 0 {
 		o.Languages = []string{"de", "en"}
 	}
-	o.URL = strings.TrimRight(o.URL, "/")
+	o.URL = strings.TrimRight(strings.TrimSpace(o.URL), "/")
 	c := &aiClient{opt: o, http: &http.Client{Timeout: 3 * time.Minute}}
-	c.getEndpoint = sync.OnceValue(func() *ai.Endpoint {
-		return ai.NewOpenAI(ai.Config{BaseURL: c.opt.URL, APIKey: c.opt.Key, HTTPClient: c.http, Timeout: c.http.Timeout, NonStreaming: true, Quota: budgetFor(c.opt.URL, c.opt.Key), Retrier: &ai.Retrier{MaxRateLimitRetries: rateRetries - 1}})
+	c.getEndpoint = sync.OnceValues(func() (*ai.Endpoint, error) {
+		// An empty BaseURL would select cli-kit's default provider.
+		u, err := url.Parse(c.opt.URL)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return nil, &aiError{msg: "Adresse des KI-Dienstes ungültig", fatal: true}
+		}
+		return ai.NewOpenAI(ai.Config{
+			BaseURL: c.opt.URL, APIKey: c.opt.Key, HTTPClient: c.http, Timeout: c.http.Timeout,
+			NonStreaming: true, Quota: budgetFor(c.opt.URL, c.opt.Key),
+			Retrier: &ai.Retrier{MaxRateLimitRetries: rateRetries - 1},
+		}), nil
 	})
 	return c
 }
@@ -385,10 +396,6 @@ func (e *aiError) Error() string {
 	return e.msg
 }
 
-func (c *aiClient) send(ctx context.Context, method, path, contentType string, body []byte, out any) error {
-	return galleryError(ctx, c.getEndpoint().DoJSON(ctx, method, path, contentType, body, out))
-}
-
 func galleryError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
@@ -402,7 +409,13 @@ func galleryError(ctx context.Context, err error) error {
 		ae.cause = e
 		return ae
 	}
-	return &aiError{msg: "Dienst nicht erreichbar: " + err.Error(), transient: true}
+	// Only transport failures pause the whole job. A bad media part or
+	// malformed reply belongs to one item and must not block later files.
+	var network net.Error
+	if errors.As(err, &network) {
+		return &aiError{cause: err, msg: "Dienst nicht erreichbar: " + err.Error(), transient: true}
+	}
+	return &aiError{cause: err, msg: "KI-Anfrage fehlgeschlagen: " + err.Error()}
 }
 
 func rateLimited(err error) bool {
@@ -454,7 +467,11 @@ func classify(status int, body []byte) *aiError {
 
 // Models lists the models the service offers.
 func (c *aiClient) Models(ctx context.Context) ([]string, error) {
-	models, err := c.getEndpoint().Models(ctx)
+	endpoint, err := c.getEndpoint()
+	if err != nil {
+		return nil, err
+	}
+	models, err := endpoint.Models(ctx)
 	if err != nil {
 		return nil, galleryError(ctx, err)
 	}
@@ -542,7 +559,11 @@ func (c *aiClient) chat(ctx context.Context, r ai.Request, disableThinking bool)
 	if disableThinking {
 		r.Extra = map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": false}}
 	}
-	out, err := c.getEndpoint().Complete(ctx, &r)
+	endpoint, err := c.getEndpoint()
+	if err != nil {
+		return nil, err
+	}
+	out, err := endpoint.Complete(ctx, &r)
 	return out, galleryError(ctx, err)
 }
 
