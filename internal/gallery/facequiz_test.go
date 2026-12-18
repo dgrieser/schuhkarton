@@ -43,6 +43,9 @@ func TestQuizRounds(t *testing.T) {
 	l.mu.Unlock()
 	l.recluster()
 
+	if name, approve := l.QuizCounts(); name != 3 || approve != 0 {
+		t.Fatalf("two groups and one clear single: %d to name, %d to approve", name, approve)
+	}
 	q, err := l.QuizFaces("name", 5, "")
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +74,9 @@ func TestQuizRounds(t *testing.T) {
 	}
 	if named != 4 {
 		t.Errorf("%d faces named Xaver, want 4", named)
+	}
+	if name, approve := l.QuizCounts(); name != 2 || approve != 3 {
+		t.Fatalf("after naming: %d to name, %d to approve", name, approve)
 	}
 	if q, _ := l.QuizFaces("name", 5, ""); len(q) != 2 || q[0].Photos != 3 || q[1].Item != lone.ID {
 		t.Errorf("name round after naming: %+v", q)
@@ -162,6 +168,64 @@ func TestQuizRounds(t *testing.T) {
 	if _, err := l.QuizFaces("other", 3, ""); err == nil {
 		t.Error("unknown mode accepted")
 	}
+}
+
+// A round spreads questions over photos. Each eligible face on one photo
+// still needs its own answer, even when another question goes first.
+func TestQuizCounts(t *testing.T) {
+	l, _ := testLib(t, "photo.jpg", "clip.jpg", "live.jpg")
+	l.faces = &listFaces{}
+	photo, clip, live := byRel(l, "photo.jpg"), byRel(l, "clip.jpg"), byRel(l, "live.jpg")
+	clear := Face{W: .3, H: .3, Score: .99}
+	cut := clear
+	cut.X = 2
+	l.mu.Lock()
+	for _, it := range []*Item{photo, clip, live} {
+		it.W, it.H = 1000, 1000
+		it.Faces = []Face{clear}
+	}
+	clip.Kind, live.Kind, live.LivePhoto = Video, Video, photo.ID
+	photo.Faces = []Face{clear, clear, cut, clear, clear, clear, clear,
+		{Emb: []float32{1, 0}}, {Emb2: []int8{1, 0}}, {OK: true, Emb: []float32{1, 0}}, {}}
+	l.mu.Unlock()
+	s := l.people
+	group := &Person{ID: "g", refs: []FaceRef{{photo.ID, 2}, {photo.ID, 3}}}
+	named := &Person{ID: "n", Name: "Ben"}
+	s.mu.Lock()
+	s.people = []*Person{group, named}
+	s.byID = map[string]*Person{"g": group, "n": named}
+	key := func(i int) string { return FaceRef{photo.ID, i}.key() }
+	s.byFace = map[string]string{key(2): "g", key(3): "g"}
+	s.labels[key(3)], s.labels[key(4)], s.labels[key(5)], s.labels[key(6)] = "!Ben", labelNoFace, labelHidden, "Ben"
+	for i := 7; i <= 10; i++ {
+		named.refs = append(named.refs, FaceRef{photo.ID, i})
+		s.byFace[key(i)] = "n"
+	}
+	s.mu.Unlock()
+
+	check := func(wantName, wantApprove int) {
+		t.Helper()
+		if name, approve := l.QuizCounts(); name != wantName || approve != wantApprove {
+			t.Fatalf("counts (%d, %d), want (%d, %d)", name, approve, wantName, wantApprove)
+		}
+	}
+	check(3, 2)
+	if round := l.quizName(12); len(round) != 2 {
+		t.Fatalf("want one question per picture, got %d", len(round))
+	}
+	s.mu.Lock()
+	s.labels[key(0)], s.labels[key(7)] = labelHidden, "Ben"
+	s.mu.Unlock()
+	check(2, 1)
+	s.mu.Lock()
+	delete(s.labels, key(0))
+	delete(s.labels, key(7))
+	s.mu.Unlock()
+	check(3, 2)
+	l.mu.Lock()
+	photo.FacesOK = true
+	l.mu.Unlock()
+	check(3, 0)
 }
 
 // TestQuizApproveAlt: a face to approve comes with the other named person it

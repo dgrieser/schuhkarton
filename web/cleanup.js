@@ -138,16 +138,19 @@
       const qs = SK.Quick.avail(), name = qs.find((q) => q.key === 'name'), appr = qs.find((q) => q.key === 'approve');
       if (!name && !appr) return '';
       const jobs = SK.faceJobs();
-      const fcard = (q, title, hint, n, extra = '') => `<div class="cl-card"><a class="cl-card-main" href="#/personen">${icon(q.icon === 'tag' ? 'face' : 'people')}<span class="qk-text"><b>${esc(t(title))}</b><small>${esc(t(hint))}</small></span>
-          <em class="qk-n${n === 0 ? ' none' : ''}">${n == null ? '' : n ? num(n) : '✓'}</em>${icon('right')}</a>
-          ${n !== 0 || extra ? `<div class="cl-btns">${n !== 0 ? `<button type="button" class="btn" data-fround="${q.key}">${icon('bolt')}<span>${esc(t(q.label))}</span></button>` : ''}${extra}</div>` : ''}</div>`;
-      return (name ? fcard(name, 'Gesichter ohne Namen', 'Gruppen von Gesichtern ohne Namen: wer ist das?', SK.faceTodo.name()) : '')
-        + (appr ? fcard(appr, 'Nicht bestätigte Gesichter', 'Erkannte Gesichter bestätigen oder richtigstellen', SK.faceTodo.approve(),
+      const fcard = (q, title, extra = '') => `<div class="cl-card"><a class="cl-card-main" href="#/personen">${icon(q.icon === 'tag' ? 'face' : 'people')}<span class="qk-text"><b>${esc(t(title))}</b><small>${esc(t(q.hint))}</small></span>
+          <em class="qk-n" data-qn="${q.key}"></em>${icon('right')}</a>
+          <div class="cl-btns"><button type="button" class="btn" data-fround="${q.key}">${icon('bolt')}<span>${esc(t(q.label))}</span></button>${extra}</div></div>`;
+      return (name ? fcard(name, 'Gesichter ohne Namen') : '')
+        + (appr ? fcard(appr, 'Nicht bestätigte Gesichter',
           jobs.map((j) => `<button type="button" class="btn" data-fjob="${j.key}">${icon(j.icon)}<span>${esc(j.label)}</span></button>`).join('')) : '');
     };
     draw();
     await Promise.all([loadStatus(true), SK.dupes?.count(), S.people.length ? null : SK.loadPeople().catch(() => {})]);
-    if (SK.route().view === 'aufraeumen' && view.isConnected) draw();
+    if (SK.route().view === 'aufraeumen' && view.isConnected) {
+      draw();
+      SK.Quick.refreshFaces();
+    }
   };
 
   // duplicates keep their page; the tabs come on top

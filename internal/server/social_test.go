@@ -182,6 +182,19 @@ func TestDupesAPIForAdmins(t *testing.T) {
 	}
 }
 
+func TestQuizCountsAPI(t *testing.T) {
+	f, _ := photoFixture(t)
+	const path = "/api/faces/quiz?counts=1"
+	if got := f.do("GET", path, "", "").Code; got != 401 {
+		t.Fatalf("anonymous counts: %d", got)
+	}
+	res := f.do("GET", path, "", f.login("Ben", "user-pass"))
+	got := decode(t, res.Body.String())
+	if res.Code != 200 || got["name"] != float64(0) || got["approve"] != float64(0) || len(got) != 2 {
+		t.Fatalf("empty counts: %d %v", res.Code, got)
+	}
+}
+
 func TestSinglePhotoFaceCheck(t *testing.T) {
 	f, id := photoFixture(t)
 	path := "/api/faces/" + id + "/check"
