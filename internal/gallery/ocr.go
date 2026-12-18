@@ -3,7 +3,6 @@ package gallery
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/mittwald/cli-kit/ai"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
@@ -399,35 +399,12 @@ func (c *aiClient) recognize(ctx context.Context, img []byte) (*OCRInfo, error) 
 	if glmOCR.MatchString(c.opt.Model) {
 		prompt = "Text Recognition:"
 	}
-	req := map[string]any{
-		"model":       c.opt.Model,
-		"temperature": 0,
-		"max_tokens":  4096,
-		"messages": []any{
-			map[string]any{"role": "user", "content": []any{
-				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(img)}},
-				map[string]any{"type": "text", "text": prompt},
-			}},
-		},
-	}
-	var resp struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-		Usage struct {
-			Total int `json:"total_tokens"`
-		} `json:"usage"`
-	}
-	if err := c.do(ctx, http.MethodPost, "/chat/completions", req, &resp); err != nil {
+	resp, err := c.chat(ctx, ai.Request{Messages: []ai.Message{ai.UserWith("", imagePart(img), ai.TextPart(prompt))}, Temperature: new(0.0), MaxTokens: 4096}, false)
+	if err != nil {
 		return nil, err
 	}
-	if len(resp.Choices) == 0 {
-		return nil, &aiError{msg: "leere Antwort"}
-	}
-	return &OCRInfo{Text: cleanOCR(resp.Choices[0].Message.Content), Model: c.opt.Model,
-		Tokens: resp.Usage.Total, At: time.Now().Unix()}, nil
+	return &OCRInfo{Text: cleanOCR(resp.Text), Model: c.opt.Model,
+		Tokens: resp.Usage.Total(), At: time.Now().Unix()}, nil
 }
 
 // ocrTranslation is what the model said about a recognized text: its
@@ -472,49 +449,53 @@ func (c *aiClient) trLangs() []string {
 	return out
 }
 
+// translationInput keeps one copy of a runaway OCR suffix. A model can
+// repeat an emoji or several lines up to its token limit, even stopping
+// partway through the last copy. Sending that loop on can make the
+// translator repeat it too. Leave the stored OCR and ordinary repeats alone.
+func translationInput(text string) string {
+	const minExtra = 512
+	if len(text) <= minExtra {
+		return text
+	}
+	r := []rune(text)
+	for period := 1; period <= min(512, len(r)/16); period++ {
+		start := len(r) - period
+		for start > 0 && r[start-1] == r[start-1+period] {
+			start--
+		}
+		if len(r)-start < max(16*period, period+minExtra) {
+			continue
+		}
+		// A preceding line may share its ending with the repeated block.
+		// Keep the first repeated line whole in that case.
+		if start > 0 && r[start-1] != '\n' {
+			if i := slices.Index(r[start:start+period], '\n'); i >= 0 {
+				start += i + 1
+			}
+		}
+		return strings.TrimSpace(string(r[:start+period]))
+	}
+	return text
+}
+
 // translate asks the model for the language of text and its translations.
 func (c *aiClient) translate(ctx context.Context, text string) (ocrTranslation, error) {
+	text = translationInput(text)
 	langs := c.trLangs()
-	req := map[string]any{
-		"model":       c.opt.Model,
-		"temperature": 0,
-		// two translations of a long page: about as many tokens as the
-		// text has bytes
-		"max_tokens": min(1024+len(text), 16384),
-		"messages": []any{
-			map[string]any{"role": "system", "content": trSystem},
-			map[string]any{"role": "user", "content": trPrompt(text, langs)},
-		},
-	}
-	if !c.noKwargs.Load() {
-		req["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
-	}
-	var resp struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-			FinishReason string `json:"finish_reason"`
-		} `json:"choices"`
-		Usage struct {
-			Total int `json:"total_tokens"`
-		} `json:"usage"`
-	}
-	if err := c.chat(ctx, req, &resp); err != nil {
+	resp, err := c.chat(ctx, ai.Request{System: trSystem, Messages: []ai.Message{ai.User(trPrompt(text, langs))}, Temperature: new(0.0), MaxTokens: min(1024+len(text), 16384)}, true)
+	if err != nil {
 		return ocrTranslation{}, err
 	}
-	if len(resp.Choices) == 0 {
-		return ocrTranslation{}, &aiError{msg: "leere Antwort"}
+	if resp.Finish == "length" {
+		return ocrTranslation{tokens: resp.Usage.Total()}, &aiError{msg: "Übersetzung abgeschnitten"}
 	}
-	if resp.Choices[0].FinishReason == "length" {
-		return ocrTranslation{tokens: resp.Usage.Total}, &aiError{msg: "Übersetzung abgeschnitten"}
-	}
-	tr, err := parseTranslation(resp.Choices[0].Message.Content, text, langs)
+	tr, err := parseTranslation(resp.Text, text, langs)
 	if err != nil {
-		debugAI("translation unusable (%v): %.400s", err, resp.Choices[0].Message.Content)
-		return ocrTranslation{tokens: resp.Usage.Total}, err
+		debugAI("translation unusable (%v): %.400s", err, resp.Text)
+		return ocrTranslation{tokens: resp.Usage.Total()}, err
 	}
-	tr.model, tr.tokens = c.opt.Model, resp.Usage.Total
+	tr.model, tr.tokens = c.opt.Model, resp.Usage.Total()
 	return tr, nil
 }
 

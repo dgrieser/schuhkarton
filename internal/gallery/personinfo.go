@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mittwald/cli-kit/ai"
+
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
 
@@ -317,7 +319,7 @@ Tell what they are from the name and the pictures: a male person, a female perso
 Return JSON: {"kind": "male", "sure": 0.9}
 - kind: one of male, female, dog, cat, horse, bird, animal (another animal), unknown.
 - sure: how sure you are, 0 to 1. Say unknown when you cannot tell.`
-	parts := []any{map[string]any{"type": "text", "text": prompt}}
+	parts := []ai.Part{ai.TextPart(prompt)}
 	for _, f := range faces {
 		parts = append(parts, imagePart(f))
 	}

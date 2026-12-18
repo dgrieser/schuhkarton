@@ -2,7 +2,6 @@ package gallery
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -14,6 +13,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/mittwald/cli-kit/ai"
 
 	"github.com/dgrieser/schuhkarton/internal/background"
 )
@@ -295,50 +296,31 @@ func (l *Library) describeVideo(ctx context.Context, it *Item) (done bool, err e
 // describeVideo sends the clip with the spoken words; pictures returns its
 // frames for services that take no videos.
 func (c *aiClient) describeVideo(ctx context.Context, clip string, seconds float64, spoken, facts string, named bool, pictures func() ([][]byte, error)) (*AIInfo, error) {
-	if !c.noVideo.Load() {
+	return ai.WithVideoFallback(ctx, &c.video, func(ctx context.Context) (*AIInfo, error) {
 		b, err := os.ReadFile(clip)
 		if err != nil {
 			return nil, err
 		}
-		part := map[string]any{"type": "video_url", "video_url": map[string]any{"url": "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(b)}}
-		info, err := c.ask(ctx, c.videoPrompt(seconds, spoken, facts, named, 0), part)
+		info, err := c.ask(ctx, c.videoPrompt(seconds, spoken, facts, named, 0), ai.VideoPart(b))
 		if err == nil {
 			info.From = "video"
-			return info, nil
 		}
-		var ae *aiError
-		if !errors.As(err, &ae) || !videoRefused(ae) {
+		return info, err
+	}, func(ctx context.Context) (*AIInfo, error) {
+		pics, err := pictures()
+		if err != nil {
 			return nil, err
 		}
-		if ae.status != 413 { // too large: only this one
-			c.noVideo.Store(true)
+		parts := make([]ai.Part, len(pics))
+		for i, p := range pics {
+			parts[i] = imagePart(p)
 		}
-	}
-	pics, err := pictures()
-	if err != nil {
-		return nil, err
-	}
-	parts := make([]any, len(pics))
-	for i, p := range pics {
-		parts[i] = imagePart(p)
-	}
-	info, err := c.ask(ctx, c.videoPrompt(seconds, spoken, facts, named, len(pics)), parts...)
-	if err != nil {
-		return nil, err
-	}
-	info.From = "frames"
-	return info, nil
-}
-
-// videoRefused: the service does not take this video or none at all.
-func videoRefused(ae *aiError) bool {
-	switch ae.status {
-	case 413:
-		return true
-	case 400, 415, 422:
-		return strings.Contains(strings.ToLower(ae.msg), "video")
-	}
-	return false
+		info, err := c.ask(ctx, c.videoPrompt(seconds, spoken, facts, named, len(pics)), parts...)
+		if err == nil {
+			info.From = "frames"
+		}
+		return info, err
+	})
 }
 
 // videoPrompt asks for the description of a video given as a clip (pics 0)

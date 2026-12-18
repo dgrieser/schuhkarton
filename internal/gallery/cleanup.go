@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mittwald/cli-kit/ai"
+
 	"github.com/dgrieser/schuhkarton/internal/background"
 )
 
@@ -833,7 +835,7 @@ Return JSON: {"upright": "A", "sure": 0.9, "document": false, "document_sure": 0
 // checkPicture asks which way a picture is upright and whether it is a
 // document.
 func (c *aiClient) checkPicture(ctx context.Context, img image.Image) (*checkInfo, int, error) {
-	parts := []any{map[string]any{"type": "text", "text": checkPrompt}}
+	parts := []ai.Part{ai.TextPart(checkPrompt)}
 	cur := img
 	for i, label := range []string{"A", "B", "C", "D"} {
 		if i > 0 {
@@ -843,7 +845,7 @@ func (c *aiClient) checkPicture(ctx context.Context, img image.Image) (*checkInf
 		if err != nil {
 			return nil, 0, err
 		}
-		parts = append(parts, map[string]any{"type": "text", "text": label + ":"}, imagePart(b))
+		parts = append(parts, ai.TextPart(label+":"), imagePart(b))
 	}
 	var m map[string]any
 	tokens, err := c.askJSON(ctx, "You check pictures of a private family photo library. Reply with one JSON object only, without markdown.", parts, 300, &m)
@@ -917,13 +919,13 @@ func (c *aiClient) checkTurn(ctx context.Context, img image.Image, turn int, tur
 	if turnedFirst {
 		pics[0], pics[1] = turned, img
 	}
-	parts := []any{map[string]any{"type": "text", "text": turnPrompt}}
+	parts := []ai.Part{ai.TextPart(turnPrompt)}
 	for i, p := range pics {
 		b, err := jpegBytes(p)
 		if err != nil {
 			return false, 0, err
 		}
-		parts = append(parts, map[string]any{"type": "text", "text": fmt.Sprintf("%d:", i+1)}, imagePart(b))
+		parts = append(parts, ai.TextPart(fmt.Sprintf("%d:", i+1)), imagePart(b))
 	}
 	var m map[string]any
 	tokens, err := c.askJSON(ctx, "You check pictures of a private family photo library. Reply with one JSON object only, without markdown.", parts, 100, &m)
@@ -947,46 +949,23 @@ func (c *aiClient) checkTurn(ctx context.Context, img image.Image, turn int, tur
 
 // askJSON sends one user message (text and pictures) and reads a JSON
 // object from the answer into out; it returns the tokens used.
-func (c *aiClient) askJSON(ctx context.Context, system string, parts []any, maxTokens int, out any) (int, error) {
-	req := map[string]any{
-		"model":       c.opt.Model,
-		"temperature": 0.1,
-		"max_tokens":  maxTokens,
-		"messages": []any{
-			map[string]any{"role": "system", "content": system},
-			map[string]any{"role": "user", "content": parts},
-		},
-	}
+func (c *aiClient) askJSON(ctx context.Context, system string, parts []ai.Part, maxTokens int, out any) (int, error) {
 	if c.opt.Thinking {
-		req["max_tokens"] = maxTokens + 4000
-	} else if !c.noKwargs.Load() {
-		req["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+		maxTokens += 4000
 	}
-	var resp struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-		Usage struct {
-			Total int `json:"total_tokens"`
-		} `json:"usage"`
-	}
-	if err := c.chat(ctx, req, &resp); err != nil {
+	resp, err := c.chat(ctx, ai.Request{System: system, Messages: []ai.Message{ai.UserWith("", parts...)}, MaxTokens: maxTokens, Temperature: new(0.1)}, !c.opt.Thinking)
+	if err != nil {
 		return 0, err
 	}
-	if len(resp.Choices) == 0 {
-		return resp.Usage.Total, &aiError{msg: "leere Antwort"}
-	}
-	s := reThink.ReplaceAllString(resp.Choices[0].Message.Content, "")
+	s := reThink.ReplaceAllString(resp.Text, "")
 	if i := strings.Index(s, "</think>"); i >= 0 {
 		s = s[i+len("</think>"):]
 	}
 	s = reFence.ReplaceAllString(s, "")
 	if err := lenientUnmarshal(s, out); err != nil {
-		return resp.Usage.Total, &aiError{msg: "Antwort ist kein gültiges JSON: " + err.Error(), badAnswer: true}
+		return resp.Usage.Total(), &aiError{msg: "Antwort ist kein gültiges JSON: " + err.Error(), badAnswer: true}
 	}
-	return resp.Usage.Total, nil
+	return resp.Usage.Total(), nil
 }
 
 // CleanupStatus is the progress of the picture check for the UI.

@@ -8,9 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"mime/multipart"
-	"net/http"
-	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+
+	"github.com/mittwald/cli-kit/ai"
 
 	"github.com/dgrieser/schuhkarton/internal/background"
 )
@@ -418,32 +417,19 @@ func lastLine(s string) string {
 
 // transcribe sends audio to /audio/transcriptions.
 func (c *aiClient) transcribe(ctx context.Context, audio []byte, name, model string) (*SpeechInfo, error) {
-	var body bytes.Buffer
-	w := multipart.NewWriter(&body)
-	w.WriteField("model", model)
-	w.WriteField("response_format", "verbose_json")
-	w.WriteField("temperature", "0")
-	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, name))
-	ct := "audio/mpeg"
-	if strings.HasSuffix(name, ".wav") {
-		ct = "audio/wav"
-	}
-	h.Set("Content-Type", ct)
-	fw, _ := w.CreatePart(h)
-	fw.Write(audio)
-	w.Close()
-	var resp struct {
-		Text     string `json:"text"`
-		Language string `json:"language"`
-		Segments []struct {
-			Text       string   `json:"text"`
-			AvgLogprob *float64 `json:"avg_logprob"`
-			NoSpeech   *float64 `json:"no_speech_prob"`
-		} `json:"segments"`
-	}
-	if err := c.send(ctx, http.MethodPost, "/audio/transcriptions", w.FormDataContentType(), body.Bytes(), &resp); err != nil {
+	endpoint, err := c.getEndpoint()
+	if err != nil {
 		return nil, err
+	}
+	contentType := "audio/mpeg"
+	if strings.HasSuffix(name, ".wav") {
+		contentType = "audio/wav"
+	}
+	resp, err := endpoint.Transcribe(ctx, ai.AudioRequest{
+		Data: audio, Filename: name, ContentType: contentType, Model: model, Temperature: new(0.0),
+	})
+	if err != nil {
+		return nil, galleryError(ctx, err)
 	}
 	text := resp.Text
 	if len(resp.Segments) > 0 {

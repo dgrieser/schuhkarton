@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mittwald/cli-kit/ai"
+
 	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
@@ -326,7 +328,7 @@ func (l *Library) readStamp(ctx context.Context, it *Item) error {
 func (l *Library) recognizeStamp(ctx context.Context, it *Item, crops []image.Image) (stampResult, int, error) {
 	var tokens int
 	var err error
-	parts := []any{map[string]any{"type": "text", "text": "Read the camera date stamp. Crops are repeated upside down."}}
+	parts := []ai.Part{ai.TextPart("Read the camera date stamp. Crops are repeated upside down.")}
 	var encoded [][]byte
 	for i, crop := range crops {
 		b, err := jpegBytes(crop)
@@ -334,7 +336,7 @@ func (l *Library) recognizeStamp(ctx context.Context, it *Item, crops []image.Im
 			return stampResult{}, tokens, err
 		}
 		encoded = append(encoded, b)
-		parts = append(parts, map[string]any{"type": "text", "text": "Crop " + strconv.Itoa(i+1)}, imagePart(b))
+		parts = append(parts, ai.TextPart("Crop "+strconv.Itoa(i+1)), imagePart(b))
 	}
 	var response struct {
 		Stamp string

@@ -445,13 +445,14 @@
         <footer class="dp-foot">
           <span class="dp-sum">${esc(sumOf(g))}</span>
           <span class="grow"></span>
+          <button class="btn icon" data-prev ${i === 0 ? 'disabled' : ''} aria-label="${esc(t('Zurück'))}" title="${esc(t('Vorige Gruppe (←)'))}">${icon('left')}</button>
           <button class="btn" data-ignore title="${esc(t('Diese Fotos nicht mehr als Duplikate zeigen (I)'))}">${esc(t('Keine Duplikate'))}</button>
           <button class="btn" data-skip title="${esc(t('Später entscheiden (→)'))}">${esc(t('Später'))}</button>
           <button class="btn primary" data-apply ${!removeN ? 'disabled' : ''} title="${esc(t('Übernehmen (Enter)'))}">${icon('trash')}<span>${esc(removeN ? t('{n} löschen', { n: num(removeN) }) : t('Übernehmen'))}</span></button>
         </footer>`;
       if (scroll) { const c = $('.dp-cards', el); c.scrollLeft = scroll[0]; c.scrollTop = scroll[1]; }
       $('[data-close]', el).onclick = close;
-      $('[data-prev]', el).onclick = () => next(-1);
+      for (const b of $$('[data-prev]', el)) b.onclick = () => next(-1);
       $('[data-next]', el).onclick = () => next(1);
       $('[data-skip]', el).onclick = () => (i >= list.length - 1 ? close() : next(1));
       $('[data-ignore]', el).onclick = () => { if (ignoreSoon(g)) render(); };
@@ -479,7 +480,7 @@
       if (e.key === 'Escape') close();
       else if (e.key === 'ArrowRight') next(1);
       else if (e.key === 'ArrowLeft') next(-1);
-      else if (e.key === 'Enter') { if (!$('[data-apply]', el)?.disabled) $('[data-apply]', el).click(); }
+      else if (e.key === 'Enter' && !e.target.closest?.('.dp-cmp button')) { if (!$('[data-apply]', el)?.disabled) $('[data-apply]', el).click(); }
       else if (e.key === 'i' || e.key === 'I') $('[data-ignore]', el).click();
       else if (/^[1-9]$/.test(e.key) && g && g.items[+e.key - 1]) { if (toggleKeep(g, g.items[+e.key - 1])) render(); }
       else return;
@@ -530,7 +531,6 @@
     // the decisions in order, for going back: { gid, g, what, res }
     const hist = [];
     let undoing = false;
-    const backBtn = () => `<button class="btn ghost icon qz-x cl-back" data-back title="${esc(t('Zurück'))} (←)">${icon('left')}</button>`;
     // back: the last decision taken back and its group shown again; none: the group before
     const back = async () => {
       if (undoing) return;
@@ -554,10 +554,11 @@
       render();
     };
     const bindBack = () => {
-      const b = $('[data-back]', el);
-      if (!b) return;
-      b.disabled = !hist.length && !ids.slice(0, pos).some((id) => D.groups.some((g) => g.id === id));
-      b.onclick = back;
+      const disabled = !hist.length && !ids.slice(0, pos).some((id) => D.groups.some((g) => g.id === id));
+      for (const b of $$('[data-back]', el)) {
+        b.disabled = disabled;
+        b.onclick = back;
+      }
     };
     const stats = () => {
       const s = { done: 0, freed: 0, ignored: 0, later: 0 };
@@ -592,12 +593,12 @@
       ended = true;
       shown = null; // the pictures are gone
       const left = visible().length, st = stats();
-      el.innerHTML = `<div class="qz-top">${backBtn()}<b>${esc(t('Duplikate schnell prüfen'))}</b><span class="qz-prog"></span>${SK.Busy.mark()}
+      el.innerHTML = `<div class="qz-top">${SK.reviewBack('header')}<b>${esc(t('Duplikate schnell prüfen'))}</b><span class="qz-prog"></span>${SK.Busy.mark()}
           <button class="btn ghost icon qz-x" data-x title="${esc(t('Schließen (Esc)'))}">${icon('x')}</button></div>
         <div class="qz-body"><div class="qz-end">${icon('check')}<h2>${esc(t('Runde fertig'))}</h2>
           <p>${esc([st.done && (st.done === 1 ? t('1 Gruppe bereinigt · {s} frei', { s: size(st.freed) }) : t('{n} Gruppen bereinigt · {s} frei', { n: num(st.done), s: size(st.freed) })), st.ignored && t('{n} keine Duplikate', { n: num(st.ignored) }), st.later && t('{n} für später', { n: num(st.later) })].filter(Boolean).join(' · ') || t('Nichts entschieden'))}</p>
           <div class="qz-endacts">${left ? `<button type="button" class="primary" data-again>${icon('dupes')}<span>${esc(t('Noch eine Runde ({n})', { n: num(left) }))}</span></button>` : ''}
-            <button type="button" data-x>${esc(t('Schließen'))}</button></div></div></div>`;
+            <div class="qz-endrow">${SK.reviewBack('end')}<button type="button" data-x>${esc(t('Schließen'))}</button></div></div></div></div>`;
       for (const b of $$('[data-x]', el)) b.onclick = close;
       bindBack();
       $('[data-again]', el)?.addEventListener('click', () => {
@@ -635,7 +636,7 @@
       // the pictures stay when only the copy shown changes: switching is instant
       if (shown !== g.id) {
         shown = g.id;
-        el.innerHTML = `<div class="qz-top">${backBtn()}<b>${esc(round ? t('Duplikate schnell prüfen') : t('Vergleichen'))}</b><span class="qz-prog"></span>${SK.Busy.mark()}
+        el.innerHTML = `<div class="qz-top">${SK.reviewBack('header')}<b>${esc(round ? t('Duplikate schnell prüfen') : t('Vergleichen'))}</b><span class="qz-prog"></span>${SK.Busy.mark()}
             <button class="btn ghost icon qz-x" data-x title="${esc(t('Schließen (Esc)'))}">${icon('x')}</button></div>
           <div class="dp-stage" title="${esc(t('Tippen: nächste Kopie (Leertaste)'))}">${g.items.map((y) => `<img alt="" draggable="false" data-id="${esc(y)}">`).join('')}
             <div class="dp-info"><div class="grow"><b></b><small></small></div>
@@ -644,7 +645,7 @@
               <button type="button" class="dp-mark" data-mark></button></div></div>
           <div class="dp-thumbs">${g.items.map((y, n) => `<button type="button" data-m="${n}" title="${esc(t('Kopie {n}', { n: n + 1 }))} (${n + 1})"><img alt="" src="${thumb(y)}"><i></i></button>`).join('')}</div>
           <div class="dp-qacts"><span class="dp-sum"></span>
-            <div class="dp-qbtns"><button type="button" data-ignore title="${esc(t('Diese Fotos nicht mehr als Duplikate zeigen (I)'))}">${esc(t('Keine Duplikate'))}</button>
+            <div class="dp-qbtns">${SK.reviewBack('actions')}<button type="button" data-ignore title="${esc(t('Diese Fotos nicht mehr als Duplikate zeigen (I)'))}">${esc(t('Keine Duplikate'))}</button>
             <button type="button" data-later title="${esc(t('Später entscheiden (→)'))}">${esc(t('Später'))}</button>
             <button type="button" class="primary" data-apply title="${esc(t('Übernehmen (Enter)'))}"></button></div></div>`;
         $('[data-x]', el).onclick = close;
@@ -710,7 +711,7 @@
       const g = group();
       if (e.key === 'Escape') close();
       else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') back();
-      else if (ended) return;
+      else if (ended || ((e.key === ' ' || e.key === 'Enter') && e.target.closest?.('.quiz button'))) return;
       else if (e.key === ' ' && g) { mi = (mi + (e.shiftKey ? g.items.length - 1 : 1)) % g.items.length; render(); }
       else if ((e.key === 'k' || e.key === 'K') && g) { cycle(g, g.items[mi]); render(); }
       else if (/^[1-9]$/.test(e.key) && g && g.items[+e.key - 1]) { mi = +e.key - 1; render(); }

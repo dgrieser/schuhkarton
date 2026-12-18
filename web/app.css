@@ -705,6 +705,8 @@ body.has-scrubber .view { padding-right: 64px; }
 .name-pop .np-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .name-pop .np-acts button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; margin: 0; white-space: normal; text-align: center; line-height: 1.2; }
 .name-pop .np-acts button:only-child, .name-pop .np-acts button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.name-pop .np-mark { grid-template-columns: 44px 1.4fr 1fr; }
+.name-pop .np-mark button:last-child:nth-child(odd) { grid-column: auto; }
 .name-pop .np-acts .i { width: 16px; height: 16px; }
 /* touch: a column as tall as the room allows (max-height from the script), the list scrolls in it */
 .pop.name-pop.touch { display: flex; flex-direction: column; width: min(420px, calc(100vw - 16px)); }
@@ -1445,6 +1447,7 @@ select.sel, .setup .user select, .setup #nrole, .adm-shift select {
 .dp-sum { font-size: 13.5px; color: var(--muted); }
 .dp-foot .grow { flex: 1; }
 .dp-foot .btn { height: 42px; }
+.dp-foot .btn.icon { width: 44px; }
 @media (max-width: 720px) {
   .dp-list { grid-template-columns: 1fr; }
   .dp-bulk { flex-wrap: wrap; }
@@ -1453,10 +1456,10 @@ select.sel, .setup .user select, .setup #nrole, .adm-shift select {
   .dp-cards { grid-auto-columns: 86vw; scroll-snap-type: x mandatory; padding: 10px 7vw; gap: 10px; }
   .dp-card { scroll-snap-align: center; }
   /* one row of buttons under a small summary: more room for the photos */
-  .dp-foot { display: grid; grid-template-columns: auto auto 1fr; gap: 6px; padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); }
+  .dp-foot { display: grid; grid-template-columns: 44px 1.2fr .85fr 1.4fr; gap: 6px; padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); }
   .dp-foot .dp-sum { grid-column: 1 / -1; text-align: center; font-size: 12.5px; }
   .dp-foot .grow { display: none; }
-  .dp-foot .btn { height: 40px; padding: 0 12px; font-size: 14px; }
+  .dp-foot .btn { min-width: 0; height: 44px; padding: 0 3px; white-space: normal; font-size: 13px; }
   .dp-foot [data-apply] { justify-content: center; }
   .dp-how { margin: 8px 16px 0; font-size: 12.5px; }
   .dp-cards { padding-top: 8px; padding-bottom: 8px; }
@@ -1591,11 +1594,12 @@ select.sel, .setup .user select, .setup #nrole, .adm-shift select {
 .dp-thumbs i .i { width: 12px; height: 12px; }
 .dp-qacts { display: grid; gap: 8px; width: min(100%, 640px); margin: 0 auto; padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
 .dp-qacts .dp-sum { text-align: center; color: rgba(255, 255, 255, .65); font-size: 13px; }
-.dp-qbtns { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 8px; }
-.dp-qbtns.orient { grid-template-columns: 1fr 1.6fr; } /* the main button keeps or turns, as shown */
-.dp-qbtns.docs { grid-template-columns: 52px 1fr 1fr 1.3fr; } /* deleting: a symbol */
+.dp-qbtns { display: grid; grid-template-columns: 44px 1fr .85fr 1.35fr; gap: 8px; }
+.dp-qbtns.orient { grid-template-columns: 44px 1fr 1.6fr; } /* the main button keeps or turns, as shown */
+.dp-qbtns.docs { grid-template-columns: 44px 44px 1fr 1fr 1.3fr; } /* deleting: a symbol */
 .dp-qbtns.place, .dp-qbtns.dates { display: flex; } /* two to four buttons, as the file offers */
-.dp-qbtns.place button, .dp-qbtns.dates button { flex: 1 1 0; }
+.dp-qbtns:is(.place, .dates) button:not([data-back]) { flex: 1 1 0; }
+.dp-qbtns .review-back { flex: 0 0 44px; }
 .dp-qbtns.place button.primary, .dp-qbtns.dates button.primary { flex-grow: 1.5; }
 .dp-qbtns button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cl-sugg { display: flex; align-items: center; justify-content: center; gap: 10px; color: #fff; text-align: left; }
@@ -1614,20 +1618,29 @@ select.sel, .setup .user select, .setup #nrole, .adm-shift select {
 .stamp-fields input { min-width: 0; width: 100%; height: 40px; font-size: 16px; color-scheme: dark; color: white; background: #24272b; padding: 6px; border: 1px solid #444; border-radius: 8px; }
 .cl-sugg [data-other-date] { background: none; border: 0; color: #ffbf53; padding: 0; text-align: left; font-size: 14px; min-height: 32px; }
 @media (max-width: 380px) {
-  .dp-qbtns.dates button, .dp-qbtns.place button { padding: 0 4px; font-size: 13px; }
-  .dp-qbtns.dates .i, .dp-qbtns.place .i { display: none; }
   .stamp-fields input { padding: 4px; }
 }
 .cl-nearpic { width: 52px; height: 52px; object-fit: cover; border-radius: 8px; flex: none; }
-@media (max-width: 480px) { /* a phone: four buttons, the words get the room */
-  .dp-qbtns.docs { grid-template-columns: 44px 1fr .8fr 1fr; gap: 6px; }
-}
 .dp-qbtns button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; height: 52px; padding: 0 8px; border-radius: 12px; border: 1px solid #333;
   background: #1c1d20; color: #fff; font: inherit; font-size: 14.5px; font-weight: 650; line-height: 1.15; cursor: pointer; }
 .dp-qbtns button:hover { background: #2a2b2f; }
 .dp-qbtns button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .dp-qbtns button:disabled { opacity: .45; cursor: default; }
 .dp-qbtns .i { width: 18px; height: 18px; flex: none; }
+@media (max-width: 480px) {
+  .dp-qbtns { gap: 5px; }
+  .dp-qbtns button { padding: 0 3px; font-size: 13px; }
+  .dp-qbtns.docs { grid-template-columns: 44px 44px 1fr .72fr 1fr; }
+  .dp-qbtns.docs .primary .i, .dp-qbtns.place [data-alt] .i { display: none; }
+  .dp-qbtns.place:has([data-alt]):has([data-keep]) { display: grid; }
+  .dp-qbtns.place:has([data-keep]) [data-alt] { grid-column: 1 / -1; grid-row: 1; height: 38px; }
+}
+@media (max-width: 410px) {
+  .dp-qbtns .primary .i, .dp-foot [data-apply] .i { display: none; }
+}
+@media (max-width: 350px) {
+  .dp-qbtns.docs button { font-size: 12px; padding: 0 1px; }
+}
 .dp-spin { width: 22px; height: 22px; margin: -4px 0; flex: none; }
 
 /* --- sheets: on a phone every dialog has a grip on top (drag: any height, flick down: away) --- */
@@ -1774,7 +1787,8 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 .qz-more button, .qz-endacts button { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 42px; padding: 0 10px; border-radius: 10px;
   border: 1px solid #333; background: #16171a; color: #ddd; font-size: 13.5px; cursor: pointer; white-space: nowrap; }
 .qz-more button span { overflow: hidden; text-overflow: ellipsis; }
-.qz-more .qz-rot { flex: 0 0 48px; padding: 0; }
+.qz-more .qz-rot, .qz-more .review-back { flex: 0 0 44px; padding: 0; }
+.quiz .review-back:disabled { opacity: .4; cursor: default; }
 .qz-crop.turning::after { content: ""; position: absolute; inset: 0; background: rgba(0, 0, 0, .45) center / 40px no-repeat; animation: qz-pulse 1s ease-in-out infinite alternate; }
 @keyframes qz-pulse { from { opacity: .4; } to { opacity: 1; } }
 .qz-more .i, .qz-endacts .i { width: 16px; height: 16px; flex: none; }
@@ -1788,20 +1802,30 @@ body.side-mini #sideToggle { position: static; margin: -6px auto 10px; }
 .qz-end > .i { width: 44px; height: 44px; color: var(--accent); }
 .qz-end h2 { margin: 0; }
 .qz-end p { margin: 0; color: rgba(255, 255, 255, .75); }
-/* approving with the turn button (admins): six buttons, "no face" and "unknown" as symbols */
-.qz-more:has(.qz-no):has(.qz-rot) :is([data-q="noface"], [data-q="nonenamed"]) { flex: 0 0 48px; padding: 0; }
-.qz-more:has(.qz-no):has(.qz-rot) :is([data-q="noface"], [data-q="nonenamed"]) span { display: none; }
-/* a phone: "no face" and "hide" as symbols, skipping takes the room */
-@media (max-width: 480px) {
-  .qz-more :is([data-q="noface"], [data-q="hide"], [data-q="nonenamed"]) { flex: 0 0 52px; padding: 0; }
-  .qz-more :is([data-q="noface"], [data-q="hide"], [data-q="nonenamed"]) span { display: none; }
-  /* approving: skipping as a symbol too, "Jemand anders …" keeps its words */
-  .qz-more:has(.qz-no) { gap: 6px; }
-  .qz-more:has(.qz-no) :is([data-q="noface"], [data-q="nonenamed"], [data-q="skip"]) { flex: 0 0 44px; padding: 0; }
+/* Keep the back and skip arrows reachable at opposite ends of the row. */
+@media (max-width: 600px) {
+  .qz-more { gap: 6px; }
+  .qz-more button { height: 44px; padding: 0 4px; }
+  .qz-more :is([data-q="noface"], [data-q="hide"], [data-q="nonenamed"]),
+  .qz-more:has(.qz-no) [data-q="skip"] { flex: 0 0 44px; padding: 0; }
+  .qz-more :is([data-q="noface"], [data-q="hide"], [data-q="nonenamed"]) span,
   .qz-more:has(.qz-no) [data-q="skip"] span { display: none; }
-  /* with the turn button (admins): every symbol a little narrower */
-  .qz-more:has(.qz-rot) { gap: 6px; }
-  .qz-more:has(.qz-rot) :is(.qz-rot, [data-q="noface"], [data-q="hide"], [data-q="nonenamed"]) { flex: 0 0 44px; padding: 0; }
+  .qz-more .qz-no { white-space: normal; line-height: 1.15; }
+}
+@media (min-width: 601px) {
+  .qz-more:has(.qz-rot) :is([data-q="noface"], [data-q="nonenamed"]) { flex: 0 0 44px; padding: 0; }
+  .qz-more:has(.qz-rot) :is([data-q="noface"], [data-q="nonenamed"]) span { display: none; }
+}
+@media (max-width: 410px) {
+  .qz-more:has(.qz-rot):not(:has(.qz-no)) [data-q="skip"] { font-size: 12px; gap: 3px; }
+}
+@media (min-width: 361px) and (max-width: 385px) {
+  .qz-more:has(.qz-rot):not(:has(.qz-no)) [data-q="skip"] .i { display: none; }
+}
+@media (max-width: 360px) {
+  .qz-more { gap: 4px; }
+  .qz-more:has(.qz-rot) .qz-no span { display: none; }
+  .qz-more:has(.qz-rot) [data-q="skip"] span { display: none; }
 }
 
 /* quick rounds: the page with all of them */
