@@ -202,13 +202,13 @@
     const now = new Date();
     const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     return `<div class="cl-sugg cl-date"><div>
+      ${c.base ? `<small>${esc(t('Bei „Verwerfen“'))} · ${esc(baseWhy(c))} · ${esc(dayTime(c.base))}</small>` : ''}
       <b>${icon('cal')}<span data-preview aria-live="polite"></span></b>
       <div class="stamp-fields">
         <label><small data-day-source></small><input type="date" required min="1900-01-01" max="${today}" aria-label="${esc(t('Datum'))}"></label>
         <label><small data-time-source></small><input type="time" required step="1" aria-label="${esc(t('Uhrzeit'))}"></label>
       </div>
-      ${c.alternative ? '<button type="button" class="link" data-other-date></button>' : ''}
-      ${c.base ? `<small>${esc(t('Bei „Verwerfen“'))} · ${esc(baseWhy(c))} · ${esc(dayTime(c.base))}</small>` : ''}
+      <button type="button" class="link" data-other-date ${c.alternative ? '' : 'disabled'}>${esc(t('Keine abweichende Lesung'))}</button>
     </div></div>`;
   }
 
@@ -226,7 +226,7 @@
       if (c.agreed) $('[data-day-source]', fields).title = t('Beide Lesungen stimmen überein');
       const timeSource = !c.stamp ? t('Geschätzte Uhrzeit') : clock ? t('Uhrzeit im Bild')
         : c.modTime ? t('Änderungszeit der Datei') : t('Standardzeit');
-      if (other) {
+      if (c.alternative) {
         const ts = alternative ? c.taken : c.alternative;
         other.textContent = `${t('Abweichende Lesung')} · ${(alternative ? c.clock : c.altClock) ? dayTime(ts) : SK.fmtDay(ts)}`;
       }
@@ -239,7 +239,7 @@
       };
       fields.oninput();
     };
-    if (other) other.onclick = () => { alternative = !alternative; select(); };
+    if (c.alternative) other.onclick = () => { alternative = !alternative; select(); };
     select();
   }
 
@@ -594,7 +594,7 @@
         stats.later && t('{n} für später', { n: num(stats.later) })].filter(Boolean);
       el.innerHTML = `${top}<div class="qz-body"><div class="qz-end">${icon('check')}<h2>${esc(isRound ? t('Runde fertig') : t('Alle durchgesehen'))}</h2>
           <p>${esc(parts.join(' · ') || t('Nichts entschieden'))}</p>
-          <div class="qz-endacts">${isRound && left ? `<button type="button" class="primary" data-again>${icon('bolt')}<span>${esc(t('Noch eine Runde ({n})', { n: num(left) }))}</span></button>` : ''}
+          <div class="qz-endacts">${isRound ? `<button type="button" class="primary" data-again ${left ? '' : 'disabled'}>${icon('bolt')}<span>${esc(t('Noch eine Runde ({n})', { n: num(left) }))}</span></button>` : ''}
             <div class="qz-endrow">${SK.reviewBack('end')}<button type="button" data-x>${esc(t('Schließen'))}</button></div></div></div></div>`;
       bindControls();
       $('[data-again]', el)?.addEventListener('click', async (e) => {
@@ -615,6 +615,24 @@
         for (const k of Object.keys(stats)) stats[k] = 0;
         render();
       });
+    };
+    // Drop the item from both directions without resetting an edit on another item.
+    el.skTrash = (gone) => {
+      if (!ids.some((id) => gone.has(id))) return false;
+      const current = ids[pos];
+      pos -= ids.slice(0, pos).filter((id) => gone.has(id)).length;
+      ids = ids.filter((id) => !gone.has(id));
+      for (let n = done.length - 1; n >= 0; n--) if (gone.has(done[n].id)) done.splice(n, 1);
+      L[kind] = (L[kind] || []).filter((c) => !gone.has(c.id));
+      if (ended) { pos = ids.length; end(); return false; }
+      if (gone.has(current)) {
+        turn = null;
+        if (pos >= ids.length) end(); else render();
+        return true;
+      }
+      bindControls();
+      $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
+      return false;
     };
     const bindControls = () => {
       for (const b of $$('[data-x]', el)) b.onclick = close;
@@ -666,7 +684,7 @@
       if (undoing) return;
       if (!e) {
         // A regular review can start at any thumbnail in the list.
-        if (pos > 0) { pos--; turn = null; render(); }
+        if (pos > 0) { pos--; ended = false; turn = null; render(); }
         return;
       }
       if (e.what === 'later') { putOff.delete(e.id); stats.later--; } else {
@@ -689,6 +707,7 @@
           e.id = nid;
         }
       }
+      if (done.at(-1) !== e) return; // removed in the other tab while undo was pending
       done.pop();
       const i = ids.indexOf(e.id);
       if (i >= 0) pos = i;
@@ -740,24 +759,31 @@
       const turns = kind === 'orient' ? `<div class="cl-turnrow"><div class="cl-turns" role="group" aria-label="${esc(t('Drehen'))}">${[[270, 'rotl', '90° nach links', 'L'], [180, 'refresh', '180°', 'U'], [90, 'rotate', '90° nach rechts', 'R']].map(([deg, ic, l, key]) =>
         `<button type="button" data-turn="${deg}" class="${turn === deg ? 'on' : ''}" aria-pressed="${turn === deg}" title="${esc(t(l))} (${key})">${icon(ic)}${deg === c.turn ? `<em>${esc(t('Vorschlag'))}</em>` : ''}</button>`).join('')}</div></div>` : '';
       // orientation has no button of its own to keep it: the main one does as the picture shows
-      const noLabel = { small: t('Behalten'), docs: t('Kein Dokument'), dates: t('Verwerfen') }[kind]
-        || (kind === 'place' && c.from === 'near' ? t('Ohne Ort lassen') : '');
+      const noLabel = { small: t('Behalten'), docs: t('Kein Dokument'), dates: t('Verwerfen'), place: t('Ohne Ort lassen') }[kind];
+      const placeActions = kind === 'place' ? `<div class="cl-place-actions">
+        <button type="button" data-alt ${c.alt ? '' : 'disabled'} title="${esc(c.alt ? t('{p} übernehmen', { p: c.alt }) + ' (A)' : t('Keine Alternative'))}">${icon('pin')}<span>${esc(c.alt || t('Keine Alternative'))}</span></button>
+        <button type="button" data-change-place>${icon('edit')}${esc(t('Ort ändern'))}</button>
+      </div>` : '';
       // places and dates: what is suggested, and where from; the photo of the same time beside it
       const nearPic = c.nearId ? `<img class="cl-nearpic" alt="" src="${(() => { const it = S.byId.get(c.nearId); return it ? SK.thumbURL(it) : `/t/${c.nearId}/s.jpg`; })()}" title="${esc(nearLine(c))}">` : '';
       const sugg = kind === 'place' ? `<div class="cl-sugg">${nearPic}<div>
-          <div class="cl-place"><b>${icon('pin')} ${esc(c.place)}</b><button type="button" class="btn" data-change-place>${icon('edit')}${esc(t('Ort ändern'))}</button></div>
+          <b class="cl-place">${icon('pin')} ${esc(c.place)}</b>
           <small>${esc(placeWhy(c))}${c.from === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>
           ${c.alt ? `<small>${esc(altWhy(c))}: <b>${esc(c.alt)}</b>${c.altFrom === 'near' ? ` · ${esc(nearLine(c))}` : ''}</small>` : ''}</div></div>`
         : kind === 'dates' ? dateReview(c) : '';
       el.innerHTML = `${top}
         <div class="dp-stage cl-stage${kind === 'orient' ? ' cl-toggle' : ''}" title="${esc(kind === 'orient' ? t('Antippen: gedreht oder unverändert zeigen') : t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false">
+          ${SK.reviewTab(c.id)}
           ${kind === 'orient' ? `<span class="cl-badge${turn ? ' on' : ''}">${esc(turn ? t('gedreht') : t('unverändert'))}</span>
             <button type="button" class="cl-open" data-open title="${esc(t('Im Betrachter öffnen (O)'))}">${icon('expand')}</button>` : ''}
           <div class="dp-info"><div class="grow"><b>${[dims(c) && `<span>${esc(dims(c))}</span>`, kind === 'small' && esc(SK.fmtSize(c.size || 0)),
             kind === 'docs' && `<span class="cl-why">${esc(docWhy(c.why))}</span>`].filter(Boolean).join('<i>·</i>')}</b>
             <small>${esc([when, c.album, c.name].filter(Boolean).join(' · '))}</small></div></div></div>
         <div class="dp-qacts">${turns}${sugg}${kind === 'docs' ? `<span class="dp-sum">${esc(t('Nach {d}', { d: `${c.root}/${c.dir}` }))}</span>` : ''}
-          <div class="dp-qbtns ${kind}">${SK.reviewBack('actions')}${kind === 'docs' ? `<button type="button" data-del title="${esc(t('In den Papierkorb (Entf)'))}">${icon('trash')}</button>` : ''}${noLabel ? `<button type="button" data-keep title="${esc(noLabel)} (K)">${esc(noLabel)}</button>` : ''}${kind === 'place' && c.alt ? `<button type="button" data-alt title="${esc(t('{p} übernehmen', { p: c.alt }))} (A)">${icon('pin')}<span>${esc(c.alt)}</span></button>` : ''}
+          ${placeActions}
+          <div class="dp-qbtns ${kind}">${SK.reviewBack('actions')}
+          ${kind === 'docs' ? `<button type="button" data-del title="${esc(t('In den Papierkorb (Entf)'))}">${icon('trash')}</button>` : ''}
+          ${noLabel ? `<button type="button" data-keep ${kind === 'place' && c.from !== 'near' ? 'disabled' : ''} title="${esc(noLabel)} (K)">${esc(noLabel)}</button>` : ''}
           <button type="button" data-later title="${esc(t('Später entscheiden'))} (→)">${esc(t('Später'))}</button>
           <button type="button" class="primary" data-yes title="${esc(yesOf()[0])} (Enter)">${yesHTML()}</button></div></div>`;
       bindControls();
@@ -777,6 +803,7 @@
       });
       if (img.complete) fit();
       $('.dp-stage', el).onclick = (e) => {
+        if (e.target.closest('.review-tab')) return;
         if (e.target.closest('[data-open]') || kind !== 'orient') { openViewer(); return; }
         setTurn(turn ? 0 : picked || c.turn); // a tap: turned as picked, or as it is
       };
@@ -818,9 +845,9 @@
       if (e.key === 'Escape') close();
       else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') stepBack();
       else if (ended) return;
-      else if (e.key === 'Enter' && !e.target.closest?.('button')) yes();
-      else if (e.key === 'k' || e.key === 'K') { if (kind === 'orient' || $('[data-keep]', el)) decide('keep'); }
-      else if ((e.key === 'a' || e.key === 'A') && kind === 'place' && cur()?.alt) decide('place', { place: cur().alt });
+      else if (e.key === 'Enter' && !e.target.closest?.('button, a')) yes();
+      else if (e.key === 'k' || e.key === 'K') { if (kind === 'orient') decide('keep'); else $('[data-keep]', el)?.click(); }
+      else if ((e.key === 'a' || e.key === 'A') && kind === 'place') $('[data-alt]', el).click();
       else if (e.key === 'ArrowRight') decide('later');
       else if (kind === 'docs' && e.key === 'Delete') decide('trash');
       else if (e.key === 'o' || e.key === 'O') openViewer();

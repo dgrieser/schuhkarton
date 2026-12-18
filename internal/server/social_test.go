@@ -68,6 +68,14 @@ func TestMergeEventsAPI(t *testing.T) {
 func TestTrashAPI(t *testing.T) {
 	f, id := photoFixture(t)
 	ben, cleo, anna := f.login("Ben", "user-pass"), f.login("Cleo", "user-pass2"), f.login("Anna", "admin-pass")
+	checkItem := func(status int) {
+		t.Helper()
+		w := f.do("HEAD", "/api/item/"+id, "", ben)
+		if w.Code != status || (status == 200 && w.Body.Len() != 0) {
+			t.Fatalf("item probe returned %d (%d bytes), want %d", w.Code, w.Body.Len(), status)
+		}
+	}
+	checkItem(200)
 	if got := f.do("POST", "/api/trash/delete", `{"ids":["`+id+`"]}`, "").Code; got != 401 {
 		t.Errorf("anonymous delete: %d", got)
 	}
@@ -76,6 +84,7 @@ func TestTrashAPI(t *testing.T) {
 		t.Fatalf("delete: %v", del)
 	}
 	entry := del["entries"].([]any)[0].(string)
+	checkItem(404)
 	count := func(session string) int {
 		var res struct {
 			Entries []struct {
@@ -116,6 +125,7 @@ func TestTrashAPI(t *testing.T) {
 	if len(f.lib.Items()) != 1 {
 		t.Error("not restored")
 	}
+	checkItem(200)
 }
 
 func TestNotesAPI(t *testing.T) {

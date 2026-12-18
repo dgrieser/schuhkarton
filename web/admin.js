@@ -68,9 +68,11 @@
   // call posts and returns the result; work that runs in the background queue is waited for
   // (the page goes on meanwhile, and the work also when the page closes). quiet: a test for
   // errors that are no news to anybody; such a one comes back as { ok: false, quiet: true, error }
-  async function call(path, body, { quiet } = {}) {
+  async function call(path, body, { quiet, onAccepted } = {}) {
     try {
-      const r = await untilDone(await post(path, body));
+      const receipt = await post(path, body);
+      if (receipt.ok) onAccepted?.();
+      const r = await untilDone(receipt);
       if (!r.ok) throw new Error(r.error || t('Fehler'));
       return r;
     } catch (e) {
@@ -706,7 +708,7 @@
     dropLocal(ids);
     showTrashCount(trashN + ids.length);
     const settled = () => { for (const id of ids) S.leaving.delete(id); };
-    const pending = call('/api/trash/delete', { ids }).finally(settled).then((r) => {
+    const pending = call('/api/trash/delete', { ids }, { onAccepted: () => SK.reviewTrash(ids) }).finally(settled).then((r) => {
       if (!r) { refreshAfter(); trashCount(); return null; } // they come back
       if (r.warnings?.length) report(r, t('Teilweise gelöscht'));
       // some not deleted: they come back with the page drawn anew; else the page keeps its place

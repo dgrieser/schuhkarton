@@ -5012,6 +5012,44 @@
     return `<button type="button" class="${cls}" data-back ${face ? 'data-q="back"' : ''} disabled title="${label} (${face ? 'Z' : '←'})" aria-label="${label}">${icon('left')}${position === 'end' ? `<span>${label}</span>` : ''}</button>`;
   }
 
+  // Use the ordinary gallery deep link, including when mounted below a proxy prefix.
+  function reviewTab(id) {
+    const label = esc(t('In neuem Tab öffnen'));
+    return `<a class="review-tab" href="#/fotos%7C${encodeURIComponent(id)}" target="_blank" rel="noopener" data-item="${esc(id)}" title="${label}" aria-label="${label}">${icon('new-tab')}</a>`;
+  }
+
+  // Only change the active review. Other gallery views follow the normal version poll.
+  let reviewChannel, opened;
+  function skipTrashed(ids, notify = true) {
+    const gone = new Set(ids);
+    if (opened && gone.has(opened.id)) opened = null;
+    const review = $$('.quiz, .dp-cmp').at(-1);
+    if (review?.skTrash?.(gone) && notify) toast(t('Im Papierkorb – übersprungen'));
+  }
+  try {
+    reviewChannel = new BroadcastChannel('schuhkarton-trash:' + location.pathname);
+    reviewChannel.onmessage = ({ data }) => { if (Array.isArray(data)) skipTrashed(data); };
+  } catch { /* restricted storage: check on return below */ }
+  function reviewTrash(ids) {
+    reviewChannel?.postMessage(ids);
+    queueMicrotask(() => skipTrashed(ids, false)); // keep the in-page viewer's Undo action
+  }
+  // A suspended tab may miss the message. Check just the opened item once on return.
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('.review-tab');
+    if (link) opened = { el: link.closest('.quiz, .dp-cmp'), id: link.dataset.item };
+  });
+  async function checkOpened() {
+    if (document.hidden || !opened) return;
+    const { el, id } = opened;
+    opened = null;
+    if (!el?.isConnected) return;
+    const res = await fetch('/api/item/' + encodeURIComponent(id), { method: 'HEAD', cache: 'no-store' }).catch(() => null);
+    if (res?.status === 404 && el.isConnected) skipTrashed([id]);
+  }
+  addEventListener('focus', checkOpened);
+  document.addEventListener('visibilitychange', checkOpened);
+
   const Quiz = {
     el: null, mode: 'name', list: [], i: 0, done: [], stats: null, busy: false, sid: 0,
     queue: Promise.resolve(), // the answers on their way, one after another
@@ -5028,6 +5066,7 @@
       this.stats = { named: 0, approved: 0, rejected: 0, skipped: 0 };
       const el = (this.el = document.createElement('div'));
       el.className = 'quiz';
+      el.skTrash = (gone) => this.removeTrashed(gone);
       layer(el, () => this.close());
       el.innerHTML = `<div class="qz-top">${reviewBack('header', true)}<b>${mode === 'name' ? t('Schnell benennen') : t('Schnell bestätigen')}${this.person ? `: ${esc(this.person.name)}` : ''}</b><span class="qz-prog"></span>${Busy.mark()}
         <button type="button" class="btn ghost icon qz-x" data-q="close" title="${t('Schließen')} (Esc)">${icon('x')}</button></div>
@@ -5060,6 +5099,9 @@
     // a new round: the faces the server finds most worth it now
     async round() {
       const body = $('.qz-body', this.el), sid = this.sid;
+      this.list = [];
+      this.i = 0;
+      this.done = [];
       body.innerHTML = loading();
       $('[data-back]', this.el).disabled = true;
       await this.queue; // the answers given first: their faces are not asked again
@@ -5069,10 +5111,22 @@
       if (res.error) { body.innerHTML = `<div class="empty"><h2>${t('Fehler: {e}', { e: esc(String(res.error).replace(/^\d{3} /, '')) })}</h2></div>`; return; }
       this.list = res.faces || [];
       this.suggs = new Map(); // the answers of the last round changed what faces look like
-      this.i = 0;
-      this.done = [];
       if (!this.list.length) { this.end(true); return; }
       this.show();
+    },
+
+    removeTrashed(gone) {
+      const current = this.list[this.i];
+      if (!this.list.some((f) => gone.has(f.item))) return false;
+      this.i -= this.list.slice(0, this.i).filter((f) => gone.has(f.item)).length;
+      this.list = this.list.filter((f) => !gone.has(f.item));
+      this.done = this.done.filter((d) => !gone.has(d.f.item));
+      for (const d of this.done) d.i = this.list.indexOf(d.f);
+      this.updateBack();
+      if (!current) return false;
+      if (gone.has(current.item)) { this.show(); return true; }
+      $('.qz-prog', this.el).textContent = `${this.i + 1} / ${this.list.length}`;
+      return false;
     },
 
     show() {
@@ -5088,7 +5142,8 @@
       const it = S.byId.get(f.item);
       const when = [it && fmtLong(it.t), it && !it.ap && fmtTime(it.t), it?.p, f.video && `${t('Video')} ${fmtDur(f.t || 0)}`].filter(Boolean).map(esc).join(' · ');
       body.innerHTML = `<div class="qz-crop"><div class="qz-pan"><img alt="" draggable="false"><div class="qz-box"></div></div>${when ? `<div class="qz-when">${when}</div>` : ''}
-        ${f.video ? `<button type="button" class="qz-play" data-q="play" title="${t('Video ab hier abspielen')} (P)">${icon('play')}</button>` : ''}
+        ${reviewTab(f.item)}
+        <button type="button" class="qz-play" data-q="play" ${f.video ? '' : 'disabled'} title="${t('Video ab hier abspielen')} (P)">${icon('play')}</button>
         <button type="button" class="qz-zoom" data-q="zoom"></button></div>${info}<div class="qz-acts"></div>`;
       this.fz = null; // zoomed by hand: none yet
       this.zoomBtn();
@@ -5108,7 +5163,6 @@
         const source = { id: f.item, v: f.v };
         progressive(img, thumbURL(source), largeURL(source), ahead);
       }
-      this.place();
       this.bindSwipe($('.qz-crop', body));
       if (this.mode === 'name') {
         this.namePicker(f, true);
@@ -5150,16 +5204,32 @@
       for (const p of namedPeople()) if (!(cover.get(p.name)?.count >= p.count)) cover.set(p.name, p);
       const alt = f.alt && f.alt !== f.name && cover.has(f.alt) ? f.alt : '';
       const pic = (n) => { const p = cover.get(n); return p?.cover ? `<img src="${faceURL(p.cover.item, p.cover.idx)}" alt="">` : ''; };
-      $('.qz-acts', this.el).innerHTML = `<div class="qz-yesno${alt ? ' alt' : ''}">
-          ${alt ? `<button type="button" class="qz-alt" data-q="alt" title="${esc(t('Nein, das ist {name}', { name: alt }))} (A)">${pic(alt) || icon('user')}<span>${esc(alt)}</span></button>` : ''}
+      const altTitle = alt ? t('Nein, das ist {name}', { name: alt }) + ' (A)' : t('Keine Alternative');
+      $('.qz-acts', this.el).innerHTML = `<div class="qz-yesno">
+          <button type="button" class="qz-alt" data-q="alt" ${alt ? '' : 'disabled'} title="${esc(altTitle)}">${pic(alt) || icon('user')}<span>${esc(alt || altTitle)}</span></button>
           <button type="button" class="qz-yes" data-q="yes" title="${esc(t('Ja, das ist {name}', { name: f.name }))} (J, Enter, →)">${pic(f.name) || icon('check')}<span>${esc(f.name)}</span></button></div>
-        <div class="qz-more">${reviewBack('actions', true)}${this.rotBtn()}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button><button type="button" data-q="nonenamed" title="${t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button><button type="button" class="qz-no" data-q="no" title="${t('Jemand anders')} (N, ←)">${icon('user')}<span>${t('Jemand anders …')}</span></button><button type="button" data-q="skip" title="${t('Überspringen')} (S)">${icon('right')}<span>${t('Überspringen')}</span></button></div>`;
+        ${this.actions(f, cover.size)}`;
+      this.place();
+    },
+
+    // Keep each action under the same finger throughout a round, including
+    // the name picker after rejecting a suggestion.
+    actions(f, hasNames, picking = false) {
+      const naming = this.mode === 'name';
+      const unknown = naming ? t('Unbekannt: keine der Personen mit Namen (die ganze Gruppe)') : t('Keine der Personen mit Namen');
+      const skip = picking && !naming ? t('Weiter') : t('Überspringen');
+      return `<div class="qz-more">
+        ${reviewBack('actions', true)}
+        <button type="button" class="qz-rot" data-q="rotate" ${f.video || !Account.can('admin') ? 'disabled' : ''} title="${t('Im Uhrzeigersinn drehen')} (R)">${icon('rotate')}</button>
+        <button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button>
+        ${naming ? `<button type="button" data-q="hide" title="${t('Ausblenden')}">${icon('eye-off')}<span>${t('Ausblenden')}</span></button>` : ''}
+        <button type="button" data-q="nonenamed" ${hasNames ? '' : 'disabled'} title="${unknown}">${icon('user-q')}<span>${t('Unbekannt')}</span></button>
+        ${naming ? '' : `<button type="button" class="qz-no" data-q="no" ${picking ? 'disabled' : ''} title="${t('Jemand anders')} (N, ←)">${icon('user')}<span>${t('Jemand anders …')}</span></button>`}
+        <button type="button" data-q="skip" title="${skip}">${icon('right')}<span>${skip}</span></button>
+      </div>`;
     },
 
     // admins: the photo turned clockwise, its faces looked for again (a face lying sideways)
-    rotBtn() {
-      return Account.can('admin') && !this.list[this.i]?.video ? `<button type="button" class="qz-rot" data-q="rotate" title="${t('Im Uhrzeigersinn drehen')} (R)">${icon('rotate')}</button>` : '';
-    },
     async rotate(f) {
       if (this.busy || !f || f.video || !Account.can('admin')) return;
       const crop = $('.qz-crop', this.el);
@@ -5201,16 +5271,13 @@
         row.dataset.done = '1';
         // approving: the other person offered on the left button first, as it was offered
         row.innerHTML = top(f.alt ? [f.alt, ...sugg] : sugg).map(chip).join('');
-        row.hidden = !row.firstChild; // nobody to offer
       };
       const draw = () => {
         // the names in one row that scrolls sideways, the typed name below, the other answers as
         // a row of equal buttons
-        acts.innerHTML = `${cover.size ? '<div class="qz-chips"></div>' : ''}
-          <form class="qz-form"><input class="qz-name" list="qzNames" placeholder="${t('Name eingeben …')}" autocomplete="off" enterkeyhint="done"><datalist id="qzNames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><button class="btn primary" title="Enter">${icon('check')}</button></form>
-          <div class="qz-more">${reviewBack('actions', true)}${this.rotBtn()}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button>${this.mode === 'name'
-            ? `<button type="button" data-q="hide" title="${t('Ausblenden')}">${icon('eye-off')}<span>${t('Ausblenden')}</span></button>` : ''}${named.length
-            ? `<button type="button" data-q="nonenamed" title="${this.mode === 'name' ? t('Unbekannt: keine der Personen mit Namen (die ganze Gruppe)') : t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button>` : ''}<button type="button" data-q="skip" title="${this.mode === 'name' ? t('Überspringen') : t('Weiter')}">${icon('right')}<span>${this.mode === 'name' ? t('Überspringen') : t('Weiter')}</span></button></div>`;
+        acts.innerHTML = `<div class="qz-chips"></div>
+          <form class="qz-form"><input class="qz-name" list="qzNames" placeholder="${t('Name eingeben …')}" autocomplete="off" enterkeyhint="done"><datalist id="qzNames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><button class="btn primary" disabled title="Enter">${icon('check')}</button></form>
+          ${this.actions(f, cover.size, true)}`;
         const form = $('.qz-form', acts), inp = $('.qz-name', acts), row = $('.qz-chips', acts);
         // a mouse wheel scrolls the names sideways
         if (row) {
@@ -5221,13 +5288,15 @@
             if ((px > 0 && row.scrollLeft < end - 1) || (px < 0 && row.scrollLeft > 0)) { e.preventDefault(); row.scrollLeft += px; } // at an end: the page scrolls
           };
         }
+        inp.oninput = () => { $('button', form).disabled = !inp.value.trim(); };
         form.onsubmit = (e) => { e.preventDefault(); const n = inp.value.trim(); if (n) this.answerName(f, n, group); };
+        this.place();
         if (!isTouch) inp.focus();
       };
       draw();
       this.updateBack();
       const row = $('.qz-chips', acts);
-      if (!row) return;
+      if (!cover.size) return;
       const late = setTimeout(() => fill([]), 2500); // the server slow: the recent names
       const sugg = await this.suggest(f);
       clearTimeout(late);
@@ -5330,6 +5399,7 @@
     },
 
     onClick(e) {
+      if (e.target.closest('button:disabled')) return;
       if (e.target.closest('[data-q="zoom"]')) { this.zoom(); return; }
       if (this.busy && !e.target.closest('[data-q="close"]')) return; // an answer is being saved
       const n = e.target.closest('[data-name]')?.dataset.name;
@@ -5362,12 +5432,12 @@
       if (k === 'v' && f) { e.preventDefault(); this.zoom(); return; }
       if (k === 'p' && f?.video) { e.preventDefault(); this.play(f); return; }
       if (this.busy) return;
-      if (k === 'enter' && e.target.closest?.('.quiz button')) return;
+      if (k === 'enter' && e.target.closest?.('.quiz button, .review-tab')) return;
       if (!f) { if (k === 'backspace' || k === 'z') { e.preventDefault(); this.back(); } return; } // the end: back to the last answer
       if (this.mode === 'approve' && $('.qz-yesno', this.el)) {
         if (k === 'j' || k === 'y' || k === 'enter' || k === 'arrowright') { e.preventDefault(); this.approve(f); }
         else if (k === 'n' || k === 'arrowleft') { e.preventDefault(); this.reject(f); }
-        else if (k === 'a' && f.alt) { e.preventDefault(); this.altAnswer(f); }
+        else if (k === 'a') { e.preventDefault(); $('[data-q="alt"]', this.el).click(); }
         else if (k === 's' || k === 'arrowdown') { e.preventDefault(); this.skip(); }
       }
       if (k === 'backspace' || k === 'z') { e.preventDefault(); this.back(); }
@@ -5385,7 +5455,7 @@
         return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
       };
       crop.onpointerdown = (e) => {
-        if (e.target.closest('button')) return;
+        if (e.target.closest('button, a')) return;
         pts.set(e.pointerId, at(e));
         crop.setPointerCapture?.(e.pointerId);
         if (pts.size === 2) {
@@ -5438,7 +5508,7 @@
         this.zoomAround(p.x, p.y, z.s * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0022)));
       };
       crop.ondblclick = (e) => { // a mouse: twice zooms in there, or back
-        if (e.target.closest('button')) return;
+        if (e.target.closest('button, a')) return;
         const p = at(e);
         if (this.fz) this.freeZoom(null); else this.zoomAround(p.x, p.y, 2.5);
       };
@@ -5485,7 +5555,7 @@
     // the undo of an answer given right after "no" goes with the "no"; when that one failed and
     // is out of the list, the answer becomes a step of its own
     joined(prev, labels, stat, sid) {
-      if (sid !== this.sid) return;
+      if (sid !== this.sid || !this.list.includes(prev.f)) return;
       if (this.done.includes(prev)) { prev.labels2 = labels; return; }
       const at = this.done.findIndex((d) => d.i > prev.i); // in its place among the answers
       this.done.splice(at < 0 ? this.done.length : at, 0, { f: prev.f, i: prev.i, labels, stat });
@@ -5618,6 +5688,8 @@
         return true;
       });
       if (sid !== this.sid) return; // the round was closed meanwhile
+      d.i = this.list.indexOf(d.f);
+      if (d.i < 0) { this.updateBack(); return; }
       if (!ok) { this.done.push(d); return; }
       this.stats[d.stat] = Math.max(0, this.stats[d.stat] - 1);
       if (d.named2) this.stats.named = Math.max(0, this.stats.named - 1);
@@ -5635,9 +5707,9 @@
         <h2>${none ? (this.mode === 'name' ? t('Keine Gruppen ohne Namen') : t('Nichts zu bestätigen')) : t('Runde fertig')}</h2>
         ${parts.length ? `<p>${parts.join(' · ')}</p>` : ''}
         ${!none && admin ? `<p class="qz-sub">${t('Mit „Neu zuordnen“ lernen die übrigen Gesichter aus den Antworten.')}</p>` : ''}
-        <div class="qz-endacts">${none ? '' : `<button type="button" class="primary" data-q="again">${icon('refresh')}<span>${t('Weitere Runde')}</span></button>`}
-          ${admin && (s.named || s.approved || s.rejected) ? `<button type="button" data-q="rematch">${icon('people')}<span>${t('Neu zuordnen')}</span></button>` : ''}
-          <div class="qz-endrow">${this.done.length ? reviewBack('end', true) : ''}<button type="button" data-q="close">${icon('check')}<span>${t('Fertig')}</span></button></div></div></div>`;
+        <div class="qz-endacts"><button type="button" class="primary" data-q="again" ${none ? 'disabled' : ''}>${icon('refresh')}<span>${t('Weitere Runde')}</span></button>
+          ${admin ? `<button type="button" data-q="rematch" ${!none && (s.named || s.approved || s.rejected) ? '' : 'disabled'}>${icon('people')}<span>${t('Neu zuordnen')}</span></button>` : ''}
+          <div class="qz-endrow">${reviewBack('end', true)}<button type="button" data-q="close">${icon('check')}<span>${t('Fertig')}</span></button></div></div></div>`;
       this.updateBack();
       if (!saving) scheduleReload(); // the answers stay undoable (Zurück) until the next round
     },
@@ -5760,6 +5832,7 @@
   };
 
   window.SK = {
+    reviewTab, reviewTrash,
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, progressive, warmImage, tileLayer, galleryView,
     DAMAGE, Quiz, Quick, reviewBack, faceJobs, faceTodo, NAV_PARENT, route: () => route, render, rerender, refreshGallery, galleryPage, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
