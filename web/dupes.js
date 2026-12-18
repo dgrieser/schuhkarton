@@ -597,7 +597,7 @@
           <button class="btn ghost icon qz-x" data-x title="${esc(t('Schließen (Esc)'))}">${icon('x')}</button></div>
         <div class="qz-body"><div class="qz-end">${icon('check')}<h2>${esc(t('Runde fertig'))}</h2>
           <p>${esc([st.done && (st.done === 1 ? t('1 Gruppe bereinigt · {s} frei', { s: size(st.freed) }) : t('{n} Gruppen bereinigt · {s} frei', { n: num(st.done), s: size(st.freed) })), st.ignored && t('{n} keine Duplikate', { n: num(st.ignored) }), st.later && t('{n} für später', { n: num(st.later) })].filter(Boolean).join(' · ') || t('Nichts entschieden'))}</p>
-          <div class="qz-endacts">${left ? `<button type="button" class="primary" data-again>${icon('dupes')}<span>${esc(t('Noch eine Runde ({n})', { n: num(left) }))}</span></button>` : ''}
+          <div class="qz-endacts"><button type="button" class="primary" data-again ${left ? '' : 'disabled'}>${icon('dupes')}<span>${esc(t('Noch eine Runde ({n})', { n: num(left) }))}</span></button>
             <div class="qz-endrow">${SK.reviewBack('end')}<button type="button" data-x>${esc(t('Schließen'))}</button></div></div></div></div>`;
       for (const b of $$('[data-x]', el)) b.onclick = close;
       bindBack();

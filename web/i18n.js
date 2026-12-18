@@ -82,6 +82,8 @@ window.I18N.en = {
   "Beide Lesungen stimmen überein": "Both readings agree",
   "Vorschlag prüfen": "Review suggestion",
   "Abweichende Lesung": "Alternative reading",
+  "Keine Alternative": "No alternative",
+  "Keine abweichende Lesung": "No alternative reading",
   "Person filtern …": "Filter people …",
   "Person suchen …": "Find a person …",
   "Personenbild ändern": "Choose a portrait",

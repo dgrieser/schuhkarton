@@ -5088,7 +5088,7 @@
       const it = S.byId.get(f.item);
       const when = [it && fmtLong(it.t), it && !it.ap && fmtTime(it.t), it?.p, f.video && `${t('Video')} ${fmtDur(f.t || 0)}`].filter(Boolean).map(esc).join(' · ');
       body.innerHTML = `<div class="qz-crop"><div class="qz-pan"><img alt="" draggable="false"><div class="qz-box"></div></div>${when ? `<div class="qz-when">${when}</div>` : ''}
-        ${f.video ? `<button type="button" class="qz-play" data-q="play" title="${t('Video ab hier abspielen')} (P)">${icon('play')}</button>` : ''}
+        <button type="button" class="qz-play" data-q="play" ${f.video ? '' : 'disabled'} title="${t('Video ab hier abspielen')} (P)">${icon('play')}</button>
         <button type="button" class="qz-zoom" data-q="zoom"></button></div>${info}<div class="qz-acts"></div>`;
       this.fz = null; // zoomed by hand: none yet
       this.zoomBtn();
@@ -5108,7 +5108,6 @@
         const source = { id: f.item, v: f.v };
         progressive(img, thumbURL(source), largeURL(source), ahead);
       }
-      this.place();
       this.bindSwipe($('.qz-crop', body));
       if (this.mode === 'name') {
         this.namePicker(f, true);
@@ -5150,16 +5149,32 @@
       for (const p of namedPeople()) if (!(cover.get(p.name)?.count >= p.count)) cover.set(p.name, p);
       const alt = f.alt && f.alt !== f.name && cover.has(f.alt) ? f.alt : '';
       const pic = (n) => { const p = cover.get(n); return p?.cover ? `<img src="${faceURL(p.cover.item, p.cover.idx)}" alt="">` : ''; };
-      $('.qz-acts', this.el).innerHTML = `<div class="qz-yesno${alt ? ' alt' : ''}">
-          ${alt ? `<button type="button" class="qz-alt" data-q="alt" title="${esc(t('Nein, das ist {name}', { name: alt }))} (A)">${pic(alt) || icon('user')}<span>${esc(alt)}</span></button>` : ''}
+      const altTitle = alt ? t('Nein, das ist {name}', { name: alt }) + ' (A)' : t('Keine Alternative');
+      $('.qz-acts', this.el).innerHTML = `<div class="qz-yesno">
+          <button type="button" class="qz-alt" data-q="alt" ${alt ? '' : 'disabled'} title="${esc(altTitle)}">${pic(alt) || icon('user')}<span>${esc(alt || altTitle)}</span></button>
           <button type="button" class="qz-yes" data-q="yes" title="${esc(t('Ja, das ist {name}', { name: f.name }))} (J, Enter, →)">${pic(f.name) || icon('check')}<span>${esc(f.name)}</span></button></div>
-        <div class="qz-more">${reviewBack('actions', true)}${this.rotBtn()}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button><button type="button" data-q="nonenamed" title="${t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button><button type="button" class="qz-no" data-q="no" title="${t('Jemand anders')} (N, ←)">${icon('user')}<span>${t('Jemand anders …')}</span></button><button type="button" data-q="skip" title="${t('Überspringen')} (S)">${icon('right')}<span>${t('Überspringen')}</span></button></div>`;
+        ${this.actions(f, cover.size)}`;
+      this.place();
+    },
+
+    // Keep each action under the same finger throughout a round, including
+    // the name picker after rejecting a suggestion.
+    actions(f, hasNames, picking = false) {
+      const naming = this.mode === 'name';
+      const unknown = naming ? t('Unbekannt: keine der Personen mit Namen (die ganze Gruppe)') : t('Keine der Personen mit Namen');
+      const skip = picking && !naming ? t('Weiter') : t('Überspringen');
+      return `<div class="qz-more">
+        ${reviewBack('actions', true)}
+        <button type="button" class="qz-rot" data-q="rotate" ${f.video || !Account.can('admin') ? 'disabled' : ''} title="${t('Im Uhrzeigersinn drehen')} (R)">${icon('rotate')}</button>
+        <button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button>
+        ${naming ? `<button type="button" data-q="hide" title="${t('Ausblenden')}">${icon('eye-off')}<span>${t('Ausblenden')}</span></button>` : ''}
+        <button type="button" data-q="nonenamed" ${hasNames ? '' : 'disabled'} title="${unknown}">${icon('user-q')}<span>${t('Unbekannt')}</span></button>
+        ${naming ? '' : `<button type="button" class="qz-no" data-q="no" ${picking ? 'disabled' : ''} title="${t('Jemand anders')} (N, ←)">${icon('user')}<span>${t('Jemand anders …')}</span></button>`}
+        <button type="button" data-q="skip" title="${skip}">${icon('right')}<span>${skip}</span></button>
+      </div>`;
     },
 
     // admins: the photo turned clockwise, its faces looked for again (a face lying sideways)
-    rotBtn() {
-      return Account.can('admin') && !this.list[this.i]?.video ? `<button type="button" class="qz-rot" data-q="rotate" title="${t('Im Uhrzeigersinn drehen')} (R)">${icon('rotate')}</button>` : '';
-    },
     async rotate(f) {
       if (this.busy || !f || f.video || !Account.can('admin')) return;
       const crop = $('.qz-crop', this.el);
@@ -5201,16 +5216,13 @@
         row.dataset.done = '1';
         // approving: the other person offered on the left button first, as it was offered
         row.innerHTML = top(f.alt ? [f.alt, ...sugg] : sugg).map(chip).join('');
-        row.hidden = !row.firstChild; // nobody to offer
       };
       const draw = () => {
         // the names in one row that scrolls sideways, the typed name below, the other answers as
         // a row of equal buttons
-        acts.innerHTML = `${cover.size ? '<div class="qz-chips"></div>' : ''}
-          <form class="qz-form"><input class="qz-name" list="qzNames" placeholder="${t('Name eingeben …')}" autocomplete="off" enterkeyhint="done"><datalist id="qzNames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><button class="btn primary" title="Enter">${icon('check')}</button></form>
-          <div class="qz-more">${reviewBack('actions', true)}${this.rotBtn()}<button type="button" data-q="noface" title="${t('Kein Gesicht')}">${icon('face-x')}<span>${t('Kein Gesicht')}</span></button>${this.mode === 'name'
-            ? `<button type="button" data-q="hide" title="${t('Ausblenden')}">${icon('eye-off')}<span>${t('Ausblenden')}</span></button>` : ''}${named.length
-            ? `<button type="button" data-q="nonenamed" title="${this.mode === 'name' ? t('Unbekannt: keine der Personen mit Namen (die ganze Gruppe)') : t('Keine der Personen mit Namen')}">${icon('user-q')}<span>${t('Unbekannt')}</span></button>` : ''}<button type="button" data-q="skip" title="${this.mode === 'name' ? t('Überspringen') : t('Weiter')}">${icon('right')}<span>${this.mode === 'name' ? t('Überspringen') : t('Weiter')}</span></button></div>`;
+        acts.innerHTML = `<div class="qz-chips"></div>
+          <form class="qz-form"><input class="qz-name" list="qzNames" placeholder="${t('Name eingeben …')}" autocomplete="off" enterkeyhint="done"><datalist id="qzNames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><button class="btn primary" disabled title="Enter">${icon('check')}</button></form>
+          ${this.actions(f, cover.size, true)}`;
         const form = $('.qz-form', acts), inp = $('.qz-name', acts), row = $('.qz-chips', acts);
         // a mouse wheel scrolls the names sideways
         if (row) {
@@ -5221,13 +5233,15 @@
             if ((px > 0 && row.scrollLeft < end - 1) || (px < 0 && row.scrollLeft > 0)) { e.preventDefault(); row.scrollLeft += px; } // at an end: the page scrolls
           };
         }
+        inp.oninput = () => { $('button', form).disabled = !inp.value.trim(); };
         form.onsubmit = (e) => { e.preventDefault(); const n = inp.value.trim(); if (n) this.answerName(f, n, group); };
+        this.place();
         if (!isTouch) inp.focus();
       };
       draw();
       this.updateBack();
       const row = $('.qz-chips', acts);
-      if (!row) return;
+      if (!cover.size) return;
       const late = setTimeout(() => fill([]), 2500); // the server slow: the recent names
       const sugg = await this.suggest(f);
       clearTimeout(late);
@@ -5330,6 +5344,7 @@
     },
 
     onClick(e) {
+      if (e.target.closest('button:disabled')) return;
       if (e.target.closest('[data-q="zoom"]')) { this.zoom(); return; }
       if (this.busy && !e.target.closest('[data-q="close"]')) return; // an answer is being saved
       const n = e.target.closest('[data-name]')?.dataset.name;
@@ -5367,7 +5382,7 @@
       if (this.mode === 'approve' && $('.qz-yesno', this.el)) {
         if (k === 'j' || k === 'y' || k === 'enter' || k === 'arrowright') { e.preventDefault(); this.approve(f); }
         else if (k === 'n' || k === 'arrowleft') { e.preventDefault(); this.reject(f); }
-        else if (k === 'a' && f.alt) { e.preventDefault(); this.altAnswer(f); }
+        else if (k === 'a') { e.preventDefault(); $('[data-q="alt"]', this.el).click(); }
         else if (k === 's' || k === 'arrowdown') { e.preventDefault(); this.skip(); }
       }
       if (k === 'backspace' || k === 'z') { e.preventDefault(); this.back(); }
@@ -5635,9 +5650,9 @@
         <h2>${none ? (this.mode === 'name' ? t('Keine Gruppen ohne Namen') : t('Nichts zu bestätigen')) : t('Runde fertig')}</h2>
         ${parts.length ? `<p>${parts.join(' · ')}</p>` : ''}
         ${!none && admin ? `<p class="qz-sub">${t('Mit „Neu zuordnen“ lernen die übrigen Gesichter aus den Antworten.')}</p>` : ''}
-        <div class="qz-endacts">${none ? '' : `<button type="button" class="primary" data-q="again">${icon('refresh')}<span>${t('Weitere Runde')}</span></button>`}
-          ${admin && (s.named || s.approved || s.rejected) ? `<button type="button" data-q="rematch">${icon('people')}<span>${t('Neu zuordnen')}</span></button>` : ''}
-          <div class="qz-endrow">${this.done.length ? reviewBack('end', true) : ''}<button type="button" data-q="close">${icon('check')}<span>${t('Fertig')}</span></button></div></div></div>`;
+        <div class="qz-endacts"><button type="button" class="primary" data-q="again" ${none ? 'disabled' : ''}>${icon('refresh')}<span>${t('Weitere Runde')}</span></button>
+          ${admin ? `<button type="button" data-q="rematch" ${!none && (s.named || s.approved || s.rejected) ? '' : 'disabled'}>${icon('people')}<span>${t('Neu zuordnen')}</span></button>` : ''}
+          <div class="qz-endrow">${reviewBack('end', true)}<button type="button" data-q="close">${icon('check')}<span>${t('Fertig')}</span></button></div></div></div>`;
       this.updateBack();
       if (!saving) scheduleReload(); // the answers stay undoable (Zurück) until the next round
     },

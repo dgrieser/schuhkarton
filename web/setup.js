@@ -264,7 +264,8 @@
     step = Math.max(0, Math.min(STEPS.length - 1, i));
     drawSteps();
     STEPS[step].render($('#step'));
-    $('#prev').hidden = step === 0 || tabs();
+    $('#prev').hidden = tabs();
+    $('#prev').disabled = step === 0;
     const last = step === STEPS.length - 1;
     $('#next').textContent = tabs() ? t('Speichern') : last ? (S.mode === 'install' ? t('Einrichten und starten') : t('Speichern')) : t('Weiter');
     if (tabs()) history.replaceState(null, '', `#${STEPS[step].id}`);
