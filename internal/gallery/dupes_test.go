@@ -239,13 +239,19 @@ func TestGroupDupes(t *testing.T) {
 	if n := len(groups); n != 3 {
 		t.Errorf("%d groups, want 3 (unrelated photos must stay alone)", n)
 	}
+	if st.ItemCount != 8 {
+		t.Errorf("duplicate items: %d, want 8 across three groups", st.ItemCount)
+	}
 	// ignoring a group keeps it away
 	g := byClass[DupSimilar][0]
 	if err := l.IgnoreDupes(g.Items); err != nil {
 		t.Fatal(err)
 	}
 	l.groupDupes()
-	groups, _ = l.Dupes()
+	groups, st = l.Dupes()
+	if st.ItemCount != 5 {
+		t.Errorf("after ignoring a group: %d items, want 5", st.ItemCount)
+	}
 	for _, x := range groups {
 		if x.Class == DupSimilar {
 			t.Errorf("ignored series came back: %v", relsOfIDs(l, x.Items))

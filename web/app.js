@@ -5828,7 +5828,7 @@
   VIEWS.schnell = (view) => {
     const qs = Quick.avail();
     view.dataset.qk = qs.map((q) => q.key).join();
-    view.innerHTML = `<div class="head"><div><h1>${t('Schnellrunden')}</h1><div class="sub">${t('Eins nach dem anderen, ein Dutzend auf einmal')}</div></div></div>
+    view.innerHTML = `<div class="head"><div><h1>${t('Schnellrunden')}</h1><div class="sub">${t('Offene Fotos und Videos je Aufgabe')}</div></div></div>
       ${qs.length ? `<div class="qk-list">${qs.map((q) => `<button type="button" class="qk-card" data-qk="${esc(q.key)}">${icon(q.icon)}
         <span class="qk-text"><b>${esc(t(q.label))}</b><small>${esc(t(q.hint))}</small></span><em class="qk-n" data-qn="${esc(q.key)}"></em>${icon('right')}</button>`).join('')}</div>`
         : `<div class="empty">${icon('bolt')}<h2>${t('Keine Schnellrunden verfügbar')}</h2><p>${Account.can('user') ? t('Sie kommen mit der Gesichtserkennung.') : t('Schnellrunden gehören zu einem Konto.')}</p></div>`}`;

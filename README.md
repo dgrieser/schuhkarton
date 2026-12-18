@@ -124,11 +124,11 @@ or another one.
 - **Quick rounds:** the lightning button on the photos and people pages
   opens a menu of every quick round this account may do; the page
   *Schnellrunden* in the sidebar lists them too, with how many are open.
-  Naming counts each eligible group once and each clear ungrouped face
-  separately. Approval counts each face awaiting review, even when several
-  appear in one photo. Skipping leaves a question open. Admins can also
-  review duplicate groups and cleanup suggestions. Each round offers up to
-  a dozen decisions.
+  Each task counts the distinct photos and videos still awaiting review.
+  A photo with several open faces counts once in each applicable task.
+  Naming a group can resolve several photos at once. The duplicate count
+  includes every copy in the groups awaiting review. Skipping leaves an
+  item open. Each round offers up to a dozen decisions.
 - **Backup:** copies photos, cache and settings to a folder (a USB disk or a
   share) in the background. It only adds and updates; nothing in the backup is
   ever deleted.

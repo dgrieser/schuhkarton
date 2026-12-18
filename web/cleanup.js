@@ -39,13 +39,13 @@
   // counts: for the sidebar, the tabs and the quick rounds
   // ---------------------------------------------------------------------------
   // the counts of the last visit first: counting takes the server a few seconds on a small machine
-  const C = { counts: { ...(SK.store?.get('clean-counts', {}) || {}) }, status: null, at: 0 };
+  const C = { counts: { ...(SK.store?.get('clean-item-counts', {}) || {}) }, status: null, at: 0 };
   SK.cleanCount = (kind, n) => {
     if (n === null) delete C.counts[kind]; else C.counts[kind] = n;
     drawCounts();
   };
   function drawCounts() {
-    SK.store?.set('clean-counts', C.counts);
+    SK.store?.set('clean-item-counts', C.counts);
     const total = Object.values(C.counts).reduce((s, n) => s + (n || 0), 0);
     const el = $('#cleanCount');
     if (el) el.textContent = total ? num(total) : '';
@@ -112,7 +112,7 @@
         const n = C.counts[k];
         if (n === 0 && (k === 'place' || k === 'dates')) return ''; // nothing approximate: no card
         return `<div class="cl-card"><a class="cl-card-main" href="#/${r}">${icon(ic)}<span class="qk-text"><b>${esc(t(title))}</b><small>${esc(t(hint))}</small></span>
-          <em class="qk-n${n === 0 ? ' none' : ''}">${n == null ? '' : n ? num(n) : '✓'}</em>${icon('right')}</a>
+          <em data-qn="${k}" class="qk-n${n === 0 ? ' none' : ''}">${n == null ? '' : n ? num(n) : '✓'}</em>${icon('right')}</a>
           ${n ? `<div class="cl-btns"><button type="button" class="btn" data-cround="${k}">${icon('bolt')}<span>${esc(t('Schnell prüfen'))}</span></button></div>` : ''}</div>`;
       };
       view.innerHTML = `<div class="head"><div><h1>${esc(t('Aufräumen'))}</h1><div class="sub">${esc(t('Was in der Sammlung wohl nicht so bleiben soll'))}</div></div></div>

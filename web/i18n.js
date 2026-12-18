@@ -1548,6 +1548,7 @@ window.I18N.en = {
   "Bildprüfung angehalten": "Picture check stopped",
   "Keine Schnellrunden verfügbar": "No quick rounds available",
   "Schnellrunden": "Quick rounds",
+  "Offene Fotos und Videos je Aufgabe": "Photos and videos left to review per task",
   "Eins nach dem anderen, ein Dutzend auf einmal": "One after the other, a dozen at a time",
   "Alle Schnellrunden …": "All quick rounds …",
   "Sie kommen mit der Gesichtserkennung.": "They come with face recognition.",

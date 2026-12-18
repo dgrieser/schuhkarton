@@ -1464,12 +1464,13 @@ func (l *Library) namedFaces(it *Item) int {
 
 // DupeStatus reports the search for duplicates.
 type DupeStatus struct {
-	Mode    string         `json:"mode"`
-	Done    int64          `json:"done"`
-	Todo    int64          `json:"todo"`
-	Running bool           `json:"running"`
-	Counts  map[string]int `json:"counts"`
-	Save    int64          `json:"save"` // bytes the suggestions of identical and same groups free
+	Mode      string         `json:"mode"`
+	Done      int64          `json:"done"`
+	Todo      int64          `json:"todo"`
+	Running   bool           `json:"running"`
+	Counts    map[string]int `json:"counts"`
+	ItemCount int            `json:"itemCount"` // distinct files across the visible groups
+	Save      int64          `json:"save"`      // bytes the suggestions of identical and same groups free
 }
 
 // Dupes returns the groups and the state of the search.
@@ -1488,6 +1489,7 @@ func (l *Library) Dupes() ([]DupeGroup, DupeStatus) {
 	// (replaced while Schuhkarton was stopped: the groups of the last run
 	// are shown until grouped again)
 	out := groups[:0]
+	members := make(map[string]bool)
 	for _, g := range groups {
 		var ids []string
 		for _, id := range g.Items {
@@ -1505,11 +1507,15 @@ func (l *Library) Dupes() ([]DupeGroup, DupeStatus) {
 			g.Keep = []string{ids[0]}
 		}
 		out = append(out, g)
+		for _, id := range ids {
+			members[id] = true
+		}
 		st.Counts[g.Class]++
 		if g.Class != DupSimilar {
 			st.Save += g.Save
 		}
 	}
+	st.ItemCount = len(members)
 	return out, st
 }
 
