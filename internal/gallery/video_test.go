@@ -72,7 +72,7 @@ func TestDescribeVideos(t *testing.T) {
 			!strings.Contains(prompt, "Describe this video") {
 			t.Errorf("prompt: %s", prompt)
 		}
-		if noVideo && !l.aiJob.client.noVideo.Load() {
+		if noVideo && !l.aiJob.client.video.FramesOnly() {
 			t.Error("the refusal is not remembered")
 		}
 		// new words make a new description, which waits for them

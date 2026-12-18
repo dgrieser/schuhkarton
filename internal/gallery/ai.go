@@ -3,7 +3,6 @@ package gallery
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +10,6 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
-	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/mittwald/cli-kit/ai"
 
 	"github.com/dgrieser/schuhkarton/internal/background"
 )
@@ -347,10 +346,10 @@ func (l *Library) jobImage(ctx context.Context, it *Item, n int, original bool) 
 // --- client -------------------------------------------------------------------
 
 type aiClient struct {
-	opt      AIOptions
-	http     *http.Client
-	noKwargs atomic.Bool // the server refuses chat_template_kwargs
-	noVideo  atomic.Bool // the service takes no videos: frames instead (video.go)
+	opt         AIOptions
+	http        *http.Client
+	getEndpoint func() *ai.Endpoint
+	video       ai.VideoSupport // the service takes no videos: frames instead (video.go)
 }
 
 func newAIClient(o AIOptions) *aiClient {
@@ -361,18 +360,24 @@ func newAIClient(o AIOptions) *aiClient {
 		o.Languages = []string{"de", "en"}
 	}
 	o.URL = strings.TrimRight(o.URL, "/")
-	return &aiClient{opt: o, http: &http.Client{Timeout: 3 * time.Minute}}
+	c := &aiClient{opt: o, http: &http.Client{Timeout: 3 * time.Minute}}
+	c.getEndpoint = sync.OnceValue(func() *ai.Endpoint {
+		return ai.NewOpenAI(ai.Config{BaseURL: c.opt.URL, APIKey: c.opt.Key, HTTPClient: c.http, Timeout: c.http.Timeout, NonStreaming: true, Quota: budgetFor(c.opt.URL, c.opt.Key), Retrier: &ai.Retrier{MaxRateLimitRetries: rateRetries - 1}})
+	})
+	return c
 }
 
 // aiError is a failed API call. fatal: settings are wrong (key, model,
 // address); transient: try again later (rate limit, server busy, network).
 type aiError struct {
+	cause            error
 	status           int
 	msg              string
 	fatal, transient bool
 	badAnswer        bool // the answer was no usable JSON: asking again may help
 }
 
+func (e *aiError) Unwrap() error { return e.cause }
 func (e *aiError) Error() string {
 	if e.status > 0 {
 		return fmt.Sprintf("%s (HTTP %d)", e.msg, e.status)
@@ -380,73 +385,29 @@ func (e *aiError) Error() string {
 	return e.msg
 }
 
-func (c *aiClient) do(ctx context.Context, method, path string, body any, out any) error {
-	if body == nil {
-		return c.send(ctx, method, path, "", nil, out)
-	}
-	b, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	return c.send(ctx, method, path, "application/json", b, out)
+func (c *aiClient) send(ctx context.Context, method, path, contentType string, body []byte, out any) error {
+	return galleryError(ctx, c.getEndpoint().DoJSON(ctx, method, path, contentType, body, out))
 }
 
-// send makes one API call with a ready body and decodes the JSON answer.
-// It keeps to the account's requests per minute (ratelimit.go): it waits
-// while none are left, and after a 429 it sends the same request again in
-// the next minute; only repeated 429 come back (the job pauses then).
-func (c *aiClient) send(ctx context.Context, method, path, contentType string, body []byte, out any) error {
-	b := budgetFor(c.opt.URL, c.opt.Key)
-	for try := 0; ; try++ {
-		tk, err := b.wait(ctx)
-		if err != nil {
-			return err
-		}
-		h, err := c.sendOnce(ctx, method, path, contentType, body, out)
-		limited := rateLimited(err)
-		b.seen(h, limited, tk)
-		if !limited || try+1 >= rateRetries {
-			return err
-		}
+func galleryError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var e *ai.Error
+	if errors.As(err, &e) {
+		ae := classify(e.Status, []byte(e.Message))
+		ae.cause = e
+		return ae
+	}
+	return &aiError{msg: "Dienst nicht erreichbar: " + err.Error(), transient: true}
 }
 
 func rateLimited(err error) bool {
 	var ae *aiError
 	return errors.As(err, &ae) && ae.status == 429
-}
-
-func (c *aiClient) sendOnce(ctx context.Context, method, path, contentType string, body []byte, out any) (http.Header, error) {
-	var rd io.Reader
-	if body != nil {
-		rd = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.opt.URL+path, rd)
-	if err != nil {
-		return nil, &aiError{msg: "Adresse ungültig: " + err.Error(), fatal: true}
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	if c.opt.Key != "" {
-		req.Header.Set("Authorization", "Bearer "+c.opt.Key)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, &aiError{msg: "Dienst nicht erreichbar: " + err.Error(), transient: true}
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode/100 != 2 {
-		return resp.Header, classify(resp.StatusCode, b)
-	}
-	if err := json.Unmarshal(b, out); err != nil {
-		return resp.Header, &aiError{msg: "unerwartete Antwort: " + err.Error()}
-	}
-	return resp.Header, nil
 }
 
 func classify(status int, body []byte) *aiError {
@@ -493,16 +454,12 @@ func classify(status int, body []byte) *aiError {
 
 // Models lists the models the service offers.
 func (c *aiClient) Models(ctx context.Context) ([]string, error) {
-	var r struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := c.do(ctx, http.MethodGet, "/models", nil, &r); err != nil {
-		return nil, err
+	models, err := c.getEndpoint().Models(ctx)
+	if err != nil {
+		return nil, galleryError(ctx, err)
 	}
 	var out []string
-	for _, m := range r.Data {
+	for _, m := range models {
 		out = append(out, m.ID)
 	}
 	sort.Strings(out)
@@ -579,89 +536,51 @@ func (c *aiClient) describe(ctx context.Context, img []byte, facts string, named
 	return c.ask(ctx, c.prompt("photo", named, facts), imagePart(img))
 }
 
-func imagePart(jpg []byte) any {
-	return map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpg)}}
+func imagePart(jpg []byte) ai.Part { return ai.ImagePart(ai.MediaJPEG, jpg) }
+func (c *aiClient) chat(ctx context.Context, r ai.Request, disableThinking bool) (*ai.Response, error) {
+	r.Model = c.opt.Model
+	if disableThinking {
+		r.Extra = map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": false}}
+	}
+	out, err := c.getEndpoint().Complete(ctx, &r)
+	return out, galleryError(ctx, err)
 }
 
 // ask sends the prompt with pictures or a video and parses the answer.
-func (c *aiClient) ask(ctx context.Context, prompt string, media ...any) (*AIInfo, error) {
-	req := map[string]any{
-		"model":       c.opt.Model,
-		"temperature": 0.2,
-		"max_tokens":  800,
-		"messages": []any{
-			map[string]any{"role": "system", "content": aiSystem},
-			map[string]any{"role": "user", "content": append([]any{map[string]any{"type": "text", "text": prompt}}, media...)},
-		},
-	}
+func (c *aiClient) ask(ctx context.Context, prompt string, media ...ai.Part) (*AIInfo, error) {
+	req := ai.Request{System: aiSystem, Messages: []ai.Message{ai.UserWith(prompt, media...)}, Temperature: new(0.2), MaxTokens: 800}
 	if c.opt.Thinking {
-		req["max_tokens"] = 6000
-	} else if !c.noKwargs.Load() {
-		req["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+		req.MaxTokens = 6000
 	}
-	var resp struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-			FinishReason string `json:"finish_reason"`
-		} `json:"choices"`
-		Usage struct {
-			Total int `json:"total_tokens"`
-		} `json:"usage"`
-	}
-	if err := c.chat(ctx, req, &resp); err != nil {
+	resp, err := c.chat(ctx, req, !c.opt.Thinking)
+	if err != nil {
 		return nil, err
 	}
-	var ae *aiError
-	if len(resp.Choices) == 0 {
-		return nil, &aiError{msg: "leere Antwort"}
-	}
-	content := resp.Choices[0].Message.Content
-	tokens := resp.Usage.Total
+	content := resp.Text
+	tokens := resp.Usage.Total()
 	info, err := parseAIAnswer(content)
+	var ae *aiError
 	for try := 0; try < aiAnswerRetries && errors.As(err, &ae) && ae.badAnswer; try++ {
-		// ask again with the broken answer and what is wrong with it
-		debugAI("answer is no JSON (%v), asking again: %.400s", err, content)
-		msgs := append(req["messages"].([]any)[:2:2],
-			map[string]any{"role": "assistant", "content": content},
-			map[string]any{"role": "user", "content": "Your answer is not valid JSON (" + ae.msg +
-				"). Send the same answer again as one valid JSON object only: no text around it, " +
-				"double quotes inside values escaped as \\\"."})
-		retry := maps.Clone(req)
-		retry["messages"] = msgs
-		resp.Choices, resp.Usage.Total = nil, 0
-		if err := c.do(ctx, http.MethodPost, "/chat/completions", retry, &resp); err != nil {
+		retry := req
+		retry.Messages = []ai.Message{req.Messages[0], ai.Assistant(content), ai.User("Your answer is not valid JSON (" + ae.msg +
+			"). Send the same answer again as one valid JSON object only: no text around it, " +
+			"double quotes inside values escaped as \\\".")}
+		resp, err = c.chat(ctx, retry, !c.opt.Thinking)
+		if err != nil {
 			return nil, err
 		}
-		if len(resp.Choices) == 0 {
-			return nil, &aiError{msg: "leere Antwort"}
-		}
-		content = resp.Choices[0].Message.Content
-		tokens += resp.Usage.Total
+		content = resp.Text
+		tokens += resp.Usage.Total()
 		info, err = parseAIAnswer(content)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if len(info.TagsDe)+len(info.TagsEn) == 0 {
-		debugAI("answer without tags (finish %s): %.400s", resp.Choices[0].FinishReason, content)
+		debugAI("answer without tags (finish %s): %.400s", resp.Finish, content)
 	}
 	info.Model, info.Tokens, info.At = c.opt.Model, tokens, time.Now().Unix()
 	return info, nil
-}
-
-// chat sends a chat request. A server that refuses chat_template_kwargs
-// gets it again without them (and from then on never with them).
-func (c *aiClient) chat(ctx context.Context, req map[string]any, out any) error {
-	err := c.do(ctx, http.MethodPost, "/chat/completions", req, out)
-	var ae *aiError
-	if _, kw := req["chat_template_kwargs"]; kw && errors.As(err, &ae) && ae.status == 400 && strings.Contains(ae.msg, "chat_template_kwargs") {
-		c.noKwargs.Store(true)
-		delete(req, "chat_template_kwargs")
-		err = c.do(ctx, http.MethodPost, "/chat/completions", req, out)
-	}
-	return err
 }
 
 // aiAnswerRetries is how often a model is asked again for an answer that
