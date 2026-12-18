@@ -5012,6 +5012,44 @@
     return `<button type="button" class="${cls}" data-back ${face ? 'data-q="back"' : ''} disabled title="${label} (${face ? 'Z' : '←'})" aria-label="${label}">${icon('left')}${position === 'end' ? `<span>${label}</span>` : ''}</button>`;
   }
 
+  // Use the ordinary gallery deep link, including when mounted below a proxy prefix.
+  function reviewTab(id) {
+    const label = esc(t('In neuem Tab öffnen'));
+    return `<a class="review-tab" href="#/fotos%7C${encodeURIComponent(id)}" target="_blank" rel="noopener" data-item="${esc(id)}" title="${label}" aria-label="${label}">${icon('new-tab')}</a>`;
+  }
+
+  // Only change the active review. Other gallery views follow the normal version poll.
+  let reviewChannel, opened;
+  function skipTrashed(ids, notify = true) {
+    const gone = new Set(ids);
+    if (opened && gone.has(opened.id)) opened = null;
+    const review = $$('.quiz, .dp-cmp').at(-1);
+    if (review?.skTrash?.(gone) && notify) toast(t('Im Papierkorb – übersprungen'));
+  }
+  try {
+    reviewChannel = new BroadcastChannel('schuhkarton-trash:' + location.pathname);
+    reviewChannel.onmessage = ({ data }) => { if (Array.isArray(data)) skipTrashed(data); };
+  } catch { /* restricted storage: check on return below */ }
+  function reviewTrash(ids) {
+    reviewChannel?.postMessage(ids);
+    queueMicrotask(() => skipTrashed(ids, false)); // keep the in-page viewer's Undo action
+  }
+  // A suspended tab may miss the message. Check just the opened item once on return.
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('.review-tab');
+    if (link) opened = { el: link.closest('.quiz, .dp-cmp'), id: link.dataset.item };
+  });
+  async function checkOpened() {
+    if (document.hidden || !opened) return;
+    const { el, id } = opened;
+    opened = null;
+    if (!el?.isConnected) return;
+    const res = await fetch('/api/item/' + encodeURIComponent(id), { method: 'HEAD', cache: 'no-store' }).catch(() => null);
+    if (res?.status === 404 && el.isConnected) skipTrashed([id]);
+  }
+  addEventListener('focus', checkOpened);
+  document.addEventListener('visibilitychange', checkOpened);
+
   const Quiz = {
     el: null, mode: 'name', list: [], i: 0, done: [], stats: null, busy: false, sid: 0,
     queue: Promise.resolve(), // the answers on their way, one after another
@@ -5028,6 +5066,7 @@
       this.stats = { named: 0, approved: 0, rejected: 0, skipped: 0 };
       const el = (this.el = document.createElement('div'));
       el.className = 'quiz';
+      el.skTrash = (gone) => this.removeTrashed(gone);
       layer(el, () => this.close());
       el.innerHTML = `<div class="qz-top">${reviewBack('header', true)}<b>${mode === 'name' ? t('Schnell benennen') : t('Schnell bestätigen')}${this.person ? `: ${esc(this.person.name)}` : ''}</b><span class="qz-prog"></span>${Busy.mark()}
         <button type="button" class="btn ghost icon qz-x" data-q="close" title="${t('Schließen')} (Esc)">${icon('x')}</button></div>
@@ -5060,6 +5099,9 @@
     // a new round: the faces the server finds most worth it now
     async round() {
       const body = $('.qz-body', this.el), sid = this.sid;
+      this.list = [];
+      this.i = 0;
+      this.done = [];
       body.innerHTML = loading();
       $('[data-back]', this.el).disabled = true;
       await this.queue; // the answers given first: their faces are not asked again
@@ -5069,10 +5111,22 @@
       if (res.error) { body.innerHTML = `<div class="empty"><h2>${t('Fehler: {e}', { e: esc(String(res.error).replace(/^\d{3} /, '')) })}</h2></div>`; return; }
       this.list = res.faces || [];
       this.suggs = new Map(); // the answers of the last round changed what faces look like
-      this.i = 0;
-      this.done = [];
       if (!this.list.length) { this.end(true); return; }
       this.show();
+    },
+
+    removeTrashed(gone) {
+      const current = this.list[this.i];
+      if (!this.list.some((f) => gone.has(f.item))) return false;
+      this.i -= this.list.slice(0, this.i).filter((f) => gone.has(f.item)).length;
+      this.list = this.list.filter((f) => !gone.has(f.item));
+      this.done = this.done.filter((d) => !gone.has(d.f.item));
+      for (const d of this.done) d.i = this.list.indexOf(d.f);
+      this.updateBack();
+      if (!current) return false;
+      if (gone.has(current.item)) { this.show(); return true; }
+      $('.qz-prog', this.el).textContent = `${this.i + 1} / ${this.list.length}`;
+      return false;
     },
 
     show() {
@@ -5088,6 +5142,7 @@
       const it = S.byId.get(f.item);
       const when = [it && fmtLong(it.t), it && !it.ap && fmtTime(it.t), it?.p, f.video && `${t('Video')} ${fmtDur(f.t || 0)}`].filter(Boolean).map(esc).join(' · ');
       body.innerHTML = `<div class="qz-crop"><div class="qz-pan"><img alt="" draggable="false"><div class="qz-box"></div></div>${when ? `<div class="qz-when">${when}</div>` : ''}
+        ${reviewTab(f.item)}
         <button type="button" class="qz-play" data-q="play" ${f.video ? '' : 'disabled'} title="${t('Video ab hier abspielen')} (P)">${icon('play')}</button>
         <button type="button" class="qz-zoom" data-q="zoom"></button></div>${info}<div class="qz-acts"></div>`;
       this.fz = null; // zoomed by hand: none yet
@@ -5377,7 +5432,7 @@
       if (k === 'v' && f) { e.preventDefault(); this.zoom(); return; }
       if (k === 'p' && f?.video) { e.preventDefault(); this.play(f); return; }
       if (this.busy) return;
-      if (k === 'enter' && e.target.closest?.('.quiz button')) return;
+      if (k === 'enter' && e.target.closest?.('.quiz button, .review-tab')) return;
       if (!f) { if (k === 'backspace' || k === 'z') { e.preventDefault(); this.back(); } return; } // the end: back to the last answer
       if (this.mode === 'approve' && $('.qz-yesno', this.el)) {
         if (k === 'j' || k === 'y' || k === 'enter' || k === 'arrowright') { e.preventDefault(); this.approve(f); }
@@ -5400,7 +5455,7 @@
         return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
       };
       crop.onpointerdown = (e) => {
-        if (e.target.closest('button')) return;
+        if (e.target.closest('button, a')) return;
         pts.set(e.pointerId, at(e));
         crop.setPointerCapture?.(e.pointerId);
         if (pts.size === 2) {
@@ -5453,7 +5508,7 @@
         this.zoomAround(p.x, p.y, z.s * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0022)));
       };
       crop.ondblclick = (e) => { // a mouse: twice zooms in there, or back
-        if (e.target.closest('button')) return;
+        if (e.target.closest('button, a')) return;
         const p = at(e);
         if (this.fz) this.freeZoom(null); else this.zoomAround(p.x, p.y, 2.5);
       };
@@ -5500,7 +5555,7 @@
     // the undo of an answer given right after "no" goes with the "no"; when that one failed and
     // is out of the list, the answer becomes a step of its own
     joined(prev, labels, stat, sid) {
-      if (sid !== this.sid) return;
+      if (sid !== this.sid || !this.list.includes(prev.f)) return;
       if (this.done.includes(prev)) { prev.labels2 = labels; return; }
       const at = this.done.findIndex((d) => d.i > prev.i); // in its place among the answers
       this.done.splice(at < 0 ? this.done.length : at, 0, { f: prev.f, i: prev.i, labels, stat });
@@ -5633,6 +5688,8 @@
         return true;
       });
       if (sid !== this.sid) return; // the round was closed meanwhile
+      d.i = this.list.indexOf(d.f);
+      if (d.i < 0) { this.updateBack(); return; }
       if (!ok) { this.done.push(d); return; }
       this.stats[d.stat] = Math.max(0, this.stats[d.stat] - 1);
       if (d.named2) this.stats.named = Math.max(0, this.stats.named - 1);
@@ -5775,6 +5832,7 @@
   };
 
   window.SK = {
+    reviewTab, reviewTrash,
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, progressive, warmImage, tileLayer, galleryView,
     DAMAGE, Quiz, Quick, reviewBack, faceJobs, faceTodo, NAV_PARENT, route: () => route, render, rerender, refreshGallery, galleryPage, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,

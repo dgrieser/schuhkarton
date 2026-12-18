@@ -47,7 +47,10 @@
     D.members = r.members || {};
     D.status = r.status;
     D.loaded = true;
-    for (const g of D.groups) if (!D.keep.has(g.id)) D.keep.set(g.id, new Set(g.keep));
+    for (const g of D.groups) {
+      const saved = D.keep.get(g.id);
+      if (!saved || [...saved].some((id) => !g.items.includes(id))) D.keep.set(g.id, new Set(g.keep));
+    }
     count();
     return true;
   }
@@ -182,6 +185,29 @@
   const later = (fn) => (queue = queue.catch(() => {}).then(fn));
   const redraws = new Set(); // what shows the groups and needs drawing anew after a change
   const redraw = () => { for (const f of [...redraws]) f(); };
+  // Never submit a deleted ID as the only surviving copy. A pair that has
+  // become a single photo needs no further decision.
+  function pruneTrashed(gone) {
+    const changed = new Set();
+    D.groups = D.groups.filter((g) => {
+      if (!g.items.some((id) => gone.has(id))) return true;
+      changed.add(g.id);
+      g.items = g.items.filter((id) => !gone.has(id));
+      if (g.items.length < 2) {
+        D.keep.delete(g.id);
+        D.later.delete(g.id);
+        return false;
+      }
+      const keep = [...keepOf(g)].filter((id) => !gone.has(id));
+      g.keep = g.keep.filter((id) => !gone.has(id));
+      if (!g.keep.length) g.keep = [g.items[0]];
+      D.keep.set(g.id, new Set(keep.length ? keep : g.keep));
+      g.save = freedOf(g, new Set(g.keep));
+      return true;
+    });
+    if (changed.size) recount();
+    return changed;
+  }
   function take(g) {
     const at = D.groups.indexOf(g);
     if (at >= 0) D.groups.splice(at, 1);
@@ -335,7 +361,7 @@
     redraws.delete(listRedraw);
     listRedraw = () => { if (view.isConnected && !cmp && !full && SK.route().view === 'duplikate') draw(view); };
     redraws.add(listRedraw);
-    if (scanning) pollT = setTimeout(() => { if (SK.route().view === 'duplikate') SK.VIEWS.duplikate(view); }, 4000);
+    if (scanning) pollT = setTimeout(() => { if (!cmp && !full && SK.route().view === 'duplikate') SK.VIEWS.duplikate(view); }, 4000);
   }
 
   function card(g, i) {
@@ -364,6 +390,15 @@
     document.body.appendChild(el);
     document.body.classList.add('locked');
     let i = idx;
+    el.skTrash = (gone) => {
+      const current = list[i]?.id;
+      const changed = pruneTrashed(gone);
+      if (!changed.size) return false;
+      const at = visible().findIndex((g) => g.id === current);
+      if (at >= 0) i = at;
+      render();
+      return changed.has(current);
+    };
     const close = () => {
       el.remove();
       document.body.classList.remove('locked');
@@ -435,8 +470,8 @@
           const x = m(id), kept = k.has(id);
           const why = g.reasons?.[id];
           return `<article class="dp-card ${kept ? 'keep' : 'drop'}" data-id="${esc(id)}">
-            <button class="dp-pic" data-zoom title="${esc(t('Im Vollbild vergleichen'))}"><img alt="" src="${large(id)}" loading="lazy">
-              ${x.kind === 2 ? `<span class="badge br">${icon('play', 'fill')}</span>` : ''}<span class="dp-num">${n + 1}</span></button>
+            <div class="dp-preview"><button class="dp-pic" data-zoom title="${esc(t('Im Vollbild vergleichen'))}"><img alt="" src="${large(id)}" loading="lazy">
+              ${x.kind === 2 ? `<span class="badge br">${icon('play', 'fill')}</span>` : ''}<span class="dp-num">${n + 1}</span></button>${SK.reviewTab(id)}</div>
             <button class="btn dp-keep ${kept ? 'on' : ''}" data-keep aria-pressed="${kept}">${icon('star', kept ? 'fill' : '')}<span>${esc(kept ? t('Behalten') : t('Kommt weg'))}</span></button>
             ${why ? `<p class="dp-why">${icon('spark')}${esc(t('Vorschlag: {w}', { w: why.map((w) => t(w)).join(', ') }))}</p>` : ''}
             <table class="dp-meta">${rows.map((r) => cell(r, x)).join('')}</table>
@@ -480,7 +515,7 @@
       if (e.key === 'Escape') close();
       else if (e.key === 'ArrowRight') next(1);
       else if (e.key === 'ArrowLeft') next(-1);
-      else if (e.key === 'Enter' && !e.target.closest?.('.dp-cmp button')) { if (!$('[data-apply]', el)?.disabled) $('[data-apply]', el).click(); }
+      else if (e.key === 'Enter' && !e.target.closest?.('.dp-cmp button, .review-tab')) { if (!$('[data-apply]', el)?.disabled) $('[data-apply]', el).click(); }
       else if (e.key === 'i' || e.key === 'I') $('[data-ignore]', el).click();
       else if (/^[1-9]$/.test(e.key) && g && g.items[+e.key - 1]) { if (toggleKeep(g, g.items[+e.key - 1])) render(); }
       else return;
@@ -541,7 +576,7 @@
       if (e.what === 'later') D.later.delete(e.gid);
       else ok = await (e.what === 'apply' ? undoResolve(e.g, e.res) : undoIgnore(e.g, e.res));
       undoing = false;
-      if (!ok || !el.isConnected) return;
+      if (!ok || !el.isConnected || hist.at(-1) !== e) return;
       hist.pop();
       decided.delete(e.gid);
       // the group made again may have another id: shown where the one decided was
@@ -570,10 +605,32 @@
       return s;
     };
     const group = () => D.groups.find((g) => g.id === ids[pos]);
+    el.skTrash = (gone) => {
+      const current = ids[pos], copy = group()?.items[mi];
+      const changed = pruneTrashed(gone);
+      if (!changed.size && !hist.some((e) => e.g.items.some((id) => gone.has(id)))) return false;
+      const removed = new Set([...changed].filter((gid) => !D.groups.some((g) => g.id === gid)));
+      for (let n = hist.length - 1; n >= 0; n--) {
+        const e = hist[n];
+        if (removed.has(e.gid) || e.g.items.some((id) => gone.has(id))) {
+          decided.delete(e.gid);
+          hist.splice(n, 1);
+        }
+      }
+      pos -= ids.slice(0, pos).filter((gid) => removed.has(gid)).length;
+      ids = ids.filter((gid) => !removed.has(gid));
+      if (changed.has(current)) {
+        mem = null;
+        shown = null;
+        const at = group()?.items.indexOf(copy) ?? -1;
+        mi = at >= 0 ? at : 0;
+      }
+      if (!ended && pos >= ids.length) end(); else render();
+      return changed.has(current);
+    };
     const close = () => {
       el.remove();
       removeEventListener('keydown', onKey, true);
-      watch.disconnect();
       redraws.delete(render);
       full = null;
       if (!cmp) document.body.classList.remove('locked');
@@ -584,7 +641,7 @@
     // the next group still there (from pos on, d: +1 or -1); none: the end
     const step = (d) => {
       for (let p = pos + d; p >= 0 && p < ids.length; p += d) {
-        if (D.groups.some((g) => g.id === ids[p])) { pos = p; mi = 0; render(); return; }
+        if (D.groups.some((g) => g.id === ids[p])) { pos = p; mi = 0; ended = false; render(); return; }
       }
       if (d > 0) end();
     };
@@ -631,7 +688,6 @@
       const k = keepOf(g), id = g.items[mi], x = m(id), kept = k.has(id), removeN = removeOf(g).length, st = markOf(g, id);
       const ms = g.items.map(m);
       const best = (f) => { const v = ms.map(f), top = Math.max(...v); return new Set(v).size > 1 && f(x) === top; };
-      const it = S.byId.get(id);
       const when = x.taken ? `${SK.fmtDay(x.taken)} ${SK.fmtTime(x.taken)}` : '';
       // the pictures stay when only the copy shown changes: switching is instant
       if (shown !== g.id) {
@@ -639,8 +695,8 @@
         el.innerHTML = `<div class="qz-top">${SK.reviewBack('header')}<b>${esc(round ? t('Duplikate schnell prüfen') : t('Vergleichen'))}</b><span class="qz-prog"></span>${SK.Busy.mark()}
             <button class="btn ghost icon qz-x" data-x title="${esc(t('Schließen (Esc)'))}">${icon('x')}</button></div>
           <div class="dp-stage" title="${esc(t('Tippen: nächste Kopie (Leertaste)'))}">${g.items.map((y) => `<img alt="" draggable="false" data-id="${esc(y)}">`).join('')}
-            <div class="dp-info"><div class="grow"><b></b><small></small></div>
-              <button type="button" class="dp-open" data-open title="${esc(t('Im Betrachter öffnen, z. B. zum Drehen (O)'))}">${icon('expand')}</button></div>
+            <div class="dp-info"><div class="grow"><b></b><small></small></div></div>
+            ${SK.reviewTab(id)}
             <div class="dp-sfoot"><span class="dp-tag"><em class="dp-cls ${g.class}">${esc(t(CLASS[g.class]))}</em><b></b></span>
               <button type="button" class="dp-mark" data-mark></button></div></div>
           <div class="dp-thumbs">${g.items.map((y, n) => `<button type="button" data-m="${n}" title="${esc(t('Kopie {n}', { n: n + 1 }))} (${n + 1})"><img alt="" src="${thumb(y)}"><i></i></button>`).join('')}</div>
@@ -651,12 +707,11 @@
         $('[data-x]', el).onclick = close;
         // a tap on the picture (not on its buttons, whose content is drawn anew meanwhile)
         $('.dp-stage', el).addEventListener('click', (e) => {
-          if (!e.composedPath().every((n) => n.tagName !== 'BUTTON')) return;
+          if (e.composedPath().some((n) => n.tagName === 'BUTTON' || n.tagName === 'A')) return;
           mi = (mi + 1) % group().items.length;
           render();
         });
         $('[data-mark]', el).onclick = () => { const gg = group(); if (gg) { cycle(gg, gg.items[mi]); render(); } };
-        $('[data-open]', el).onclick = () => openViewer();
         $('.dp-thumbs', el).onclick = (e) => { const b = e.target.closest('[data-m]'); if (b) { mi = +b.dataset.m; render(); } };
         $('[data-ignore]', el).onclick = () => decide('ignore');
         $('[data-later]', el).onclick = () => decide('later');
@@ -671,6 +726,8 @@
         });
       }
       const stage = $('.dp-stage', el);
+      const link = $('.review-tab', stage);
+      if (link.dataset.item !== id) link.outerHTML = SK.reviewTab(id);
       stage.classList.toggle('keep', kept);
       stage.classList.toggle('drop', !kept);
       $('.dp-tag b', el).textContent = `${mi + 1} / ${g.items.length}`;
@@ -696,29 +753,19 @@
       ap.disabled = !removeN;
       ap.innerHTML = `${icon('trash')}<span>${esc(removeN ? t('{n} löschen', { n: num(removeN) }) : t('Übernehmen'))}</span>`;
     };
-    const openViewer = () => {
-      const g = group();
-      if (!g) return;
-      const items = g.items.map((y) => S.byId.get(y)).filter(Boolean);
-      const at2 = items.findIndex((y) => y.id === g.items[mi]);
-      if (items.length) SK.Viewer.open(items, Math.max(0, at2));
-    };
-    // back from the viewer (turned a copy?): the pictures anew
-    const watch = new MutationObserver(() => { if (!SK.Viewer.open_) { shown = null; render(); } });
-    if (SK.Viewer.el) watch.observe(SK.Viewer.el, { attributes: true, attributeFilter: ['hidden'] });
     const onKey = (e) => {
       if (SK.Viewer.open_ || $('.adm-dlg') || $('.adm-menu') || SK.isTyping(e.target)) return;
       const g = group();
       if (e.key === 'Escape') close();
       else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') back();
-      else if (ended || ((e.key === ' ' || e.key === 'Enter') && e.target.closest?.('.quiz button'))) return;
+      else if (ended || ((e.key === ' ' || e.key === 'Enter') && e.target.closest?.('.quiz button, .review-tab'))) return;
       else if (e.key === ' ' && g) { mi = (mi + (e.shiftKey ? g.items.length - 1 : 1)) % g.items.length; render(); }
       else if ((e.key === 'k' || e.key === 'K') && g) { cycle(g, g.items[mi]); render(); }
       else if (/^[1-9]$/.test(e.key) && g && g.items[+e.key - 1]) { mi = +e.key - 1; render(); }
       else if (e.key === 'Enter') { if (!$('[data-apply]', el)?.disabled) decide('apply'); }
       else if (e.key === 'i' || e.key === 'I') decide('ignore');
       else if (e.key === 'ArrowRight') decide('later');
-      else if (e.key === 'o' || e.key === 'O') openViewer();
+      else if (e.key === 'o' || e.key === 'O') $('.review-tab', el).click();
       else return;
       e.preventDefault();
       e.stopPropagation();

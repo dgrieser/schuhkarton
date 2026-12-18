@@ -616,6 +616,24 @@
         render();
       });
     };
+    // Drop the item from both directions without resetting an edit on another item.
+    el.skTrash = (gone) => {
+      if (!ids.some((id) => gone.has(id))) return false;
+      const current = ids[pos];
+      pos -= ids.slice(0, pos).filter((id) => gone.has(id)).length;
+      ids = ids.filter((id) => !gone.has(id));
+      for (let n = done.length - 1; n >= 0; n--) if (gone.has(done[n].id)) done.splice(n, 1);
+      L[kind] = (L[kind] || []).filter((c) => !gone.has(c.id));
+      if (ended) { pos = ids.length; end(); return false; }
+      if (gone.has(current)) {
+        turn = null;
+        if (pos >= ids.length) end(); else render();
+        return true;
+      }
+      bindControls();
+      $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
+      return false;
+    };
     const bindControls = () => {
       for (const b of $$('[data-x]', el)) b.onclick = close;
       for (const back of $$('[data-back]', el)) {
@@ -666,7 +684,7 @@
       if (undoing) return;
       if (!e) {
         // A regular review can start at any thumbnail in the list.
-        if (pos > 0) { pos--; turn = null; render(); }
+        if (pos > 0) { pos--; ended = false; turn = null; render(); }
         return;
       }
       if (e.what === 'later') { putOff.delete(e.id); stats.later--; } else {
@@ -689,6 +707,7 @@
           e.id = nid;
         }
       }
+      if (done.at(-1) !== e) return; // removed in the other tab while undo was pending
       done.pop();
       const i = ids.indexOf(e.id);
       if (i >= 0) pos = i;
@@ -754,6 +773,7 @@
         : kind === 'dates' ? dateReview(c) : '';
       el.innerHTML = `${top}
         <div class="dp-stage cl-stage${kind === 'orient' ? ' cl-toggle' : ''}" title="${esc(kind === 'orient' ? t('Antippen: gedreht oder unverändert zeigen') : t('Im Betrachter öffnen (O)'))}"><img class="cl-img" alt="" draggable="false">
+          ${SK.reviewTab(c.id)}
           ${kind === 'orient' ? `<span class="cl-badge${turn ? ' on' : ''}">${esc(turn ? t('gedreht') : t('unverändert'))}</span>
             <button type="button" class="cl-open" data-open title="${esc(t('Im Betrachter öffnen (O)'))}">${icon('expand')}</button>` : ''}
           <div class="dp-info"><div class="grow"><b>${[dims(c) && `<span>${esc(dims(c))}</span>`, kind === 'small' && esc(SK.fmtSize(c.size || 0)),
@@ -783,6 +803,7 @@
       });
       if (img.complete) fit();
       $('.dp-stage', el).onclick = (e) => {
+        if (e.target.closest('.review-tab')) return;
         if (e.target.closest('[data-open]') || kind !== 'orient') { openViewer(); return; }
         setTurn(turn ? 0 : picked || c.turn); // a tap: turned as picked, or as it is
       };
@@ -824,7 +845,7 @@
       if (e.key === 'Escape') close();
       else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') stepBack();
       else if (ended) return;
-      else if (e.key === 'Enter' && !e.target.closest?.('button')) yes();
+      else if (e.key === 'Enter' && !e.target.closest?.('button, a')) yes();
       else if (e.key === 'k' || e.key === 'K') { if (kind === 'orient') decide('keep'); else $('[data-keep]', el)?.click(); }
       else if ((e.key === 'a' || e.key === 'A') && kind === 'place') $('[data-alt]', el).click();
       else if (e.key === 'ArrowRight') decide('later');

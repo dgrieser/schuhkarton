@@ -388,6 +388,11 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// A review tab checking for a missing item needs no face crops or metadata.
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	type face struct {
 		X, Y, W, H float32
 		Idx        int     `json:"idx"`
