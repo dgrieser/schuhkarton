@@ -55,18 +55,18 @@
     return true;
   }
 
-  // The overview counts media. The duplicate filters still count groups.
-  function count() {
-    const n = D.status?.mode === 'off' ? null : D.status?.itemCount ?? null;
-    SK.cleanCount?.('dupes', n);
-    return n;
+  // One decision per group, regardless of how many copies it contains.
+  function groupCount() {
+    if (!D.status || D.status.mode === 'off') return null;
+    const c = D.status.counts || {};
+    return (c.identisch || 0) + (c.gleich || 0) + (c.aehnlich || 0);
   }
   let revision = 0;
   async function summary() {
     if (!admin() || D.pending.size) return;
     const request = ++revision;
     const r = await api('/api/admin/dupes?summary=1', { quiet: true }).catch(() => null);
-    if (r && request === revision) { D.status = r.status; count(); }
+    if (r && request === revision) { D.status = r.status; SK.cleanCount?.('dupes', groupCount()); }
   }
 
   // counts after local changes (the server agrees on its next pass)
@@ -74,17 +74,14 @@
     if (!D.status) return;
     revision++;
     const c = { identisch: 0, gleich: 0, aehnlich: 0 };
-    const members = new Set();
     let save = 0;
     for (const g of D.groups) {
-      for (const id of g.items) members.add(id);
       c[g.class]++;
       if (g.class !== 'aehnlich') save += g.save;
     }
     D.status.counts = c;
-    D.status.itemCount = members.size;
     D.status.save = save;
-    count();
+    SK.cleanCount?.('dupes', groupCount());
   }
 
   const visible = () => D.groups.filter((g) => D.filter === 'all' || g.class === D.filter);
@@ -796,7 +793,7 @@
     },
     async count() {
       if (!D.status) await summary();
-      return count();
+      return groupCount();
     },
     on: () => D.status?.mode !== 'off' && SK.S.status?.dupeMode !== 'off',
     summary: () => summary(),

@@ -43,8 +43,8 @@ func TestQuizRounds(t *testing.T) {
 	l.mu.Unlock()
 	l.recluster()
 
-	if name, approve := l.QuizCounts(); name != 8 || approve != 0 {
-		t.Fatalf("seven grouped photos and one clear single: %d to name, %d to approve", name, approve)
+	if name, approve := l.QuizCounts(); name != 3 || approve != 0 {
+		t.Fatalf("two groups and one clear single: %d to name, %d to approve", name, approve)
 	}
 	q, err := l.QuizFaces("name", 5, "")
 	if err != nil {
@@ -75,7 +75,7 @@ func TestQuizRounds(t *testing.T) {
 	if named != 4 {
 		t.Errorf("%d faces named Xaver, want 4", named)
 	}
-	if name, approve := l.QuizCounts(); name != 4 || approve != 3 {
+	if name, approve := l.QuizCounts(); name != 2 || approve != 3 {
 		t.Fatalf("after naming: %d to name, %d to approve", name, approve)
 	}
 	if q, _ := l.QuizFaces("name", 5, ""); len(q) != 2 || q[0].Photos != 3 || q[1].Item != lone.ID {
@@ -170,8 +170,23 @@ func TestQuizRounds(t *testing.T) {
 	}
 }
 
-// Two faces in one file count once. The file stays in the queue until its
-// last eligible face is resolved, and comes back on Undo.
+func TestQuizCountOneQuestionForEightPhotos(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg")
+	l.mu.Lock()
+	for _, it := range l.items {
+		it.Faces = []Face{{W: .3, H: .3, Score: .99, Emb: []float32{1, 0}}}
+		it.FacesDone = true
+	}
+	l.mu.Unlock()
+	l.recluster()
+	round := l.quizName(12)
+	if n, _ := l.QuizCounts(); n != 1 || len(round) != n || round[0].Photos != 8 {
+		t.Fatalf("want one question covering eight photos, got count %d and round %+v", n, round)
+	}
+}
+
+// A round spreads questions over photos. Each eligible face on one photo
+// still needs its own answer, even when another question goes first.
 func TestQuizCounts(t *testing.T) {
 	l, _ := testLib(t, "photo.jpg", "clip.jpg", "live.jpg")
 	l.faces = &listFaces{}
@@ -209,7 +224,7 @@ func TestQuizCounts(t *testing.T) {
 			t.Fatalf("counts (%d, %d), want (%d, %d)", name, approve, wantName, wantApprove)
 		}
 	}
-	check(2, 1)
+	check(3, 2)
 	if round := l.quizName(12); len(round) != 2 {
 		t.Fatalf("want one question per picture, got %d", len(round))
 	}
@@ -218,18 +233,14 @@ func TestQuizCounts(t *testing.T) {
 	s.mu.Unlock()
 	check(2, 1)
 	s.mu.Lock()
-	s.labels[key(1)], s.labels[key(8)] = labelHidden, "Ben"
-	s.mu.Unlock()
-	check(1, 0)
-	s.mu.Lock()
 	delete(s.labels, key(0))
 	delete(s.labels, key(7))
 	s.mu.Unlock()
-	check(2, 1)
+	check(3, 2)
 	l.mu.Lock()
 	photo.FacesOK = true
 	l.mu.Unlock()
-	check(2, 0)
+	check(3, 0)
 }
 
 // TestQuizApproveAlt: a face to approve comes with the other named person it

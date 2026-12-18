@@ -105,43 +105,38 @@ func quizKind(it *Item) bool {
 	return it.Kind == Photo || (it.Kind == Video && it.LivePhoto == "")
 }
 
-// QuizCounts counts photos and videos with work left in each queue. A file
-// can be in both queues, but multiple eligible faces count only once per queue.
+// QuizCounts counts decisions across all rounds. Ranking, sampling and the
+// one-photo-per-round rule only affect which questions appear together.
 func (l *Library) QuizCounts() (name, approve int) {
 	s := l.people
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	groups := make(map[*Person]bool)
 	for _, it := range l.items {
 		if !quizKind(it) {
 			continue
 		}
-		var needsName, needsApproval bool
 		for i, f := range it.Faces {
 			k := FaceRef{it.ID, i}.key()
 			label := s.labels[k]
 			p := s.byID[s.byFace[k]]
 			switch {
 			case p == nil:
-				needsName = needsName || quizLone(it, f, label)
+				if quizLone(it, f, label) {
+					name++
+				}
 			case p.Name == "":
-				needsName = needsName || quizGroupFace(f, label)
-			default:
-				needsApproval = needsApproval || quizApproval(it, f, label)
+				if quizGroupFace(f, label) {
+					groups[p] = true
+				}
+			case quizApproval(it, f, label):
+				approve++
 			}
-			if needsName && needsApproval {
-				break
-			}
-		}
-		if needsName {
-			name++
-		}
-		if needsApproval {
-			approve++
 		}
 	}
-	return name, approve
+	return name + len(groups), approve
 }
 
 func quizGroupFace(f Face, label string) bool {
