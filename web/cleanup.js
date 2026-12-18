@@ -582,7 +582,7 @@
     };
     SK.layer(el, close);
     const title = isRound ? t(d.quick) : t(d.title);
-    const top = `<div class="qz-top"><button class="btn ghost icon qz-x cl-back" data-back title="${esc(t('Zurück'))} (←)">${icon('left')}</button><b>${esc(title)}</b><span class="qz-prog"></span>${SK.Busy.mark()}
+    const top = `<div class="qz-top">${SK.reviewBack('header')}<b>${esc(title)}</b><span class="qz-prog"></span>${SK.Busy.mark()}
       <button class="btn ghost icon qz-x" data-x title="${esc(t('Schließen (Esc)'))}">${icon('x')}</button></div>`;
     const end = () => {
       ended = true;
@@ -595,8 +595,8 @@
       el.innerHTML = `${top}<div class="qz-body"><div class="qz-end">${icon('check')}<h2>${esc(isRound ? t('Runde fertig') : t('Alle durchgesehen'))}</h2>
           <p>${esc(parts.join(' · ') || t('Nichts entschieden'))}</p>
           <div class="qz-endacts">${isRound && left ? `<button type="button" class="primary" data-again>${icon('bolt')}<span>${esc(t('Noch eine Runde ({n})', { n: num(left) }))}</span></button>` : ''}
-            <button type="button" data-x>${esc(t('Schließen'))}</button></div></div></div>`;
-      bindTop();
+            <div class="qz-endrow">${SK.reviewBack('end')}<button type="button" data-x>${esc(t('Schließen'))}</button></div></div></div></div>`;
+      bindControls();
       $('[data-again]', el)?.addEventListener('click', async (e) => {
         const btn = e.currentTarget;
         if (undoing || btn.disabled) return;
@@ -616,11 +616,12 @@
         render();
       });
     };
-    const bindTop = () => {
+    const bindControls = () => {
       for (const b of $$('[data-x]', el)) b.onclick = close;
-      const back = $('[data-back]', el);
-      back.disabled = !done.length;
-      back.onclick = stepBack;
+      for (const back of $$('[data-back]', el)) {
+        back.disabled = !done.length && !pos;
+        back.onclick = stepBack;
+      }
     };
     // orientation: the turn shown (0: as it is); null until the file is shown (its suggestion);
     // picked: the turn a tap on the picture brings back
@@ -662,7 +663,12 @@
     // back: the file before, its decision undone
     const stepBack = async () => {
       const e = done[done.length - 1];
-      if (!e || undoing) return;
+      if (undoing) return;
+      if (!e) {
+        // A regular review can start at any thumbnail in the list.
+        if (pos > 0) { pos--; turn = null; render(); }
+        return;
+      }
       if (e.what === 'later') { putOff.delete(e.id); stats.later--; } else {
         undoing = true; // no new decision meanwhile
         const r = await e.act;
@@ -751,10 +757,10 @@
             kind === 'docs' && `<span class="cl-why">${esc(docWhy(c.why))}</span>`].filter(Boolean).join('<i>·</i>')}</b>
             <small>${esc([when, c.album, c.name].filter(Boolean).join(' · '))}</small></div></div></div>
         <div class="dp-qacts">${turns}${sugg}${kind === 'docs' ? `<span class="dp-sum">${esc(t('Nach {d}', { d: `${c.root}/${c.dir}` }))}</span>` : ''}
-          <div class="dp-qbtns ${kind}">${kind === 'docs' ? `<button type="button" data-del title="${esc(t('In den Papierkorb (Entf)'))}">${icon('trash')}</button>` : ''}${noLabel ? `<button type="button" data-keep title="${esc(noLabel)} (K)">${esc(noLabel)}</button>` : ''}${kind === 'place' && c.alt ? `<button type="button" data-alt title="${esc(t('{p} übernehmen', { p: c.alt }))} (A)">${icon('pin')}<span>${esc(c.alt)}</span></button>` : ''}
+          <div class="dp-qbtns ${kind}">${SK.reviewBack('actions')}${kind === 'docs' ? `<button type="button" data-del title="${esc(t('In den Papierkorb (Entf)'))}">${icon('trash')}</button>` : ''}${noLabel ? `<button type="button" data-keep title="${esc(noLabel)} (K)">${esc(noLabel)}</button>` : ''}${kind === 'place' && c.alt ? `<button type="button" data-alt title="${esc(t('{p} übernehmen', { p: c.alt }))} (A)">${icon('pin')}<span>${esc(c.alt)}</span></button>` : ''}
           <button type="button" data-later title="${esc(t('Später entscheiden'))} (→)">${esc(t('Später'))}</button>
           <button type="button" class="primary" data-yes title="${esc(yesOf()[0])} (Enter)">${yesHTML()}</button></div></div>`;
-      bindTop();
+      bindControls();
       $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
       if (kind === 'dates') bindDateReview(el, c, fit);
       $('[data-change-place]', el)?.addEventListener('click', () => {
@@ -810,7 +816,7 @@
       if (!el.isConnected) { removeEventListener('keydown', onKey, true); removeEventListener('resize', onResize); return; }
       if (SK.Viewer.open_ || $('.adm-dlg') || $('.adm-menu') || SK.isTyping(e.target)) return;
       if (e.key === 'Escape') close();
-      else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') { if (done.length) stepBack(); }
+      else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') stepBack();
       else if (ended) return;
       else if (e.key === 'Enter' && !e.target.closest?.('button')) yes();
       else if (e.key === 'k' || e.key === 'K') { if (kind === 'orient' || $('[data-keep]', el)) decide('keep'); }
