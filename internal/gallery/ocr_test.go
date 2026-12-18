@@ -150,6 +150,26 @@ func TestTestOCR(t *testing.T) {
 	}
 }
 
+func TestTranslationInput(t *testing.T) {
+	const block = "Ein langer Weg\nüber den Fluss\nbis zum Bahnhof\nund zurück.\n"
+	const head = "Von hier aus geht es zurück.\n"
+	loop := head + strings.Repeat(block, 66) + "Ein langer Weg\nüber den"
+	if got := translationInput(loop); got != strings.TrimSpace(head+block) {
+		t.Errorf("partial final block: %q", got)
+	}
+	if got := translationInput("Hallo\n" + strings.Repeat("😊", 1191)); got != "Hallo\n😊" {
+		t.Errorf("emoji loop: %q", got)
+	}
+	for _, s := range []string{
+		"", strings.Repeat("😊", 20), strings.Repeat(block, 12),
+		loop + "\nNoch eine wichtige Zeile", strings.Repeat("1234567890", 40),
+	} {
+		if translationInput(s) != s {
+			t.Errorf("changed ordinary text of length %d", len(s))
+		}
+	}
+}
+
 func TestOCRTranslate(t *testing.T) {
 	f := &fakeAI{}
 	srv := f.server(t)
@@ -227,6 +247,42 @@ func TestOCRTranslate(t *testing.T) {
 	}
 	if o := l2.OCROf(byRel(l2, "Dokumente/2020/zettel.jpg")); o == nil || o.En == "" || o.Lang != "de" {
 		t.Fatalf("after restart: %+v", o)
+	}
+}
+
+func TestOCRRetryTruncatedTranslation(t *testing.T) {
+	f := &fakeAI{}
+	srv := f.server(t)
+	root := t.TempDir()
+	writeTestJPEG(t, filepath.Join(root, "doc.jpg"), 64, 48)
+	l, err := Open(Options{Roots: []Root{{Name: "B", Path: root}}, CacheDir: t.TempDir(), Workers: 1,
+		OCR: OCROptions{URL: srv.URL + "/v1", Key: "test-key", Model: "GLM-OCR", Scope: "all",
+			Translate: "vision-1", Languages: []string{"de", "en"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx := context.Background()
+	if err := l.Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	it := byRel(l, "doc.jpg")
+	text := "Einkaufszettel\n" + strings.Repeat("Milch\nBrot\n", 66) + "Mil"
+	l.setOCR(it, &OCRInfo{Text: text, At: 1, TrAt: 1, TrErr: "Übersetzung abgeschnitten"})
+	if err := l.recognizeAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f.calls.Load() != 1 || f.trCalls.Load() != 1 {
+		t.Fatal("expected one translation without re-reading the image")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	prompt := f.lastReq["messages"].([]any)[1].(map[string]any)["content"].(string)
+	if !strings.HasSuffix(prompt, "<<<text>>>\nEinkaufszettel\nMilch\nBrot") {
+		t.Fatalf("unexpected prompt: %s", prompt)
+	}
+	if o := l.OCROf(it); o == nil || o.Text != text || o.At != 1 || o.TrErr != "" || o.En == "" {
+		t.Fatalf("unexpected OCR record after retry: %+v", o)
 	}
 }
 

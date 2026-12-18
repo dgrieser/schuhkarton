@@ -449,8 +449,39 @@ func (c *aiClient) trLangs() []string {
 	return out
 }
 
+// translationInput keeps one copy of a runaway OCR suffix. A model can
+// repeat an emoji or several lines up to its token limit, even stopping
+// partway through the last copy. Sending that loop on can make the
+// translator repeat it too. Leave the stored OCR and ordinary repeats alone.
+func translationInput(text string) string {
+	const minExtra = 512
+	if len(text) <= minExtra {
+		return text
+	}
+	r := []rune(text)
+	for period := 1; period <= min(512, len(r)/16); period++ {
+		start := len(r) - period
+		for start > 0 && r[start-1] == r[start-1+period] {
+			start--
+		}
+		if len(r)-start < max(16*period, period+minExtra) {
+			continue
+		}
+		// A preceding line may share its ending with the repeated block.
+		// Keep the first repeated line whole in that case.
+		if start > 0 && r[start-1] != '\n' {
+			if i := slices.Index(r[start:start+period], '\n'); i >= 0 {
+				start += i + 1
+			}
+		}
+		return strings.TrimSpace(string(r[:start+period]))
+	}
+	return text
+}
+
 // translate asks the model for the language of text and its translations.
 func (c *aiClient) translate(ctx context.Context, text string) (ocrTranslation, error) {
+	text = translationInput(text)
 	langs := c.trLangs()
 	resp, err := c.chat(ctx, ai.Request{System: trSystem, Messages: []ai.Message{ai.User(trPrompt(text, langs))}, Temperature: new(0.0), MaxTokens: min(1024+len(text), 16384)}, true)
 	if err != nil {
