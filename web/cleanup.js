@@ -35,7 +35,7 @@
   const faceTitles = { name: 'Gesichter ohne Namen', approve: 'Nicht bestätigte Gesichter' };
   const faceRounds = SK.Quick.list.filter((q) => q.route);
   const TABS = [['dupes', 'duplikate', 'Duplikate', 'dupes'], ...Object.entries(KIND).map(([k, d]) => [k, d.route, d.title, d.icon])];
-  const faceTabs = () => faceRounds.filter((q) => q.can()).map((q) => [q.key, q.route, faceTitles[q.key], q.key === 'name' ? 'face' : 'people']);
+  const faceTabs = faceRounds.map((q) => [q.key, q.route, faceTitles[q.key], q.key === 'name' ? 'face' : 'people', q.can]);
   for (const q of faceRounds) SK.NAV_PARENT[q.route] = 'aufraeumen';
   for (const [, r] of TABS) SK.NAV_PARENT[r] = 'aufraeumen';
 
@@ -97,7 +97,7 @@
   // Every loading state and repaint replaces the strip. Keep the active
   // link in sight without scrolling the document or moving the grid.
   function revealTab() {
-    const active = $('#view .cl-tabs .on');
+    const active = $('#view .cl-tabs .on:not([hidden])');
     if (!active) return;
     const bar = active.parentElement;
     const link = active.getBoundingClientRect(), box = bar.getBoundingClientRect();
@@ -105,6 +105,19 @@
       bar.scrollLeft += link.left - box.left - Math.max(0, (box.width - link.width) / 2);
   }
   addEventListener('resize', revealTab);
+  // On direct entry the people/status requests may finish after the page.
+  // Update only the links so a late response leaves the user's filters intact.
+  SK.refreshFaceTabs = () => {
+    const bar = $('#view .cl-tabs');
+    if (!bar) return;
+    let changed = false;
+    for (const q of faceRounds) {
+      const link = $(`[data-ctab="${q.key}"]`, bar);
+      const hidden = !q.can();
+      if (link && link.hidden !== hidden) { link.hidden = hidden; changed = true; }
+    }
+    if (changed) revealTab();
+  };
   function tabs(cur) {
     const left = $('#view .cl-tabs')?.scrollLeft || 0;
     queueMicrotask(() => {
@@ -112,8 +125,8 @@
       if (bar) bar.scrollLeft = left;
       revealTab();
     });
-    return `<nav class="cl-tabs" aria-label="${esc(t('Aufräumen'))}"><a href="#/aufraeumen" class="${cur === 'all' ? 'on' : ''}">${icon('broom')}<span>${esc(t('Übersicht'))}</span></a>${TABS.concat(faceTabs()).map(([k, r, title, ic]) =>
-    `<a href="#/${r}" data-ctab="${k}" class="${cur === k ? 'on' : ''}">${icon(ic)}<span>${esc(t(title))}</span><em>${C.counts[k] ? num(C.counts[k]) : ''}</em></a>`).join('')}${geoOn()
+    return `<nav class="cl-tabs" aria-label="${esc(t('Aufräumen'))}"><a href="#/aufraeumen" class="${cur === 'all' ? 'on' : ''}">${icon('broom')}<span>${esc(t('Übersicht'))}</span></a>${TABS.concat(faceTabs).map(([k, r, title, ic, can]) =>
+    `<a href="#/${r}" data-ctab="${k}" class="${cur === k ? 'on' : ''}"${can && !can() ? ' hidden' : ''}>${icon(ic)}<span>${esc(t(title))}</span><em>${C.counts[k] ? num(C.counts[k]) : ''}</em></a>`).join('')}${geoOn()
     ? `<a href="#/ortegps" class="${cur === 'geo' ? 'on' : ''}">${icon('pin')}<span>${esc(t('Orte aus GPS'))}</span><em></em></a>` : ''}</nav>`;
   }
   const reviewButtons = (quick) => `<div class="cl-review">
@@ -285,7 +298,7 @@
           ${select('detection', 'Erkennung', scoreOptions('detection'))}
           ${select('match', 'Ähnlichkeit', scoreOptions('match'))}
           ${select('order', 'Sortieren', [['', t('Standard')], ['detection', detection + ' ↑'], ['-detection', detection + ' ↓'], ['match', match + ' ↑'], ['-match', match + ' ↓']])}
-          <button type="reset" class="btn ghost">${icon('refresh')}${t('Zurücksetzen')}</button>
+          <button type="reset" class="btn">${icon('refresh')}${t('Zurücksetzen')}</button>
         </form>
         <div class="fr-bar"><strong aria-live="polite"></strong>
           <button class="btn" data-bulk disabled>${icon(naming ? 'tag' : 'check')}${t(naming ? 'Alle benennen' : 'Alle bestätigen')}</button>
