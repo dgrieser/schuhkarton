@@ -757,6 +757,11 @@ func (s *Server) labelFace(w http.ResponseWriter, r *http.Request) {
 // only the faces of that person, approving).
 func (s *Server) quizFaces(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if q.Get("counts") == "1" {
+		name, approve := s.lib.QuizCounts()
+		writeJSON(w, r, map[string]int{"name": name, "approve": approve})
+		return
+	}
 	n, _ := strconv.Atoi(q.Get("n"))
 	faces, err := s.lib.QuizFaces(q.Get("mode"), n, q.Get("person"))
 	if err != nil {

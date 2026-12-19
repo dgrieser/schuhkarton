@@ -51,25 +51,28 @@
       const saved = D.keep.get(g.id);
       if (!saved || [...saved].some((id) => !g.items.includes(id))) D.keep.set(g.id, new Set(g.keep));
     }
-    count();
+    recount();
     return true;
   }
 
-  // the number of groups goes to the cleanup page (cleanup.js): its tab and the sidebar
-  function count(st = D.status) {
-    if (!st) return;
-    const n = (st.counts?.identisch || 0) + (st.counts?.gleich || 0) + (st.counts?.aehnlich || 0);
-    SK.cleanCount?.('dupes', st.mode === 'off' ? null : n);
+  // One decision per group, regardless of how many copies it contains.
+  function groupCount() {
+    if (!D.status || D.status.mode === 'off') return null;
+    const c = D.status.counts || {};
+    return (c.identisch || 0) + (c.gleich || 0) + (c.aehnlich || 0);
   }
+  let revision = 0;
   async function summary() {
-    if (!admin()) return;
+    if (!admin() || D.pending.size) return;
+    const request = ++revision;
     const r = await api('/api/admin/dupes?summary=1', { quiet: true }).catch(() => null);
-    if (r) { D.status = r.status; count(); }
+    if (r && request === revision) { D.status = r.status; SK.cleanCount?.('dupes', groupCount()); }
   }
 
   // counts after local changes (the server agrees on its next pass)
   function recount() {
     if (!D.status) return;
+    revision++;
     const c = { identisch: 0, gleich: 0, aehnlich: 0 };
     let save = 0;
     for (const g of D.groups) {
@@ -78,7 +81,7 @@
     }
     D.status.counts = c;
     D.status.save = save;
-    count();
+    SK.cleanCount?.('dupes', groupCount());
   }
 
   const visible = () => D.groups.filter((g) => D.filter === 'all' || g.class === D.filter);
@@ -790,9 +793,7 @@
     },
     async count() {
       if (!D.status) await summary();
-      if (!D.status || D.status.mode === 'off') return null;
-      const c = D.status.counts || {};
-      return (c.identisch || 0) + (c.gleich || 0) + (c.aehnlich || 0);
+      return groupCount();
     },
     on: () => D.status?.mode !== 'off' && SK.S.status?.dupeMode !== 'off',
     summary: () => summary(),

@@ -112,12 +112,12 @@
         const n = C.counts[k];
         if (n === 0 && (k === 'place' || k === 'dates')) return ''; // nothing approximate: no card
         return `<div class="cl-card"><a class="cl-card-main" href="#/${r}">${icon(ic)}<span class="qk-text"><b>${esc(t(title))}</b><small>${esc(t(hint))}</small></span>
-          <em class="qk-n${n === 0 ? ' none' : ''}">${n == null ? '' : n ? num(n) : '✓'}</em>${icon('right')}</a>
+          <em data-qn="${k}" class="qk-n${n === 0 ? ' none' : ''}">${n == null ? '' : n ? num(n) : '✓'}</em>${icon('right')}</a>
           ${n ? `<div class="cl-btns"><button type="button" class="btn" data-cround="${k}">${icon('bolt')}<span>${esc(t('Schnell prüfen'))}</span></button></div>` : ''}</div>`;
       };
       view.innerHTML = `<div class="head"><div><h1>${esc(t('Aufräumen'))}</h1><div class="sub">${esc(t('Was in der Sammlung wohl nicht so bleiben soll'))}</div></div></div>
         ${checkLine(st)}
-        <div class="cl-cards">${card('dupes', 'duplikate', 'Duplikate', 'dupes', 'Doppelte Fotos und Videos: die beste Kopie behalten')}
+        <div class="cl-cards">${card('dupes', 'duplikate', 'Duplikate', 'dupes', 'Pro Gruppe die beste Kopie auswählen')}
         ${Object.entries(KIND).map(([k, d]) => card(k, d.route, d.title, d.icon, st && k === 'small' ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : d.hint)).join('')}
         ${geoOn() ? `<div class="cl-card"><a class="cl-card-main" href="#/ortegps">${icon('pin')}<span class="qk-text"><b>${esc(t('Orte aus GPS'))}</b><small>${esc(t('Ortsnamen aus der GPS-Position übernehmen, vor allem für Fotos ohne Ort'))}</small></span>
           <em class="qk-n"></em>${icon('right')}</a></div>` : ''}
@@ -138,16 +138,19 @@
       const qs = SK.Quick.avail(), name = qs.find((q) => q.key === 'name'), appr = qs.find((q) => q.key === 'approve');
       if (!name && !appr) return '';
       const jobs = SK.faceJobs();
-      const fcard = (q, title, hint, n, extra = '') => `<div class="cl-card"><a class="cl-card-main" href="#/personen">${icon(q.icon === 'tag' ? 'face' : 'people')}<span class="qk-text"><b>${esc(t(title))}</b><small>${esc(t(hint))}</small></span>
-          <em class="qk-n${n === 0 ? ' none' : ''}">${n == null ? '' : n ? num(n) : '✓'}</em>${icon('right')}</a>
-          ${n !== 0 || extra ? `<div class="cl-btns">${n !== 0 ? `<button type="button" class="btn" data-fround="${q.key}">${icon('bolt')}<span>${esc(t(q.label))}</span></button>` : ''}${extra}</div>` : ''}</div>`;
-      return (name ? fcard(name, 'Gesichter ohne Namen', 'Gruppen von Gesichtern ohne Namen: wer ist das?', SK.faceTodo.name()) : '')
-        + (appr ? fcard(appr, 'Nicht bestätigte Gesichter', 'Erkannte Gesichter bestätigen oder richtigstellen', SK.faceTodo.approve(),
+      const fcard = (q, title, extra = '') => `<div class="cl-card"><a class="cl-card-main" href="#/personen">${icon(q.icon === 'tag' ? 'face' : 'people')}<span class="qk-text"><b>${esc(t(title))}</b><small>${esc(t(q.hint))}</small></span>
+          <em class="qk-n" data-qn="${q.key}"></em>${icon('right')}</a>
+          <div class="cl-btns"><button type="button" class="btn" data-fround="${q.key}">${icon('bolt')}<span>${esc(t(q.label))}</span></button>${extra}</div></div>`;
+      return (name ? fcard(name, 'Gesichter ohne Namen') : '')
+        + (appr ? fcard(appr, 'Nicht bestätigte Gesichter',
           jobs.map((j) => `<button type="button" class="btn" data-fjob="${j.key}">${icon(j.icon)}<span>${esc(j.label)}</span></button>`).join('')) : '');
     };
     draw();
     await Promise.all([loadStatus(true), SK.dupes?.count(), S.people.length ? null : SK.loadPeople().catch(() => {})]);
-    if (SK.route().view === 'aufraeumen' && view.isConnected) draw();
+    if (SK.route().view === 'aufraeumen' && view.isConnected) {
+      draw();
+      SK.Quick.refreshFaces();
+    }
   };
 
   // duplicates keep their page; the tabs come on top
@@ -866,7 +869,7 @@
   // quick rounds and the sidebar
   // ---------------------------------------------------------------------------
   const aiOn = () => S.config?.ai === 'on';
-  SK.Quick.add({ key: 'dupes', order: 30, icon: 'dupes', label: 'Duplikate prüfen', hint: 'Doppelte Fotos und Videos: die beste Kopie behalten',
+  SK.Quick.add({ key: 'dupes', order: 30, icon: 'dupes', label: 'Duplikate prüfen', hint: 'Pro Gruppe die beste Kopie auswählen',
     can: () => admin() && S.status?.dupeMode !== 'off', run: () => SK.dupes?.round(), count: () => SK.dupes?.count() ?? Promise.resolve(null) });
   for (const [k, d] of Object.entries(KIND)) {
     SK.Quick.add({ key: k, order: d.order, icon: d.icon, label: d.quick, hint: d.hint,

@@ -105,6 +105,55 @@ func quizKind(it *Item) bool {
 	return it.Kind == Photo || (it.Kind == Video && it.LivePhoto == "")
 }
 
+// QuizCounts counts decisions across all rounds. Ranking, sampling and the
+// one-photo-per-round rule only affect which questions appear together.
+func (l *Library) QuizCounts() (name, approve int) {
+	s := l.people
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	groups := make(map[*Person]bool)
+	for _, it := range l.items {
+		if !quizKind(it) {
+			continue
+		}
+		for i, f := range it.Faces {
+			k := FaceRef{it.ID, i}.key()
+			label := s.labels[k]
+			p := s.byID[s.byFace[k]]
+			switch {
+			case p == nil:
+				if quizLone(it, f, label) {
+					name++
+				}
+			case p.Name == "":
+				if quizGroupFace(f, label) {
+					groups[p] = true
+				}
+			case quizApproval(it, f, label, p.Name):
+				approve++
+			}
+		}
+	}
+	return name + len(groups), approve
+}
+
+func quizGroupFace(f Face, label string) bool {
+	return label == "" && !f.Cut()
+}
+
+func quizLone(it *Item, f Face, label string) bool {
+	return !f.OK && quizGroupFace(f, label) && clarity(it, f) >= quizLoneClear
+}
+
+// A rejection leaves the face open for other names. The old assignment
+// can outlive the answer until background grouping catches up.
+func quizApproval(it *Item, f Face, label, name string) bool {
+	return name != "" && !it.FacesOK && !f.Cut() && !faceKept(f, approvedLabel(label)) &&
+		(f.Emb != nil || f.Emb2 != nil) && !rejects(label, name)
+}
+
 // clarity is how easy a face is to recognise: the detector's certainty and
 // its size in the picture (150 px on the short side and more count fully).
 func clarity(it *Item, f Face) float32 {
@@ -125,13 +174,17 @@ func (l *Library) quizName(n int) []QuizFace {
 	}
 	s.mu.RLock()
 	var groups []group
-	grouped := map[string]bool{} // faces in a group or matched to a person
 	for _, p := range s.people {
 		if p.Name == "" {
 			groups = append(groups, group{p.ID, p.refs, p.cent, p.Count})
 		}
-		for _, r := range p.refs {
-			grouped[r.key()] = true
+	}
+	// As in QuizCounts, use the current assignments. A single-photo
+	// recheck can update them before group references are rebuilt.
+	grouped := make(map[string]string, len(s.byFace))
+	for k, id := range s.byFace {
+		if s.byID[id] != nil {
+			grouped[k] = id
 		}
 	}
 	labels := make(map[string]string, len(s.labels))
@@ -157,7 +210,11 @@ func (l *Library) quizName(n int) []QuizFace {
 		var bestIt *Item
 		for k, r := range g.refs {
 			it := l.byID[r.Item]
-			if it == nil || !quizKind(it) || r.Idx >= len(it.Faces) || seen[it.ID] || labels[r.key()] != "" || it.Faces[r.Idx].Cut() {
+			if it == nil || !quizKind(it) || r.Idx >= len(it.Faces) || seen[it.ID] {
+				continue
+			}
+			key := r.key()
+			if grouped[key] != g.id || !quizGroupFace(it.Faces[r.Idx], labels[key]) {
 				continue
 			}
 			f := it.Faces[r.Idx]
@@ -194,11 +251,8 @@ func (l *Library) quizName(n int) []QuizFace {
 			}
 			for i, f := range it.Faces {
 				k := FaceRef{Item: it.ID, Idx: i}.key()
-				if f.OK || grouped[k] || labels[k] != "" || f.Cut() {
-					continue
-				}
-				if c := clarity(it, f); c >= quizLoneClear {
-					lones = append(lones, lone{it, i, c})
+				if grouped[k] == "" && quizLone(it, f, labels[k]) {
+					lones = append(lones, lone{it, i, clarity(it, f)})
 				}
 			}
 		}
@@ -339,16 +393,14 @@ func (l *Library) quizRankNow(workers int, only string, sample int) ([]quizCand,
 		for i, f := range it.Faces {
 			key := FaceRef{it.ID, i}.key()
 			label := labels[key]
-			kept := faceKept(f, approvedLabel(label))
-			if f.Cut() {
-				continue // a crop cut it away: not shown
-			}
-			if !kept {
-				name := personOf[key]
-				if name == "" || (only != "" && name != only) || it.FacesOK || !quizKind(it) || (f.Emb == nil && f.Emb2 == nil) {
+			if name := personOf[key]; quizKind(it) && quizApproval(it, f, label, name) {
+				if only != "" && name != only {
 					continue
 				}
 				cands = append(cands, quizCand{it: it, idx: i, name: name, label: label, emb: f.Emb, raw2: f.Emb2, clear: clarity(it, f)})
+				continue
+			}
+			if f.Cut() || !faceKept(f, approvedLabel(label)) {
 				continue
 			}
 			name := ""
@@ -515,16 +567,13 @@ func (l *Library) pickQuiz(r *quizRanking, n int) []QuizFace {
 // quizStill tells whether a ranked face is still to approve as ranked; the
 // caller holds l.mu and l.people.mu (read).
 func (l *Library) quizStill(c *quizCand) bool {
-	if l.byID[c.it.ID] != c.it || c.it.FacesOK {
-		return false // rescanned, removed, or approved as a whole
-	}
-	if c.idx >= len(c.it.Faces) || c.it.Faces[c.idx].Cut() {
-		return false // cut away by a crop meanwhile
+	if l.byID[c.it.ID] != c.it || !quizKind(c.it) || c.idx >= len(c.it.Faces) {
+		return false // rescanned or removed
 	}
 	s := l.people
 	key := FaceRef{c.it.ID, c.idx}.key()
 	label := s.labels[key]
-	if label != c.label || faceKept(c.it.Faces[c.idx], approvedLabel(label)) {
+	if label != c.label || !quizApproval(c.it, c.it.Faces[c.idx], label, c.name) {
 		return false // answered meanwhile
 	}
 	p := s.byID[s.byFace[key]]
