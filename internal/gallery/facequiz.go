@@ -37,23 +37,25 @@ import (
 
 // QuizFace is one face of a quick round.
 type QuizFace struct {
-	Item   string  `json:"item"`
-	Idx    int     `json:"idx"`
-	X      float32 `json:"x"`
-	Y      float32 `json:"y"`
-	W      float32 `json:"w"`
-	H      float32 `json:"h"`
-	Aspect float64 `json:"aspect"`
-	V      string  `json:"v"`               // version of the item's pictures
-	Video  bool    `json:"video,omitempty"` // found in a video: shown on its frame at T
-	T      float32 `json:"t,omitempty"`     // the second of the video it was found at
-	MS     int     `json:"ms,omitempty"`    // the same in whole milliseconds: its frame (FrameJPEG)
-	Person string  `json:"person,omitempty"`
-	Name   string  `json:"name,omitempty"`   // the name it has now (approving)
-	Alt    string  `json:"alt,omitempty"`    // the other named person most alike (approving)
-	Group  int     `json:"group,omitempty"`  // faces of its group (naming)
-	Photos int     `json:"photos,omitempty"` // photos of its group (naming)
-	Score  float32 `json:"score"`            // why it was chosen (larger: more worth it)
+	Detection *float32 `json:"detection,omitempty"` // detector score, absent for manual boxes
+	Match     *float32 `json:"match,omitempty"`     // similarity, not the priority Score
+	Item      string   `json:"item"`
+	Idx       int      `json:"idx"`
+	X         float32  `json:"x"`
+	Y         float32  `json:"y"`
+	W         float32  `json:"w"`
+	H         float32  `json:"h"`
+	Aspect    float64  `json:"aspect"`
+	V         string   `json:"v"`               // version of the item's pictures
+	Video     bool     `json:"video,omitempty"` // found in a video: shown on its frame at T
+	T         float32  `json:"t,omitempty"`     // the second of the video it was found at
+	MS        int      `json:"ms,omitempty"`    // the same in whole milliseconds: its frame (FrameJPEG)
+	Person    string   `json:"person,omitempty"`
+	Name      string   `json:"name,omitempty"`   // the name it has now (approving)
+	Alt       string   `json:"alt,omitempty"`    // the other named person most alike (approving)
+	Group     int      `json:"group,omitempty"`  // faces of its group (naming)
+	Photos    int      `json:"photos,omitempty"` // photos of its group (naming)
+	Score     float32  `json:"score"`            // why it was chosen (larger: more worth it)
 }
 
 const (
@@ -92,10 +94,84 @@ func (l *Library) QuizFaces(mode string, n int, person string) ([]QuizFace, erro
 	return nil, errors.New("unknown mode")
 }
 
+// QuizReview lists all pending questions (nil selection), or starts a round
+// from a filtered snapshot in display order. Never substitute other faces
+// for selections that were answered, regrouped or rescanned in the meantime.
+func (l *Library) QuizReview(mode string, selection []QuizFace) ([]QuizFace, error) {
+	if len(selection) > quizMax {
+		return nil, errors.New("too many faces")
+	}
+	chosen := make(map[FaceRef]int, len(selection))
+	for i, q := range selection {
+		chosen[FaceRef{q.Item, q.Idx}] = i
+	}
+	var faces []QuizFace
+	switch mode {
+	case "name":
+		faces = l.quizName(0)
+	case "approve":
+		cands, ids, refs := l.quizCandidates("")
+		for i := range cands {
+			c := &cands[i]
+			if _, ok := chosen[FaceRef{c.it.ID, c.idx}]; selection != nil && !ok {
+				continue
+			}
+			c.prepare()
+			// Compare only to the assigned person's approved references
+			// for the grid. Finding alternatives is work for a small round.
+			var match *float32
+			if own := refs[c.name]; own != nil {
+				if v := quizLikeness(c, own); v > -2 {
+					match = &v
+				}
+			}
+			if selection != nil {
+				c.alternative(refs)
+			}
+			l.mu.RLock()
+			l.people.mu.RLock()
+			if l.quizStill(c) {
+				q := quizFace(c.it, c.idx)
+				q.Person, q.Name, q.Alt, q.Match = ids[c.name], c.name, c.alt, match
+				faces = append(faces, q)
+			}
+			l.people.mu.RUnlock()
+			l.mu.RUnlock()
+		}
+	default:
+		return nil, errors.New("unknown mode")
+	}
+	if selection == nil {
+		return faces, nil
+	}
+	ordered := make([]QuizFace, len(selection))
+	for _, q := range faces {
+		if i, ok := chosen[FaceRef{q.Item, q.Idx}]; ok {
+			old := selection[i]
+			if old.Person == q.Person && old.Name == q.Name && old.V == q.V &&
+				old.X == q.X && old.Y == q.Y && old.W == q.W && old.H == q.H && old.MS == q.MS {
+				ordered[i] = q
+			}
+		}
+	}
+	out := ordered[:0]
+	for _, q := range ordered {
+		if q.Item != "" {
+			out = append(out, q)
+		}
+	}
+	return out, nil
+}
+
 // quizFace fills in a face of an item; the caller holds l.mu.
 func quizFace(it *Item, idx int) QuizFace {
 	f := it.Faces[idx]
-	return QuizFace{Item: it.ID, Idx: idx, X: f.X, Y: f.Y, W: f.W, H: f.H, Aspect: it.Aspect, V: it.Key()[:8], Video: it.Kind == Video, T: f.T, MS: FrameMS(f.T)}
+	q := QuizFace{Item: it.ID, Idx: idx, X: f.X, Y: f.Y, W: f.W, H: f.H, Aspect: it.Aspect, V: it.Key()[:8], Video: it.Kind == Video, T: f.T, MS: FrameMS(f.T)}
+	if !f.Manual && f.Score > 0 {
+		score := f.Score
+		q.Detection = &score
+	}
+	return q
 }
 
 // quizKind tells whether the faces of an item come into the quick rounds:
@@ -165,6 +241,7 @@ func clarity(it *Item, f Face) float32 {
 }
 
 func (l *Library) quizName(n int) []QuizFace {
+	all := n == 0 // list every question, including several on one photo
 	s := l.people
 	type group struct {
 		id     string
@@ -203,11 +280,12 @@ func (l *Library) quizName(n int) []QuizFace {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	for _, g := range groups {
-		if len(out) >= n {
+		if !all && len(out) >= n {
 			break
 		}
 		best, bestV := -1, float32(-9)
 		var bestIt *Item
+		var match *float32
 		for k, r := range g.refs {
 			it := l.byID[r.Item]
 			if it == nil || !quizKind(it) || r.Idx >= len(it.Faces) || seen[it.ID] {
@@ -219,26 +297,29 @@ func (l *Library) quizName(n int) []QuizFace {
 			}
 			f := it.Faces[r.Idx]
 			typical := float32(0)
+			var similarity *float32
 			if len(f.Emb) > 0 && len(f.Emb) == len(g.cent) {
 				if nn := dot(f.Emb, f.Emb); nn > 0 {
+					similarity = &typical
 					typical = dot(f.Emb, g.cent) / float32(math.Sqrt(float64(nn)))
 				}
 			}
 			if v := typical + 0.6*clarity(it, f); v > bestV {
-				best, bestV, bestIt = k, v, it
+				best, bestV, bestIt, match = k, v, it, similarity
 			}
 		}
 		if best < 0 {
 			continue
 		}
 		q := quizFace(bestIt, g.refs[best].Idx)
+		q.Match = match
 		q.Person, q.Group, q.Photos, q.Score = g.id, len(g.refs), g.photos, float32(g.photos)
-		seen[bestIt.ID] = true
+		seen[bestIt.ID] = !all
 		out = append(out, q)
 	}
 	// fewer groups than the round is long: faces alike no other (each its own), the clearest
 	// first, so every round is about as long
-	if len(out) < n {
+	if all || len(out) < n {
 		type lone struct {
 			it    *Item
 			idx   int
@@ -258,7 +339,7 @@ func (l *Library) quizName(n int) []QuizFace {
 		}
 		sort.SliceStable(lones, func(a, b int) bool { return lones[a].clear > lones[b].clear })
 		for _, c := range lones {
-			if len(out) >= n {
+			if !all && len(out) >= n {
 				break
 			}
 			if seen[c.it.ID] {
@@ -266,7 +347,7 @@ func (l *Library) quizName(n int) []QuizFace {
 			}
 			q := quizFace(c.it, c.idx)
 			q.Photos, q.Score = 1, c.clear
-			seen[c.it.ID] = true
+			seen[c.it.ID] = !all
 			out = append(out, q)
 		}
 	}
@@ -367,9 +448,9 @@ func (l *Library) rankQuiz(workers, sample int) *quizRanking {
 	return r
 }
 
-// quizRankNow ranks the faces not approved; only: those of this name alone
-// (the approved faces of all people still count, for the one most alike).
-func (l *Library) quizRankNow(workers int, only string, sample int) ([]quizCand, map[string]string, int) {
+// quizCandidates collects the open assignments and the approved references
+// once. Both the review list and quick rounds compare against these faces.
+func (l *Library) quizCandidates(only string) ([]quizCand, map[string]string, map[string]*rematchRef) {
 	s := l.people
 	s.mu.RLock()
 	labels := make(map[string]string, len(s.labels))
@@ -428,11 +509,41 @@ func (l *Library) quizRankNow(workers int, only string, sample int) ([]quizCand,
 		}
 	}
 	l.mu.RUnlock()
-	if len(cands) == 0 {
-		return nil, idOf, 0
-	}
 	for _, r := range refs {
 		r.cent1, r.cent2 = meanUnit(r.f1), meanUnit(r.f2)
+	}
+	return cands, idOf, refs
+}
+
+func (c *quizCand) prepare() {
+	if c.emb != nil {
+		c.emb = normalize(c.emb)
+	}
+	if c.raw2 != nil {
+		c.emb2 = unit2(c.raw2)
+	}
+}
+
+func (c *quizCand) alternative(refs map[string]*rematchRef) float32 {
+	sOther := float32(-1)
+	for name, r := range refs {
+		if name != c.name && !rejects(c.label, name) {
+			if v := quizCentroid(c, r); v > sOther-0.1 { // only close ones face by face
+				if v2 := quizLikeness(c, r); v2 > sOther || c.alt == "" {
+					sOther, c.alt = max(sOther, v2), name
+				}
+			}
+		}
+	}
+	return sOther
+}
+
+// quizRankNow ranks the faces not approved; only: those of this name alone
+// (the approved faces of all people still count, for the one most alike).
+func (l *Library) quizRankNow(workers int, only string, sample int) ([]quizCand, map[string]string, int) {
+	cands, idOf, refs := l.quizCandidates(only)
+	if len(cands) == 0 {
+		return nil, idOf, 0
 	}
 	// a sample, the same share of every person (a small machine: the work grows
 	// with the faces looked at times the approved faces)
@@ -445,13 +556,7 @@ func (l *Library) quizRankNow(workers int, only string, sample int) ([]quizCand,
 		cands = cands[:sample]
 	}
 	for k := range cands { // unit length, for the sample only
-		c := &cands[k]
-		if c.emb != nil {
-			c.emb = normalize(c.emb)
-		}
-		if c.raw2 != nil {
-			c.emb2 = unit2(c.raw2)
-		}
+		cands[k].prepare()
 	}
 	byName := map[string][]int{}
 	for k, c := range cands {
@@ -471,16 +576,7 @@ func (l *Library) quizRankNow(workers int, only string, sample int) ([]quizCand,
 				u := float32(1)
 				if own := refs[c.name]; own != nil && (own.cent1 != nil || own.cent2 != nil) {
 					sOwn := quizLikeness(c, own)
-					sOther := float32(-1)
-					for name, r := range refs {
-						if name != c.name && !rejects(c.label, name) {
-							if v := quizCentroid(c, r); v > sOther-0.1 { // only close ones face by face
-								if v2 := quizLikeness(c, r); v2 > sOther || c.alt == "" {
-									sOther, c.alt = max(sOther, v2), name
-								}
-							}
-						}
-					}
+					sOther := c.alternative(refs)
 					margin := min(sOwn-need, sOwn-sOther)
 					u = float32(1 / (1 + math.Exp(float64(margin/quizUncertain))))
 				}

@@ -116,6 +116,14 @@ or another one.
   A name just given is offered to choose at once, here and in the name
   sheet, also while the grouping that makes a person of it is still behind. Afterwards *Neu zuordnen* matches
   the other faces against the answers.
+  To choose which faces to review, open *Alle anzeigen und filtern* under
+  *Schnellrunden* or tap either face card in *Aufräumen*. Filter by person
+  or unnamed group, detector confidence (*Erkennung*) and similarity
+  (*Ähnlichkeit*). Similarity compares a face with approved examples of the
+  proposed person or, for unnamed groups, with the group centre. It measures
+  resemblance. A dash means no comparable score is available. Start a round
+  from the first result or tap a face to start there. *Weitere Runde* stays
+  within the selection and works through it in batches of up to twelve.
   A named person's page also has a *Spitzname* (nickname) and an *Art*:
   männlich, weiblich, Hund, Katze, Pferd, Vogel or another animal. With
   image descriptions on, the description model guesses the *Art* from the

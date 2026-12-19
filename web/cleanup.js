@@ -32,7 +32,11 @@
       empty: 'Keine ungefähren Daten zu prüfen', order: 64 },
   };
   SK.NAV_PARENT.beschaedigt = 'aufraeumen';
+  const faceTitles = { name: 'Gesichter ohne Namen', approve: 'Nicht bestätigte Gesichter' };
+  const faceRounds = SK.Quick.list.filter((q) => q.route);
   const TABS = [['dupes', 'duplikate', 'Duplikate', 'dupes'], ...Object.entries(KIND).map(([k, d]) => [k, d.route, d.title, d.icon])];
+  const faceTabs = () => faceRounds.filter((q) => q.can()).map((q) => [q.key, q.route, faceTitles[q.key], q.key === 'name' ? 'face' : 'people']);
+  for (const q of faceRounds) SK.NAV_PARENT[q.route] = 'aufraeumen';
   for (const [, r] of TABS) SK.NAV_PARENT[r] = 'aufraeumen';
 
   // ---------------------------------------------------------------------------
@@ -89,7 +93,7 @@
   // place names from positions (geo.go): their own page, without a count (most differences are fine)
   const geoOn = () => !!S.config?.geo && S.config.geo !== 'off';
   SK.NAV_PARENT.ortegps = 'aufraeumen';
-  const tabs = (cur) => `<nav class="cl-tabs" aria-label="${esc(t('Aufräumen'))}"><a href="#/aufraeumen" class="${cur === 'all' ? 'on' : ''}">${icon('broom')}<span>${esc(t('Übersicht'))}</span></a>${TABS.map(([k, r, title, ic]) =>
+  const tabs = (cur) => `<nav class="cl-tabs" aria-label="${esc(t('Aufräumen'))}"><a href="#/aufraeumen" class="${cur === 'all' ? 'on' : ''}">${icon('broom')}<span>${esc(t('Übersicht'))}</span></a>${TABS.concat(faceTabs()).map(([k, r, title, ic]) =>
     `<a href="#/${r}" data-ctab="${k}" class="${cur === k ? 'on' : ''}">${icon(ic)}<span>${esc(t(title))}</span><em>${C.counts[k] ? num(C.counts[k]) : ''}</em></a>`).join('')}${geoOn()
     ? `<a href="#/ortegps" class="${cur === 'geo' ? 'on' : ''}">${icon('pin')}<span>${esc(t('Orte aus GPS'))}</span><em></em></a>` : ''}</nav>`;
   const onlyAdmins = (view, title) => {
@@ -138,11 +142,11 @@
       const qs = SK.Quick.avail(), name = qs.find((q) => q.key === 'name'), appr = qs.find((q) => q.key === 'approve');
       if (!name && !appr) return '';
       const jobs = SK.faceJobs();
-      const fcard = (q, title, extra = '') => `<div class="cl-card"><a class="cl-card-main" href="#/personen">${icon(q.icon === 'tag' ? 'face' : 'people')}<span class="qk-text"><b>${esc(t(title))}</b><small>${esc(t(q.hint))}</small></span>
+      const fcard = (q, extra = '') => `<div class="cl-card"><a class="cl-card-main" href="#/${q.route}">${icon(q.icon === 'tag' ? 'face' : 'people')}<span class="qk-text"><b>${esc(t(faceTitles[q.key]))}</b><small>${esc(t(q.hint))}</small></span>
           <em class="qk-n" data-qn="${q.key}"></em>${icon('right')}</a>
           <div class="cl-btns"><button type="button" class="btn" data-fround="${q.key}">${icon('bolt')}<span>${esc(t(q.label))}</span></button>${extra}</div></div>`;
-      return (name ? fcard(name, 'Gesichter ohne Namen') : '')
-        + (appr ? fcard(appr, 'Nicht bestätigte Gesichter',
+      return (name ? fcard(name) : '')
+        + (appr ? fcard(appr,
           jobs.map((j) => `<button type="button" class="btn" data-fjob="${j.key}">${icon(j.icon)}<span>${esc(j.label)}</span></button>`).join('')) : '');
     };
     draw();
@@ -152,6 +156,122 @@
       SK.Quick.refreshFaces();
     }
   };
+
+  // Face review lists keep their filters across the gallery reload after a
+  // round. A click starts there and wraps once through that same selection.
+  const decimal = new Intl.NumberFormat(SK.LANG, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const scoreText = (key, value) => value == null ? '—' : key === 'detection' ? `${num(Math.round(value * 100))} %` : decimal.format(value);
+  function scoreOptions(key) {
+    const cuts = key === 'detection' ? [.8, .9, .95, .99] : [.3, .4, .5, .6, .7, .8, .9];
+    return [['', t('Alle')], ...['<', '≥'].flatMap((op) => cuts.map((n) => [op + n, op + ' ' + scoreText(key, n)])), ['missing', t('Ohne Wert')]];
+  }
+  function within(value, filter) {
+    if (!filter) return true;
+    if (filter === 'missing') return value == null;
+    if (value == null) return false;
+    value = Math.round(value * 100) / 100; // same precision as the card
+    const cut = Number(filter.slice(1));
+    return filter[0] === '<' ? value < cut : value >= cut;
+  }
+  for (const q of faceRounds) {
+    const naming = q.key === 'name';
+    let filters = {}, lastPerson = '';
+    SK.VIEWS[q.route] = async (view) => {
+      if (!SK.Account.need('user')) return;
+      const title = faceTitles[q.key];
+      view.innerHTML = `${admin() ? tabs(q.key) : `<a class="btn" href="#/schnell">${icon('left')}${t('Schnellrunden')}</a>`}
+        <div class="head"><div><h1>${esc(t(title))}</h1><div class="sub">${esc(t(q.hint))}</div></div></div>
+        <section class="fr-list">${SK.loading()}</section>`;
+      const root = $('.fr-list', view);
+      const active = $('.cl-tabs .on', view);
+      if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      let faces;
+      try {
+        ({ faces } = await api(`/api/faces/quiz/list?mode=${q.key}`));
+      } catch {
+        root.textContent = t('Nicht erreichbar');
+        return;
+      }
+      if (!root.isConnected) return;
+      if (!faces.length) {
+        filters = {};
+        root.innerHTML = `<div class="empty">${icon('check')}<h2>${t('Alles aufgeräumt')}</h2></div>`;
+        return;
+      }
+
+      const label = (f) => f.name || (f.person ? t('Gruppe {id}', { id: f.person.replace(/^c-/, '').slice(-8) }) : t('Einzelgesicht'));
+      const groups = new Map();
+      for (const f of faces) {
+        if (!f.person) continue;
+        if (!groups.has(f.person)) groups.set(f.person, { title: label(f), count: 0 });
+        groups.get(f.person).count += naming ? f.photos : 1;
+      }
+      const choices = [...groups].sort((a, b) => a[1].title.localeCompare(b[1].title, SK.LANG))
+        .map(([id, g]) => [id, `${g.title} (${num(g.count)})`]);
+      // Finishing one person must not silently expand the selection to everyone.
+      if (lastPerson && filters.person && !groups.has(filters.person)) choices.unshift([filters.person, lastPerson + ' (0)']);
+      const select = (name, title, opts) => `<label>${esc(t(title))}<select class="filter-in" name="${name}">${opts.map(([v, text]) =>
+        `<option value="${esc(v)}">${esc(text)}</option>`).join('')}</select></label>`;
+      const detection = t('Erkennung'), match = t('Ähnlichkeit');
+      root.innerHTML = `<form class="fr-controls">
+          <label>${naming ? t('Gruppe') : t('Name')}<input type="search" class="filter-in" name="query" placeholder="${naming ? t('Gruppe suchen …') : t('Person suchen …')}"></label>
+          ${select('person', naming ? 'Gruppierung' : 'Person', [['', t('Alle')], ...(naming ? [['groups', t('Nur Gruppen')], ['single', t('Einzelne Gesichter')]] : []), ...choices])}
+          ${select('detection', 'Erkennung', scoreOptions('detection'))}
+          ${select('match', 'Ähnlichkeit', scoreOptions('match'))}
+          ${select('order', 'Sortieren', [['', t('Standard')], ['detection', detection + ' ↑'], ['-detection', detection + ' ↓'], ['match', match + ' ↑'], ['-match', match + ' ↓']])}
+          <button type="reset" class="btn ghost">${icon('refresh')}${t('Zurücksetzen')}</button>
+        </form>
+        <div class="fr-bar"><strong aria-live="polite"></strong><button class="btn primary" data-round>${icon('bolt')}${esc(t(q.label))}</button></div>
+        <p class="cl-note">${icon('info')}${esc(t(naming ? 'Erkennung des gezeigten Gesichts und Ähnlichkeit mit der eigenen Gruppe. Einzelgesichter haben keinen Gruppenwert.' : 'Erkennung des Gesichts und Ähnlichkeit mit bestätigten Gesichtern der Person. Die Ähnlichkeit ist keine Wahrscheinlichkeit.'))}</p>
+        <div class="fr-results"></div>`;
+      const form = $('form', root), start = $('[data-round]', root), results = $('.fr-results', root);
+      for (const field of form.elements) {
+        if (filters[field.name]) {
+          field.value = filters[field.name];
+          if (field.selectedIndex === -1) field.selectedIndex = 0;
+        }
+      }
+      let shown;
+      const card = (f, i) => `<button class="cl-th" data-i="${i}" type="button">
+        <span class="cl-pic"><img loading="lazy" decoding="async" alt="" src="${esc(SK.faceURL(f.item, f.idx, f.v))}">${f.video ? icon('play') : ''}</span>
+        <b>${esc(label(f))}</b>
+        ${naming && f.person ? `<span>${SK.pl(f.photos, '{n} Foto', '{n} Fotos')}</span>` : ''}
+        <span>${detection}<em>${scoreText('detection', f.detection)}</em></span>
+        <span>${match}<em>${scoreText('match', f.match)}</em></span></button>`;
+      const draw = () => {
+        filters = Object.fromEntries(new FormData(form));
+        const { query, person, detection, match, order } = filters;
+        if (groups.has(person)) lastPerson = groups.get(person).title;
+        else if (!person || person === 'groups' || person === 'single') lastPerson = '';
+        const needle = query.trim().toLowerCase();
+        shown = faces.filter((f) =>
+          (!needle || label(f).toLowerCase().includes(needle)) &&
+          (!person || (person === 'single' ? !f.person : person === 'groups' ? !!f.person : f.person === person)) &&
+          within(f.detection, detection) && within(f.match, match));
+        if (order) {
+          const key = order.replace(/^-/, ''), direction = order.startsWith('-') ? -1 : 1;
+          shown.sort((a, b) => (a[key] == null) - (b[key] == null) || direction * (a[key] - b[key]));
+        }
+        $('strong', root).textContent = t('{n} von {total}', { n: num(shown.length), total: num(faces.length) });
+        start.disabled = !shown.length;
+        results.innerHTML = shown.length ? `<div class="cl-grid">${shown.map(card).join('')}</div>` : `<div class="empty">${t('Keine Treffer')}</div>`;
+      };
+      const run = (i) => SK.Quiz.open(q.key, null, shown.slice(i).concat(shown.slice(0, i)));
+      start.onclick = () => run(0);
+      results.onclick = (e) => {
+        const card = e.target.closest('[data-i]');
+        if (card) run(+card.dataset.i);
+      };
+      form.onsubmit = (e) => e.preventDefault();
+      form.oninput = draw;
+      form.onreset = (e) => {
+        e.preventDefault();
+        for (const field of form.elements) if (field.name) field.value = '';
+        draw();
+      };
+      draw();
+    };
+  }
 
   // duplicates keep their page; the tabs come on top
   const dupView = SK.VIEWS.duplikate;
