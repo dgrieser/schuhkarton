@@ -5858,6 +5858,7 @@
     bind(root) { $('[data-quick]', root)?.addEventListener('click', (e) => Quick.menu(e.currentTarget)); },
     // a page drawn before the account, the faces or the status were known gets its button now
     refresh() {
+      SK.refreshFaceTabs?.();
       if (['fotos', 'personen'].includes(route.view)) this.into($('#view'));
       // the page of all quick rounds: drawn anew when more became available
       if (route.view === 'schnell' && $('#view').dataset.qk !== this.avail().map((q) => q.key).join()) VIEWS.schnell($('#view'));
