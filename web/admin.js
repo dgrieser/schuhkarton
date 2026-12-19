@@ -1089,6 +1089,7 @@
           case 'not': return t('nicht {name}', { name: i.from || t('diese Person') }) + count;
           case 'noface': return t('kein Gesicht') + count;
           case 'dupes': return t('doppelt gefundene Gesichter entfernt') + count;
+          case 'approve': return t('Gesichter bestätigt') + count;
           case 'nonenamed': return t('keiner der Benannten') + count;
           case 'hide': return t('Gesicht ausgeblendet') + count;
           case 'restore': return t('Gesichter zurückgesetzt') + count;

@@ -92,6 +92,7 @@ func New(ctx context.Context, o Options) http.Handler {
 	mux.HandleFunc("GET /api/faces/quiz", s.requireUser(s.quizFaces))
 	mux.HandleFunc("GET /api/faces/quiz/list", s.requireUser(s.quizReview))
 	mux.HandleFunc("POST /api/faces/quiz/list", s.requireUser(s.quizReview))
+	mux.HandleFunc("POST /api/faces/quiz/apply", s.requireUser(s.applyQuizSelection))
 	mux.HandleFunc("POST /api/faces/hints", s.requireUser(s.restoreHints))
 	mux.HandleFunc("POST /api/items/people", s.itemsPeople)
 	mux.HandleFunc("POST /api/items/people/{id}", s.requireUser(s.labelPersonIn))
@@ -799,6 +800,35 @@ func (s *Server) quizReview(w http.ResponseWriter, r *http.Request) {
 		faces = []gallery.QuizFace{}
 	}
 	writeJSON(w, r, map[string]any{"faces": faces})
+}
+
+// applyQuizSelection takes explicit faces only. No wildcard or empty
+// selection can turn into an operation on the whole gallery.
+func (s *Server) applyQuizSelection(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Mode  string             `json:"mode"`
+		Name  string             `json:"name"`
+		Faces []gallery.QuizFace `json:"faces"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	before, err := s.lib.ApplyQuizSelection(req.Mode, req.Name, req.Faces)
+	if errors.Is(err, gallery.ErrReviewChanged) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var items []string
+	for _, q := range req.Faces[:min(len(req.Faces), 24)] {
+		items = append(items, q.Item)
+	}
+	s.recordFaces(r, items, map[string]any{"op": req.Mode, "to": strings.TrimSpace(req.Name), "n": len(before)}, before)
+	writeJSON(w, r, map[string]any{"ok": true, "n": len(req.Faces)})
 }
 
 // restoreHints sets hints back, as "hints" of an answer of labelFace said (undo).

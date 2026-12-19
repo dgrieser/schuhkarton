@@ -235,3 +235,38 @@ func TestSinglePhotoFaceCheck(t *testing.T) {
 		t.Fatalf("unavailable detector: %+v", got)
 	}
 }
+
+func TestApplyQuizSelectionAPI(t *testing.T) {
+	f, id := photoFixture(t)
+	const path = "/api/faces/quiz/apply"
+	user := f.login("Ben", "user-pass")
+	it := f.lib.Get(id)
+	it.W, it.H = 1000, 1000
+	it.Faces = []gallery.Face{{W: .4, H: .4, Score: .95}, {X: .6, W: .3, H: .4, Score: .96}}
+	list := f.do("GET", "/api/faces/quiz/list?mode=name", "", user)
+	faces := decode(t, list.Body.String())["faces"].([]any)
+	if len(faces) != 2 {
+		t.Fatalf("want two faces, got %d", len(faces))
+	}
+	body, _ := json.Marshal(map[string]any{"mode": "name", "faces": faces[:1], "name": "Ben"})
+	if got := f.do("POST", path, string(body), "").Code; got != 401 {
+		t.Fatalf("anonymous: %d", got)
+	}
+	if got := f.do("POST", path, `{"mode":"approve","faces":[]}`, user).Code; got != 400 {
+		t.Fatalf("empty selection: %d", got)
+	}
+	res := f.do("POST", path, string(body), user)
+	if res.Code != 200 || decode(t, res.Body.String())["n"] != float64(1) {
+		t.Fatalf("bulk: %d %s", res.Code, res.Body.String())
+	}
+	if got := f.do("POST", path, string(body), user).Code; got != 409 {
+		t.Fatalf("replayed request: %d", got)
+	}
+	changes, _, _ := f.lib.History("", 10, "", "")
+	if len(changes) != 1 || changes[0].Kind != gallery.ChFaces || !changes[0].CanUndo {
+		t.Fatalf("history: %+v", changes)
+	}
+	if n, _ := f.lib.QuizCounts(); n != 1 {
+		t.Fatalf("unselected face affected: %d", n)
+	}
+}

@@ -1,7 +1,9 @@
 package gallery
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"runtime"
@@ -51,11 +53,12 @@ type QuizFace struct {
 	T         float32  `json:"t,omitempty"`     // the second of the video it was found at
 	MS        int      `json:"ms,omitempty"`    // the same in whole milliseconds: its frame (FrameJPEG)
 	Person    string   `json:"person,omitempty"`
-	Name      string   `json:"name,omitempty"`   // the name it has now (approving)
-	Alt       string   `json:"alt,omitempty"`    // the other named person most alike (approving)
-	Group     int      `json:"group,omitempty"`  // faces of its group (naming)
-	Photos    int      `json:"photos,omitempty"` // photos of its group (naming)
-	Score     float32  `json:"score"`            // why it was chosen (larger: more worth it)
+	Name      string   `json:"name,omitempty"`     // the name it has now (approving)
+	Alt       string   `json:"alt,omitempty"`      // the other named person most alike (approving)
+	GroupKey  string   `json:"groupKey,omitempty"` // membership when the review list was shown
+	Group     int      `json:"group,omitempty"`    // faces of its group (naming)
+	Photos    int      `json:"photos,omitempty"`   // photos of its group (naming)
+	Score     float32  `json:"score"`              // why it was chosen (larger: more worth it)
 }
 
 const (
@@ -148,8 +151,7 @@ func (l *Library) QuizReview(mode string, selection []QuizFace) ([]QuizFace, err
 	for _, q := range faces {
 		if i, ok := chosen[FaceRef{q.Item, q.Idx}]; ok {
 			old := selection[i]
-			if old.Person == q.Person && old.Name == q.Name && old.V == q.V &&
-				old.X == q.X && old.Y == q.Y && old.W == q.W && old.H == q.H && old.MS == q.MS {
+			if sameQuizFace(old, q) && old.Person == q.Person && old.Name == q.Name && old.GroupKey == q.GroupKey {
 				ordered[i] = q
 			}
 		}
@@ -161,6 +163,26 @@ func (l *Library) QuizReview(mode string, selection []QuizFace) ([]QuizFace, err
 		}
 	}
 	return out, nil
+}
+
+func sameQuizFace(a, b QuizFace) bool {
+	return a.Item == b.Item && a.Idx == b.Idx && a.V == b.V && a.MS == b.MS &&
+		a.X == b.X && a.Y == b.Y && a.W == b.W && a.H == b.H
+}
+
+// A group ID can survive a regroup even if its membership has changed.
+// Include the actual boxes so a rescan cannot swap another face into a slot.
+// Caller holds l.mu.
+func (l *Library) quizGroupKey(refs []FaceRef) string {
+	h := sha256.New()
+	for _, r := range refs {
+		it := l.byID[r.Item]
+		if it != nil && r.Idx >= 0 && r.Idx < len(it.Faces) {
+			f := it.Faces[r.Idx]
+			fmt.Fprintf(h, "%s:%s:%g:%g:%g:%g:%g\n", r.key(), it.Key(), f.X, f.Y, f.W, f.H, f.T)
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)[:16])
 }
 
 // quizFace fills in a face of an item; the caller holds l.mu.
@@ -313,6 +335,9 @@ func (l *Library) quizName(n int) []QuizFace {
 		}
 		q := quizFace(bestIt, g.refs[best].Idx)
 		q.Match = match
+		if all {
+			q.GroupKey = l.quizGroupKey(g.refs)
+		}
 		q.Person, q.Group, q.Photos, q.Score = g.id, len(g.refs), g.photos, float32(g.photos)
 		seen[bestIt.ID] = !all
 		out = append(out, q)
@@ -370,6 +395,7 @@ type quizCand struct {
 	emb2  []float32
 	clear float32 // clarity, taken under the lock
 	value float32
+	match *float32 // likeness to the proposed person, when comparable
 }
 
 // quizRanking is the faces worth approving, most worth it first, as
@@ -576,6 +602,9 @@ func (l *Library) quizRankNow(workers int, only string, sample int) ([]quizCand,
 				u := float32(1)
 				if own := refs[c.name]; own != nil && (own.cent1 != nil || own.cent2 != nil) {
 					sOwn := quizLikeness(c, own)
+					if sOwn > -2 {
+						c.match = &sOwn
+					}
 					sOther := c.alternative(refs)
 					margin := min(sOwn-need, sOwn-sOther)
 					u = float32(1 / (1 + math.Exp(float64(margin/quizUncertain))))
@@ -654,7 +683,7 @@ func (l *Library) pickQuiz(r *quizRanking, n int) []QuizFace {
 		seen[c.it.ID] = true
 		perName[c.name]++
 		q := quizFace(c.it, c.idx)
-		q.Name, q.Person, q.Score, q.Alt = c.name, r.idOf[c.name], c.value, c.alt
+		q.Name, q.Person, q.Score, q.Alt, q.Match = c.name, r.idOf[c.name], c.value, c.alt, c.match
 		out = append(out, q)
 	}
 	return interleave(out)

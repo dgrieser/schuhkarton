@@ -377,6 +377,9 @@ func TestQuizApproveAlt(t *testing.T) {
 	}
 	for _, f := range a {
 		want := map[string]string{"Xaver": "Yvonne", "Yvonne": "Xaver"}[f.Name]
+		if f.Match == nil || *f.Match < .85 || f.Detection == nil || *f.Detection != .99 {
+			t.Errorf("missing quick round scores: %+v", f)
+		}
 		if f.Alt != want {
 			t.Errorf("%s: alt %q, want %q", f.Name, f.Alt, want)
 		}
@@ -394,6 +397,9 @@ func TestQuizApproveAlt(t *testing.T) {
 			t.Errorf("%s: empty round", who)
 		}
 		for _, g := range one {
+			if g.Match == nil || g.Detection == nil {
+				t.Errorf("missing person round scores: %+v", g)
+			}
 			if g.Name != who {
 				t.Errorf("%s's round has a face of %s", who, g.Name)
 			}
@@ -436,5 +442,76 @@ func TestQuizReviewNoSampling(t *testing.T) {
 	}
 	if _, err := l.QuizReview("approve", all); err == nil {
 		t.Fatal("oversized round accepted")
+	}
+}
+
+func TestQuizApplySelection(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg")
+	l.faces = &listFaces{}
+	for k, it := range l.items {
+		emb := []float32{1, 0}
+		if k > 2 {
+			emb = []float32{0, 1}
+		}
+		it.Faces = []Face{{Emb: emb, Score: .9, W: .4, H: .4}}
+	}
+	l.recluster()
+	names := must(l.QuizReview("name", nil))
+	if len(names) != 2 || names[0].GroupKey == "" {
+		t.Fatalf("want two groups: %+v", names)
+	}
+	for _, n := range []string{"", "-", "~", "!Ben"} {
+		if _, err := l.ApplyQuizSelection("name", n, names); err == nil {
+			t.Fatalf("accepted reserved name %q", n)
+		}
+	}
+	stale := append([]QuizFace(nil), names...)
+	stale[1].GroupKey = "old"
+	if _, err := l.ApplyQuizSelection("name", "Ben", stale); err != ErrReviewChanged || len(l.people.labels) != 0 {
+		t.Fatal("stale group changed labels")
+	}
+	before := must(l.ApplyQuizSelection("name", " Ben ", names[:1]))
+	if len(before) != 3 || len(l.people.labels) != 1 {
+		t.Fatal("want one name and two group hints")
+	}
+	if n, a := l.QuizCounts(); n != 1 || a != 2 {
+		t.Fatalf("after naming: %d / %d", n, a)
+	}
+	l.Record(Change{By: "admin", Kind: ChFaces, Info: map[string]any{"op": "name"}}, before)
+	history, _, _ := l.History("", 1, "", "")
+	if _, err := l.UndoChange(history[0].ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if n, a := l.QuizCounts(); n != 2 || a != 0 {
+		t.Fatalf("undo did not restore both groups: %d / %d", n, a)
+	}
+
+	for i, q := range must(l.QuizReview("name", nil)) {
+		must(l.ApplyQuizSelection("name", []string{"Ben", "Anna"}[i], []QuizFace{q}))
+	}
+	approvals := must(l.QuizReview("approve", nil))
+	if len(approvals) != 4 || approvals[0].Name == approvals[3].Name {
+		t.Fatalf("expected two distinct suggestions: %+v", approvals)
+	}
+	stale = append([]QuizFace(nil), approvals...)
+	stale[1].Name = "changed"
+	if _, err := l.ApplyQuizSelection("approve", "", stale); err != ErrReviewChanged {
+		t.Fatalf("stale approval accepted: %v", err)
+	}
+	old := must(l.ApplyQuizSelection("approve", "", approvals))
+	for _, q := range approvals {
+		key := FaceRef{q.Item, q.Idx}.key()
+		if old[key] != "" || l.people.labels[key] != q.Name {
+			t.Fatal("wrong name or overwritten label")
+		}
+	}
+	if _, err := l.ApplyQuizSelection("approve", "", approvals); err != ErrReviewChanged {
+		t.Fatal("answered selection accepted twice")
+	}
+	if err := l.RestoreFaceLabels(old); err != nil {
+		t.Fatal(err)
+	}
+	if _, a := l.QuizCounts(); a != 4 {
+		t.Fatalf("approval undo count %d", a)
 	}
 }
