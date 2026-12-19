@@ -179,6 +179,11 @@ func TestQuizCountOneQuestionForEightPhotos(t *testing.T) {
 	}
 	l.mu.Unlock()
 	l.recluster()
+	list := must(l.QuizReview("name", nil))
+	if len(list) != 1 || list[0].Photos != 8 || list[0].Match == nil || *list[0].Match < .99 ||
+		list[0].Detection == nil || *list[0].Detection != .99 || len(must(l.QuizReview("name", list))) != 1 {
+		t.Fatalf("group review: %+v", list)
+	}
 	round := l.quizName(12)
 	if n, _ := l.QuizCounts(); n != 1 || len(round) != n || round[0].Photos != 8 {
 		t.Fatalf("want one question covering eight photos, got count %d and round %+v", n, round)
@@ -220,11 +225,24 @@ func TestQuizCounts(t *testing.T) {
 
 	check := func(wantName, wantApprove int) {
 		t.Helper()
+		names, approvals := must(l.QuizReview("name", nil)), must(l.QuizReview("approve", nil))
+		if len(names) != wantName || len(approvals) != wantApprove {
+			t.Fatalf("lists (%d, %d), want (%d, %d)", len(names), len(approvals), wantName, wantApprove)
+		}
+		for _, q := range names {
+			if q.Match != nil || q.Detection == nil || *q.Detection != .99 {
+				t.Fatalf("lone face scores: %+v", q)
+			}
+		}
 		if name, approve := l.QuizCounts(); name != wantName || approve != wantApprove {
 			t.Fatalf("counts (%d, %d), want (%d, %d)", name, approve, wantName, wantApprove)
 		}
 	}
 	check(3, 2)
+	list := must(l.QuizReview("approve", nil))
+	if list[0].Match == nil || list[1].Match != nil {
+		t.Fatal("only the first face has comparable approved references")
+	}
 	if round := l.quizName(12); len(round) != 2 {
 		t.Fatalf("want one question per picture, got %d", len(round))
 	}
@@ -232,6 +250,9 @@ func TestQuizCounts(t *testing.T) {
 	s.labels[key(0)], s.labels[key(7)] = labelHidden, "Ben"
 	s.mu.Unlock()
 	check(2, 1)
+	if round := must(l.QuizReview("approve", list)); len(round) != 1 || round[0].Idx != 8 {
+		t.Fatalf("stale approval in round: %+v", round)
+	}
 	s.mu.Lock()
 	delete(s.labels, key(0))
 	delete(s.labels, key(7))
@@ -263,8 +284,12 @@ func TestQuizRejectionBeforeRegroup(t *testing.T) {
 	l.opt.AsyncRegroup = true
 	l.people.clusterMu.Lock()
 	defer l.people.clusterMu.Unlock()
+	selected := must(l.QuizReview("approve", nil))
 	check := func(want int) {
 		t.Helper()
+		if got := must(l.QuizReview("approve", selected)); len(got) != want {
+			t.Errorf("filtered approval count %d, want %d", len(got), want)
+		}
 		if _, n := l.QuizCounts(); n != want {
 			t.Errorf("approval count %d, want %d", n, want)
 		}
@@ -330,6 +355,18 @@ func TestQuizApproveAlt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	all := must(l.QuizReview("approve", nil))
+	if len(all) != 5 {
+		t.Fatalf("want all 5 near copies: %+v", all)
+	}
+	pick := []QuizFace{all[4], all[2], all[1], all[0]}
+	pick[1].Name = "stale"
+	pick[2].X += .1
+	got := must(l.QuizReview("approve", pick))
+	if len(got) != 2 || got[0].Item != all[4].Item || got[1].Item != all[0].Item ||
+		got[0].Alt == "" || got[0].Alt == got[0].Name || got[0].Match == nil || *got[0].Match < .85 {
+		t.Fatalf("filtered order, identity or alternate: %+v", got)
+	}
 	sample, _, _ := l.quizRankNow(1, "", 1)
 	if len(sample) != 1 {
 		t.Fatal("foreground ranking did not respect its sample size")
@@ -382,4 +419,22 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+func TestQuizReviewNoSampling(t *testing.T) {
+	l, _ := testLib(t, "many.jpg")
+	it := l.items[0]
+	p := &Person{ID: "n", Name: "Ben"}
+	l.people.byID[p.ID] = p
+	for i := range quizSample + 1 {
+		it.Faces = append(it.Faces, Face{Emb: []float32{1, 0}})
+		l.people.byFace[FaceRef{it.ID, i}.key()] = p.ID
+	}
+	all := must(l.QuizReview("approve", nil))
+	if len(all) != quizSample+1 || all[0].Match != nil {
+		t.Fatalf("got %d questions, want all without a similarity", len(all))
+	}
+	if _, err := l.QuizReview("approve", all); err == nil {
+		t.Fatal("oversized round accepted")
+	}
 }

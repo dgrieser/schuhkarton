@@ -195,6 +195,30 @@ func TestQuizCountsAPI(t *testing.T) {
 	}
 }
 
+func TestQuizReviewAPI(t *testing.T) {
+	f, _ := photoFixture(t)
+	const path = "/api/faces/quiz/list?mode="
+	user := f.login("Ben", "user-pass")
+	for _, tc := range []struct {
+		method, mode, body string
+		want               int
+	}{
+		{"GET", "approve", "", 200},
+		{"GET", "name", "", 200},
+		{"GET", "missing", "", 400},
+		{"POST", "name", "[]", 400},
+		{"POST", "approve", `[{"item":"gone","idx":0}]`, 200},
+	} {
+		if got := f.do(tc.method, path+tc.mode, tc.body, "").Code; got != 401 {
+			t.Fatalf("anonymous %s: %d", tc.method, got)
+		}
+		res := f.do(tc.method, path+tc.mode, tc.body, user)
+		if res.Code != tc.want || tc.want == 200 && len(decode(t, res.Body.String())["faces"].([]any)) != 0 {
+			t.Errorf("%s %s: %d %s", tc.method, tc.mode, res.Code, res.Body.String())
+		}
+	}
+}
+
 func TestSinglePhotoFaceCheck(t *testing.T) {
 	f, id := photoFixture(t)
 	path := "/api/faces/" + id + "/check"

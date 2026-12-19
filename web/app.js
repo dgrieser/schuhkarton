@@ -5057,13 +5057,16 @@
     pending: 0, // how many: leaving the page asks first while there are any
 
     // person: approving the faces of that person only ({ id, name })
-    async open(mode, person = null) {
+    // filtered: an ordered snapshot from a face list. Even an empty
+    // snapshot must never fall back to the general quiz.
+    async open(mode, person = null, filtered = null) {
       if (!Account.need('user')) return;
       this.close(true);
       this.sid++; // answers still on their way from a round before are dropped
       this.busy = false;
       this.mode = mode;
       this.person = mode === 'approve' ? person : null;
+      this.filtered = filtered;
       this.stats = { named: 0, approved: 0, rejected: 0, skipped: 0 };
       const el = (this.el = document.createElement('div'));
       el.className = 'quiz';
@@ -5092,7 +5095,8 @@
       this.sid++;
       removeEventListener('keydown', this.keyFn, true);
       removeEventListener('resize', this.resizeFn);
-      const changed = this.done.length || this.turned;
+      const changed = this.done.length || this.turned || !!this.filtered;
+      this.filtered = null;
       if (!quiet) this.queue.then(() => {
         Quick.refreshFaces(); // also after Undo or closing an empty follow-up round
         if (changed) { scheduleReload(); loadPeople().catch(() => {}); }
@@ -5101,7 +5105,18 @@
       this.turned = false;
     },
 
-    // a new round: the faces the server finds most worth it now
+    async nextBatch() {
+      if (!this.filtered) return api(`/api/faces/quiz?mode=${this.mode}&n=12${this.person ? `&person=${encodeURIComponent(this.person.id)}` : ''}`);
+      const remaining = this.filtered;
+      while (remaining.length && this.filtered === remaining) {
+        const batch = remaining.splice(0, 12);
+        const res = await post(`/api/faces/quiz/list?mode=${this.mode}`, batch);
+        if (res.faces.length) return res; // stale entries may have all gone away
+      }
+      return { faces: [] };
+    },
+
+    // a new round: the filtered selection or the server's best questions
     async round() {
       const body = $('.qz-body', this.el), sid = this.sid;
       this.list = [];
@@ -5111,7 +5126,7 @@
       $('[data-back]', this.el).disabled = true;
       await this.queue; // the answers given first: their faces are not asked again
       if (!this.el || sid !== this.sid) return;
-      const res = await api(`/api/faces/quiz?mode=${this.mode}&n=12${this.person ? `&person=${encodeURIComponent(this.person.id)}` : ''}`).catch((e) => ({ error: e.message }));
+      const res = await this.nextBatch().catch((e) => ({ error: e.message }));
       if (!this.el || sid !== this.sid) return;
       if (res.error) { body.innerHTML = `<div class="empty"><h2>${t('Fehler: {e}', { e: esc(String(res.error).replace(/^\d{3} /, '')) })}</h2></div>`; return; }
       this.list = res.faces || [];
@@ -5709,14 +5724,15 @@
         s.rejected && pl(s.rejected, '{n} abgelehnt', '{n} abgelehnt')].filter(Boolean);
       const admin = Account.can('admin');
       $('.qz-body', this.el).innerHTML = `<div class="qz-end">${icon(none ? 'check' : 'people')}
-        <h2>${none ? (this.mode === 'name' ? t('Keine Gesichter zu benennen') : t('Nichts zu bestätigen')) : t('Runde fertig')}</h2>
+        <h2>${none ? (this.filtered ? t('Auswahl durchgesehen') : this.mode === 'name' ? t('Keine Gesichter zu benennen') : t('Nichts zu bestätigen')) : t('Runde fertig')}</h2>
+        ${this.filtered ? `<p>${t('Noch {n} in der Auswahl', { n: num(this.filtered.length) })}</p>` : ''}
         ${parts.length ? `<p>${parts.join(' · ')}</p>` : ''}
         ${!none && admin ? `<p class="qz-sub">${t('Mit „Neu zuordnen“ lernen die übrigen Gesichter aus den Antworten.')}</p>` : ''}
-        <div class="qz-endacts"><button type="button" class="primary" data-q="again" ${none ? 'disabled' : ''}>${icon('refresh')}<span>${t('Weitere Runde')}</span></button>
+        <div class="qz-endacts"><button type="button" class="primary" data-q="again" ${none || this.filtered?.length === 0 ? 'disabled' : ''}>${icon('refresh')}<span>${t('Weitere Runde')}</span></button>
           ${admin ? `<button type="button" data-q="rematch" ${!none && (s.named || s.approved || s.rejected) ? '' : 'disabled'}>${icon('people')}<span>${t('Neu zuordnen')}</span></button>` : ''}
           <div class="qz-endrow">${reviewBack('end', true)}<button type="button" data-q="close">${icon('check')}<span>${t('Fertig')}</span></button></div></div></div>`;
       this.updateBack();
-      if (!saving) scheduleReload(); // the answers stay undoable (Zurück) until the next round
+      if (!saving && !this.filtered) scheduleReload(); // the answers stay undoable (Zurück) until the next round
     },
 
     async rematch(btn) {
@@ -5783,7 +5799,7 @@
       }
     },
     list: [],
-    // q: { key, order, icon, label, hint, can(), run(), count?() -> Promise<number|null> }
+    // q: { key, order, icon, label, hint, route?, can(), run(), count?() -> Promise<number|null> }
     add(q) { this.list = [...this.list.filter((x) => x.key !== q.key), q].sort((a, b) => a.order - b.order); },
     avail() { return this.list.filter((q) => q.can()); },
     // extra: what comes below the rounds ({ head, entries }): the face jobs on photos and people
@@ -5820,17 +5836,18 @@
       this.bind(tools);
     },
   };
-  Quick.add({ key: 'name', order: 10, icon: 'tag', label: 'Schnell benennen', hint: 'Eine Frage pro Gruppe oder einzelnem Gesicht',
+  Quick.add({ key: 'name', route: 'gesichterbenennen', order: 10, icon: 'tag', label: 'Schnell benennen', hint: 'Eine Frage pro Gruppe oder einzelnem Gesicht',
     can: () => Account.can('user') && faceRec(), run: () => Quiz.open('name') });
-  Quick.add({ key: 'approve', order: 20, icon: 'check', label: 'Schnell bestätigen', hint: 'Jedes erkannte Gesicht einzeln bestätigen oder richtigstellen',
+  Quick.add({ key: 'approve', route: 'gesichterbestaetigen', order: 20, icon: 'check', label: 'Schnell bestätigen', hint: 'Jedes erkannte Gesicht einzeln bestätigen oder richtigstellen',
     can: () => Account.can('user') && faceRec(), run: () => Quiz.open('approve') });
 
   VIEWS.schnell = (view) => {
     const qs = Quick.avail();
     view.dataset.qk = qs.map((q) => q.key).join();
     view.innerHTML = `<div class="head"><div><h1>${t('Schnellrunden')}</h1><div class="sub">${t('Offene Fragen · bis zu 12 pro Runde')}</div></div></div>
-      ${qs.length ? `<div class="qk-list">${qs.map((q) => `<button type="button" class="qk-card" data-qk="${esc(q.key)}">${icon(q.icon)}
-        <span class="qk-text"><b>${esc(t(q.label))}</b><small>${esc(t(q.hint))}</small></span><em class="qk-n" data-qn="${esc(q.key)}"></em>${icon('right')}</button>`).join('')}</div>`
+      ${qs.length ? `<div class="qk-list">${qs.map((q) => `${q.route ? '<div class="cl-card">' : ''}<button type="button" class="${q.route ? 'cl-card-main' : 'qk-card'}" data-qk="${esc(q.key)}">${icon(q.icon)}
+        <span class="qk-text"><b>${esc(t(q.label))}</b><small>${esc(t(q.hint))}</small></span><em class="qk-n" data-qn="${esc(q.key)}"></em>${icon('right')}</button>
+        ${q.route ? `<div class="cl-btns"><a class="btn" href="#/${q.route}">${icon('sliders')}${t('Alle anzeigen und filtern')}</a></div></div>` : ''}`).join('')}</div>`
         : `<div class="empty">${icon('bolt')}<h2>${t('Keine Schnellrunden verfügbar')}</h2><p>${Account.can('user') ? t('Sie kommen mit der Gesichtserkennung.') : t('Schnellrunden gehören zu einem Konto.')}</p></div>`}`;
     for (const b of $$('[data-qk]', view)) b.onclick = () => qs.find((q) => q.key === b.dataset.qk)?.run();
     Quick.refreshFaces();
@@ -5845,7 +5862,7 @@
   window.SK = {
     reviewTab, reviewTrash,
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
-    fmtLong, fmtTime, fmtMonth, thumbURL, largeURL, progressive, warmImage, tileLayer, galleryView,
+    fmtLong, fmtTime, fmtMonth, faceURL, thumbURL, largeURL, progressive, warmImage, tileLayer, galleryView,
     DAMAGE, Quiz, Quick, reviewBack, faceJobs, NAV_PARENT, route: () => route, render, rerender, refreshGallery, galleryPage, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
     fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
   };

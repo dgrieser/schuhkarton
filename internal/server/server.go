@@ -90,6 +90,8 @@ func New(ctx context.Context, o Options) http.Handler {
 	mux.HandleFunc("POST /api/face/{id}/{idx}", s.requireUser(s.labelFace))
 	mux.HandleFunc("POST /api/faces/labels", s.requireUser(s.restoreFaceLabels))
 	mux.HandleFunc("GET /api/faces/quiz", s.requireUser(s.quizFaces))
+	mux.HandleFunc("GET /api/faces/quiz/list", s.requireUser(s.quizReview))
+	mux.HandleFunc("POST /api/faces/quiz/list", s.requireUser(s.quizReview))
 	mux.HandleFunc("POST /api/faces/hints", s.requireUser(s.restoreHints))
 	mux.HandleFunc("POST /api/items/people", s.itemsPeople)
 	mux.HandleFunc("POST /api/items/people/{id}", s.requireUser(s.labelPersonIn))
@@ -772,6 +774,30 @@ func (s *Server) quizFaces(w http.ResponseWriter, r *http.Request) {
 		faces = []gallery.QuizFace{}
 	}
 	s.lib.WarmFrames(faces) // the frames of video faces ready when they come
+	writeJSON(w, r, map[string]any{"faces": faces})
+}
+
+// quizReview lists every question, or rechecks a small filtered round.
+// Only a round needs video frames prepared in advance.
+func (s *Server) quizReview(w http.ResponseWriter, r *http.Request) {
+	var selection []gallery.QuizFace
+	if r.Method == http.MethodPost {
+		if err := readJSON(r, &selection); err != nil || len(selection) == 0 {
+			http.Error(w, "missing face selection", http.StatusBadRequest)
+			return
+		}
+	}
+	faces, err := s.lib.QuizReview(r.URL.Query().Get("mode"), selection)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if selection != nil {
+		s.lib.WarmFrames(faces)
+	}
+	if faces == nil {
+		faces = []gallery.QuizFace{}
+	}
 	writeJSON(w, r, map[string]any{"faces": faces})
 }
 
