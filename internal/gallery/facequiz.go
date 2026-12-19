@@ -131,7 +131,7 @@ func (l *Library) QuizCounts() (name, approve int) {
 				if quizGroupFace(f, label) {
 					groups[p] = true
 				}
-			case quizApproval(it, f, label):
+			case quizApproval(it, f, label, p.Name):
 				approve++
 			}
 		}
@@ -147,8 +147,11 @@ func quizLone(it *Item, f Face, label string) bool {
 	return !f.OK && quizGroupFace(f, label) && clarity(it, f) >= quizLoneClear
 }
 
-func quizApproval(it *Item, f Face, label string) bool {
-	return !it.FacesOK && !f.Cut() && !faceKept(f, approvedLabel(label)) && (f.Emb != nil || f.Emb2 != nil)
+// A rejection leaves the face open for other names. The old assignment
+// can outlive the answer until background grouping catches up.
+func quizApproval(it *Item, f Face, label, name string) bool {
+	return name != "" && !it.FacesOK && !f.Cut() && !faceKept(f, approvedLabel(label)) &&
+		(f.Emb != nil || f.Emb2 != nil) && !rejects(label, name)
 }
 
 // clarity is how easy a face is to recognise: the detector's certainty and
@@ -390,9 +393,8 @@ func (l *Library) quizRankNow(workers int, only string, sample int) ([]quizCand,
 		for i, f := range it.Faces {
 			key := FaceRef{it.ID, i}.key()
 			label := labels[key]
-			if quizKind(it) && quizApproval(it, f, label) {
-				name := personOf[key]
-				if name == "" || (only != "" && name != only) {
+			if name := personOf[key]; quizKind(it) && quizApproval(it, f, label, name) {
+				if only != "" && name != only {
 					continue
 				}
 				cands = append(cands, quizCand{it: it, idx: i, name: name, label: label, emb: f.Emb, raw2: f.Emb2, clear: clarity(it, f)})
@@ -571,7 +573,7 @@ func (l *Library) quizStill(c *quizCand) bool {
 	s := l.people
 	key := FaceRef{c.it.ID, c.idx}.key()
 	label := s.labels[key]
-	if label != c.label || !quizApproval(c.it, c.it.Faces[c.idx], label) {
+	if label != c.label || !quizApproval(c.it, c.it.Faces[c.idx], label, c.name) {
 		return false // answered meanwhile
 	}
 	p := s.byID[s.byFace[key]]

@@ -243,6 +243,52 @@ func TestQuizCounts(t *testing.T) {
 	check(3, 0)
 }
 
+func TestQuizRejectionBeforeRegroup(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "guess.jpg")
+	l.faces = &listFaces{}
+	a, b, guess := byRel(l, "a.jpg"), byRel(l, "b.jpg"), byRel(l, "guess.jpg")
+	a.Faces = []Face{{Emb: []float32{1, 0}}}
+	b.Faces = []Face{{Emb: []float32{0, 1}}}
+	guess.Faces = []Face{{Emb: []float32{1, 0}, Hint: "Anna"}}
+	l.people.labels[FaceRef{a.ID, 0}.key()] = "Anna"
+	l.people.labels[FaceRef{b.ID, 0}.key()] = "Ben"
+	l.recluster()
+	id := l.PersonOf(guess.ID, 0)
+	if p := l.Person(id); p == nil || p.Name != "Anna" {
+		t.Fatal("expected a pending match for Anna")
+	}
+
+	// Keep the previous assignment throughout the next several rounds,
+	// just as when answers arrive faster than background clustering.
+	l.opt.AsyncRegroup = true
+	l.people.clusterMu.Lock()
+	defer l.people.clusterMu.Unlock()
+	check := func(want int) {
+		t.Helper()
+		if _, n := l.QuizCounts(); n != want {
+			t.Errorf("approval count %d, want %d", n, want)
+		}
+		for _, person := range []string{id, ""} {
+			got := must(l.QuizFaces("approve", 12, person))
+			if len(got) != want || (want == 1 && (got[0].Item != guess.ID || got[0].Name != "Anna")) {
+				t.Errorf("person %q: want %d prompts, got %+v", person, want, got)
+			}
+		}
+	}
+	check(1)
+	must(l.RejectFace(guess.ID, 0, "Ben")) // a different name is still possible
+	check(1)
+	undo := must(l.RejectNamed(guess.ID, 0, false))
+	check(0)
+	check(0)
+	if err := l.RestoreFaceLabels(undo); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	must(l.RejectFace(guess.ID, 0, "Anna"))
+	check(0)
+}
+
 // TestQuizApproveAlt: a face to approve comes with the other named person it
 // is most alike, never one it was said not to be.
 func TestQuizApproveAlt(t *testing.T) {
