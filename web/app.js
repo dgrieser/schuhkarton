@@ -5051,6 +5051,10 @@
   addEventListener('focus', checkOpened);
   document.addEventListener('visibilitychange', checkOpened);
 
+  // Use the same rounded, bounded percentage on cards, filters and in the
+  // wizard. Fused similarity can fall just outside the unit interval.
+  const facePercent = (score) => score == null ? null : clamp(Math.round(score * 100), 0, 100);
+  const scoreText = (score) => score == null ? '—' : `${num(facePercent(score))} %`;
   const Quiz = {
     el: null, mode: 'name', list: [], i: 0, done: [], stats: null, busy: false, sid: 0,
     queue: Promise.resolve(), // the answers on their way, one after another
@@ -5059,7 +5063,7 @@
     // person: approving the faces of that person only ({ id, name })
     // filtered: an ordered snapshot from a face list. Even an empty
     // snapshot must never fall back to the general quiz.
-    async open(mode, person = null, filtered = null) {
+    async open(mode, person = null, filtered = null, continuous = false) {
       if (!Account.need('user')) return;
       this.close(true);
       this.sid++; // answers still on their way from a round before are dropped
@@ -5067,12 +5071,13 @@
       this.mode = mode;
       this.person = mode === 'approve' ? person : null;
       this.filtered = filtered;
+      this.continuous = continuous;
       this.stats = { named: 0, approved: 0, rejected: 0, skipped: 0 };
       const el = (this.el = document.createElement('div'));
       el.className = 'quiz';
       el.skTrash = (gone) => this.removeTrashed(gone);
       layer(el, () => this.close());
-      el.innerHTML = `<div class="qz-top">${reviewBack('header', true)}<b>${mode === 'name' ? t('Schnell benennen') : t('Schnell bestätigen')}${this.person ? `: ${esc(this.person.name)}` : ''}</b><span class="qz-prog"></span>${Busy.mark()}
+      el.innerHTML = `<div class="qz-top">${reviewBack('header', true)}<b>${continuous ? t(mode === 'name' ? 'Benennen' : 'Bestätigen') : mode === 'name' ? t('Schnell benennen') : t('Schnell bestätigen')}${this.person ? `: ${esc(this.person.name)}` : ''}</b><span class="qz-prog"></span>${Busy.mark()}
         <button type="button" class="btn ghost icon qz-x" data-q="close" title="${t('Schließen')} (Esc)">${icon('x')}</button></div>
         <div class="qz-body">${loading()}</div>`;
       document.body.appendChild(el);
@@ -5109,8 +5114,9 @@
       if (!this.filtered) return api(`/api/faces/quiz?mode=${this.mode}&n=12${this.person ? `&person=${encodeURIComponent(this.person.id)}` : ''}`);
       const remaining = this.filtered;
       while (remaining.length && this.filtered === remaining) {
-        const batch = remaining.splice(0, 12);
+        const batch = remaining.slice(0, this.continuous ? 24 : 12);
         const res = await post(`/api/faces/quiz/list?mode=${this.mode}`, batch);
+        remaining.splice(0, batch.length);
         if (res.faces.length) return res; // stale entries may have all gone away
       }
       return { faces: [] };
@@ -5135,7 +5141,33 @@
       this.show();
     },
 
+    // Append short, freshly checked batches to one continuous history.
+    // Back and the progress indicator span the entire filtered selection.
+    async extend() {
+      const sid = this.sid, body = $('.qz-body', this.el);
+      this.busy = true;
+      body.innerHTML = loading();
+      await this.queue;
+      if (sid !== this.sid) return;
+      const res = await this.nextBatch().catch((e) => ({ error: e.message }));
+      if (sid !== this.sid) return;
+      this.busy = false;
+      if (res.error) {
+        body.innerHTML = `<div class="empty"><p>${esc(t('Nicht erreichbar'))}</p><button class="btn" data-retry>${t('Erneut versuchen')}</button></div>`;
+        $('[data-retry]', body).onclick = () => this.extend();
+        return;
+      }
+      this.list.push(...res.faces);
+      this.show();
+    },
+
+    progress() {
+      const total = this.list.length + (this.continuous ? this.filtered.length : 0);
+      $('.qz-prog', this.el).textContent = `${num(this.i + 1)} / ${num(total)}`;
+    },
+
     removeTrashed(gone) {
+      if (this.filtered) this.filtered = this.filtered.filter((f) => !gone.has(f.item));
       const current = this.list[this.i];
       if (!this.list.some((f) => gone.has(f.item))) return false;
       this.i -= this.list.slice(0, this.i).filter((f) => gone.has(f.item)).length;
@@ -5145,7 +5177,7 @@
       this.updateBack();
       if (!current) return false;
       if (gone.has(current.item)) { this.show(); return true; }
-      $('.qz-prog', this.el).textContent = `${this.i + 1} / ${this.list.length}`;
+      this.progress();
       return false;
     },
 
@@ -5153,15 +5185,17 @@
       const f = this.list[this.i];
       this.stopVideo(); // the face before played its video
       for (const v of $$('video.qz-still', this.el)) releaseVideo(v);
+      if (!f && this.continuous && this.filtered.length) { this.extend(); return; }
       if (!f) { this.finish(); return; }
-      $('.qz-prog', this.el).textContent = `${this.i + 1} / ${this.list.length}`;
+      this.progress();
       const body = $('.qz-body', this.el);
       const info = this.mode === 'name'
         ? `<div class="qz-q">${t('Wer ist das?')}</div><div class="qz-sub">${f.photos > 1 ? t('Gilt für die ganze Gruppe ({n}), noch nicht bestätigt', { n: pl(f.photos, '{n} Foto', '{n} Fotos') }) : ''}</div>`
         : `<div class="qz-q">${t('Ist das {name}?', { name: `<b>${esc(f.name)}</b>` })}</div>`;
       const it = S.byId.get(f.item);
       const when = [it && fmtLong(it.t), it && !it.ap && fmtTime(it.t), it?.p, f.video && `${t('Video')} ${fmtDur(f.t || 0)}`].filter(Boolean).map(esc).join(' · ');
-      body.innerHTML = `<div class="qz-crop"><div class="qz-pan"><img alt="" draggable="false"><div class="qz-box"></div></div>${when ? `<div class="qz-when">${when}</div>` : ''}
+      body.innerHTML = `<div class="qz-crop"><div class="qz-pan"><img alt="" draggable="false"><div class="qz-box"></div></div><div class="qz-when">${when}
+          <div class="qz-scores"><span>${t('Erkennung')} <b>${scoreText(f.detection)}</b></span><span>${t('Ähnlichkeit')} <b>${scoreText(f.match)}</b></span></div></div>
         ${reviewTab(f.item)}
         <button type="button" class="qz-play" data-q="play" ${f.video ? '' : 'disabled'} title="${t('Video ab hier abspielen')} (P)">${icon('play')}</button>
         <button type="button" class="qz-zoom" data-q="zoom"></button></div>${info}<div class="qz-acts"></div>`;
@@ -5261,7 +5295,7 @@
       this.turned = true; // the gallery shows the turned photo once the round is closed
       if (!r.found) { toast(t('Gedreht: dort jetzt kein Gesicht mehr gefunden')); this.stats.skipped++; this.next(); return; }
       this.suggs?.delete(`${f.item}/${f.idx}`); // the face looks different now
-      Object.assign(f, r.face); // found again, maybe under another number
+      Object.assign(f, { detection: null, match: null }, r.face); // found again, maybe under another number
       this.suggs?.delete(`${f.item}/${f.idx}`);
       this.show();
     },
@@ -5724,11 +5758,11 @@
         s.rejected && pl(s.rejected, '{n} abgelehnt', '{n} abgelehnt')].filter(Boolean);
       const admin = Account.can('admin');
       $('.qz-body', this.el).innerHTML = `<div class="qz-end">${icon(none ? 'check' : 'people')}
-        <h2>${none ? (this.filtered ? t('Auswahl durchgesehen') : this.mode === 'name' ? t('Keine Gesichter zu benennen') : t('Nichts zu bestätigen')) : t('Runde fertig')}</h2>
-        ${this.filtered ? `<p>${t('Noch {n} in der Auswahl', { n: num(this.filtered.length) })}</p>` : ''}
+        <h2>${this.continuous ? t('Auswahl durchgesehen') : none ? (this.filtered ? t('Auswahl durchgesehen') : this.mode === 'name' ? t('Keine Gesichter zu benennen') : t('Nichts zu bestätigen')) : t('Runde fertig')}</h2>
+        ${this.filtered && !this.continuous ? `<p>${t('Noch {n} in der Auswahl', { n: num(this.filtered.length) })}</p>` : ''}
         ${parts.length ? `<p>${parts.join(' · ')}</p>` : ''}
         ${!none && admin ? `<p class="qz-sub">${t('Mit „Neu zuordnen“ lernen die übrigen Gesichter aus den Antworten.')}</p>` : ''}
-        <div class="qz-endacts"><button type="button" class="primary" data-q="again" ${none || this.filtered?.length === 0 ? 'disabled' : ''}>${icon('refresh')}<span>${t('Weitere Runde')}</span></button>
+        <div class="qz-endacts">${this.continuous ? '' : `<button type="button" class="primary" data-q="again" ${none || this.filtered?.length === 0 ? 'disabled' : ''}>${icon('refresh')}<span>${t('Weitere Runde')}</span></button>`}
           ${admin ? `<button type="button" data-q="rematch" ${!none && (s.named || s.approved || s.rejected) ? '' : 'disabled'}>${icon('people')}<span>${t('Neu zuordnen')}</span></button>` : ''}
           <div class="qz-endrow">${reviewBack('end', true)}<button type="button" data-q="close">${icon('check')}<span>${t('Fertig')}</span></button></div></div></div>`;
       this.updateBack();
@@ -5860,7 +5894,7 @@
   };
 
   window.SK = {
-    reviewTab, reviewTrash,
+    reviewTab, reviewTrash, facePercent, scoreText,
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, faceURL, thumbURL, largeURL, progressive, warmImage, tileLayer, galleryView,
     DAMAGE, Quiz, Quick, reviewBack, faceJobs, NAV_PARENT, route: () => route, render, rerender, refreshGallery, galleryPage, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,

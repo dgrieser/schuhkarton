@@ -61,6 +61,7 @@
       const n = C.counts[b.dataset.ctab];
       $('em', b).textContent = n ? num(n) : '';
     }
+    revealTab();
   }
   // counted here (a decision, its undo): the server's counts asked for before are older
   let counted = 0, statusRequest;
@@ -93,9 +94,32 @@
   // place names from positions (geo.go): their own page, without a count (most differences are fine)
   const geoOn = () => !!S.config?.geo && S.config.geo !== 'off';
   SK.NAV_PARENT.ortegps = 'aufraeumen';
-  const tabs = (cur) => `<nav class="cl-tabs" aria-label="${esc(t('Aufräumen'))}"><a href="#/aufraeumen" class="${cur === 'all' ? 'on' : ''}">${icon('broom')}<span>${esc(t('Übersicht'))}</span></a>${TABS.concat(faceTabs()).map(([k, r, title, ic]) =>
+  // Every loading state and repaint replaces the strip. Keep the active
+  // link in sight without scrolling the document or moving the grid.
+  function revealTab() {
+    const active = $('#view .cl-tabs .on');
+    if (!active) return;
+    const bar = active.parentElement;
+    const link = active.getBoundingClientRect(), box = bar.getBoundingClientRect();
+    if (link.left < box.left || link.right > box.right)
+      bar.scrollLeft += link.left - box.left - Math.max(0, (box.width - link.width) / 2);
+  }
+  addEventListener('resize', revealTab);
+  function tabs(cur) {
+    const left = $('#view .cl-tabs')?.scrollLeft || 0;
+    queueMicrotask(() => {
+      const bar = $('#view .cl-tabs');
+      if (bar) bar.scrollLeft = left;
+      revealTab();
+    });
+    return `<nav class="cl-tabs" aria-label="${esc(t('Aufräumen'))}"><a href="#/aufraeumen" class="${cur === 'all' ? 'on' : ''}">${icon('broom')}<span>${esc(t('Übersicht'))}</span></a>${TABS.concat(faceTabs()).map(([k, r, title, ic]) =>
     `<a href="#/${r}" data-ctab="${k}" class="${cur === k ? 'on' : ''}">${icon(ic)}<span>${esc(t(title))}</span><em>${C.counts[k] ? num(C.counts[k]) : ''}</em></a>`).join('')}${geoOn()
     ? `<a href="#/ortegps" class="${cur === 'geo' ? 'on' : ''}">${icon('pin')}<span>${esc(t('Orte aus GPS'))}</span><em></em></a>` : ''}</nav>`;
+  }
+  const reviewButtons = (quick) => `<div class="cl-review">
+    <button class="btn" data-steps title="${esc(t('Alle der Reihe nach entscheiden'))}">${icon('right')}<span>${esc(t('Schritt für Schritt'))}</span></button>
+    <button class="btn primary" data-round title="${esc(t('Ein Dutzend auf einmal'))}">${icon('bolt')}<span>${esc(t(quick))}</span></button>
+  </div>`;
   const onlyAdmins = (view, title) => {
     view.innerHTML = `<div class="empty">${icon('broom')}<h2>${esc(t(title))}</h2><p>${esc(t('Nur für Admins.'))}</p></div>`;
   };
@@ -157,19 +181,63 @@
     }
   };
 
+  function bulkFaces(mode, selection, root) {
+    const naming = mode === 'name', n = selection.length;
+    const counts = new Map();
+    for (const f of selection) if (f.name) counts.set(f.name, (counts.get(f.name) || 0) + 1);
+    const names = [...new Set(S.people.map((p) => p.name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const title = naming ? t('Auswahl gemeinsam benennen?') : t('Zuordnungen bestätigen?');
+    const dlg = ui.dialog(title, naming ? `<div class="event-form">
+      <b>${esc(SK.pl(n, 'Dieses Gesicht erhält den eingegebenen Namen.', 'Alle {n} angezeigten Gesichter erhalten denselben Namen.'))}</b>
+      <label>${t('Name')}<input class="filter-in" list="fr-names" autocomplete="off" placeholder="${t('Name eingeben …')}"></label>
+      <datalist id="fr-names">${names.map((name) => `<option value="${esc(name)}">`).join('')}</datalist>
+      ${selection.some((f) => f.group > 1) ? `<p class="adm-text">${t('Weitere Gesichter der Gruppen erhalten diesen Namen als unbestätigten Vorschlag.')}</p>` : ''}
+    </div>` : `<p class="adm-text">${esc(SK.pl(n, 'Der vorgeschlagene Name wird für dieses Gesicht bestätigt.', 'Für alle {n} angezeigten Gesichter wird der jeweils vorgeschlagene Name bestätigt.'))}</p>
+      <div class="fr-names">${[...counts].map(([name, count]) => `<div><b>${esc(name)}</b><span>${num(count)}</span></div>`).join('')}</div>`);
+    dlg.el.classList.add('fr-confirm');
+    dlg.foot.innerHTML = `<button class="btn" data-x>${t('Abbrechen')}</button><span class="grow"></span>
+      <button class="btn primary" data-apply>${t(naming ? 'Alle benennen' : 'Alle bestätigen')}</button>`;
+    const input = $('input', dlg.body), apply = $('[data-apply]', dlg.foot);
+    if (input) {
+      input.oninput = () => {
+        const name = input.value.trim();
+        apply.disabled = !name || name === '-' || name === '~' || name.startsWith('!');
+      };
+      input.oninput();
+      input.focus();
+    } else $('[data-x]', dlg.foot).focus();
+    apply.onclick = async () => {
+      if (apply.disabled) return;
+      if (!root.isConnected) { dlg.close(); toast(t('Die Auswahl hat sich geändert. Bitte erneut prüfen.')); return; }
+      apply.disabled = true;
+      if (input) input.disabled = true;
+      for (const b of $$('.fr-bar button', root)) b.disabled = true;
+      try {
+        const result = await SK.post('/api/faces/quiz/apply', { mode, faces: selection, name: input?.value.trim() || '' });
+        toast(SK.pl(result.n, naming ? '{n} Gesicht benannt' : '{n} Gesicht bestätigt', naming ? '{n} Gesichter benannt' : '{n} Gesichter bestätigt'));
+        SK.loadPeople().catch(() => {});
+        SK.loadItems(true).catch(() => {});
+      } catch (e) {
+        toast(e.message.startsWith('409 ') ? t('Die Auswahl hat sich geändert. Bitte erneut prüfen.') : t('Nicht gespeichert: {e}', { e: e.message }));
+      } finally {
+        if (dlg.el.isConnected) dlg.close();
+        if (root.isConnected) SK.rerender();
+      }
+    };
+  }
+
   // Face review lists keep their filters across the gallery reload after a
   // round. A click starts there and wraps once through that same selection.
-  const decimal = new Intl.NumberFormat(SK.LANG, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const scoreText = (key, value) => value == null ? '—' : key === 'detection' ? `${num(Math.round(value * 100))} %` : decimal.format(value);
+  const { facePercent, scoreText } = SK;
   function scoreOptions(key) {
-    const cuts = key === 'detection' ? [.8, .9, .95, .99] : [.3, .4, .5, .6, .7, .8, .9];
-    return [['', t('Alle')], ...['<', '≥'].flatMap((op) => cuts.map((n) => [op + n, op + ' ' + scoreText(key, n)])), ['missing', t('Ohne Wert')]];
+    const cuts = key === 'detection' ? [70, 80, 90, 95, 99] : [20, 30, 40, 50, 60, 70, 80, 90];
+    return [['', t('Alle')], ...['<', '≥'].flatMap((op) => cuts.map((n) => [op + n, op + ' ' + scoreText(n / 100)])), ['missing', t('Ohne Wert')]];
   }
   function within(value, filter) {
     if (!filter) return true;
     if (filter === 'missing') return value == null;
     if (value == null) return false;
-    value = Math.round(value * 100) / 100; // same precision as the card
+    value = facePercent(value);
     const cut = Number(filter.slice(1));
     return filter[0] === '<' ? value < cut : value >= cut;
   }
@@ -183,8 +251,6 @@
         <div class="head"><div><h1>${esc(t(title))}</h1><div class="sub">${esc(t(q.hint))}</div></div></div>
         <section class="fr-list">${SK.loading()}</section>`;
       const root = $('.fr-list', view);
-      const active = $('.cl-tabs .on', view);
-      if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       let faces;
       try {
         ({ faces } = await api(`/api/faces/quiz/list?mode=${q.key}`));
@@ -221,10 +287,13 @@
           ${select('order', 'Sortieren', [['', t('Standard')], ['detection', detection + ' ↑'], ['-detection', detection + ' ↓'], ['match', match + ' ↑'], ['-match', match + ' ↓']])}
           <button type="reset" class="btn ghost">${icon('refresh')}${t('Zurücksetzen')}</button>
         </form>
-        <div class="fr-bar"><strong aria-live="polite"></strong><button class="btn primary" data-round>${icon('bolt')}${esc(t(q.label))}</button></div>
+        <div class="fr-bar"><strong aria-live="polite"></strong>
+          <button class="btn" data-bulk disabled>${icon(naming ? 'tag' : 'check')}${t(naming ? 'Alle benennen' : 'Alle bestätigen')}</button>
+          ${reviewButtons(q.label)}</div>
         <p class="cl-note">${icon('info')}${esc(t(naming ? 'Erkennung des gezeigten Gesichts und Ähnlichkeit mit der eigenen Gruppe. Einzelgesichter haben keinen Gruppenwert.' : 'Erkennung des Gesichts und Ähnlichkeit mit bestätigten Gesichtern der Person. Die Ähnlichkeit ist keine Wahrscheinlichkeit.'))}</p>
         <div class="fr-results"></div>`;
-      const form = $('form', root), start = $('[data-round]', root), results = $('.fr-results', root);
+      const form = $('form', root), results = $('.fr-results', root);
+      const start = $('[data-round]', root), steps = $('[data-steps]', root), bulk = $('[data-bulk]', root);
       for (const field of form.elements) {
         if (filters[field.name]) {
           field.value = filters[field.name];
@@ -236,8 +305,8 @@
         <span class="cl-pic"><img loading="lazy" decoding="async" alt="" src="${esc(SK.faceURL(f.item, f.idx, f.v))}">${f.video ? icon('play') : ''}</span>
         <b>${esc(label(f))}</b>
         ${naming && f.person ? `<span>${SK.pl(f.photos, '{n} Foto', '{n} Fotos')}</span>` : ''}
-        <span>${detection}<em>${scoreText('detection', f.detection)}</em></span>
-        <span>${match}<em>${scoreText('match', f.match)}</em></span></button>`;
+        <span>${detection}<em>${scoreText(f.detection)}</em></span>
+        <span>${match}<em>${scoreText(f.match)}</em></span></button>`;
       const draw = () => {
         filters = Object.fromEntries(new FormData(form));
         const { query, person, detection, match, order } = filters;
@@ -253,14 +322,19 @@
           shown.sort((a, b) => (a[key] == null) - (b[key] == null) || direction * (a[key] - b[key]));
         }
         $('strong', root).textContent = t('{n} von {total}', { n: num(shown.length), total: num(faces.length) });
-        start.disabled = !shown.length;
+        steps.disabled = start.disabled = !shown.length;
+        const filtered = !!(needle || person || detection || match);
+        bulk.disabled = !filtered || !shown.length;
+        bulk.title = filtered ? '' : t('Zuerst mindestens einen Filter setzen');
         results.innerHTML = shown.length ? `<div class="cl-grid">${shown.map(card).join('')}</div>` : `<div class="empty">${t('Keine Treffer')}</div>`;
       };
-      const run = (i) => SK.Quiz.open(q.key, null, shown.slice(i).concat(shown.slice(0, i)));
-      start.onclick = () => run(0);
+      const run = (i, continuous) => SK.Quiz.open(q.key, null, shown.slice(i).concat(shown.slice(0, i)), continuous);
+      start.onclick = () => run(0, false);
+      steps.onclick = () => run(0, true);
+      bulk.onclick = () => { if (!bulk.disabled) bulkFaces(q.key, shown, root); };
       results.onclick = (e) => {
         const card = e.target.closest('[data-i]');
-        if (card) run(+card.dataset.i);
+        if (card) run(+card.dataset.i, true);
       };
       form.onsubmit = (e) => e.preventDefault();
       form.oninput = draw;
@@ -392,8 +466,7 @@
       const paint = (items, st) => {
         const hint = kind === 'small' && st ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : t(d.hint);
         view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
-            <div class="tools">${items.length ? `<button class="btn" data-steps title="${esc(t('Alle der Reihe nach entscheiden'))}">${icon('right')}<span>${esc(t('Schritt für Schritt'))}</span></button>
-              <button class="btn primary" data-round title="${esc(t('Ein Dutzend auf einmal'))}">${icon('bolt')}<span>${esc(t('Schnell prüfen'))}</span></button>` : ''}</div></div>
+            ${items.length ? reviewButtons('Schnell prüfen') : ''}</div>
           ${kind === 'orient' || kind === 'docs' ? checkLine(st) : ''}
           ${kind === 'docs' && st && !st.docs ? `<p class="cl-note">${icon('info')}<span>${esc(t('Es sind keine Dokumenten-Ordner eingestellt.'))}</span></p>` : ''}
           ${items.length ? `<div class="cl-grid">${items.map((c, i) => `<button type="button" class="cl-th" data-i="${i}" title="${esc(c.name)}">

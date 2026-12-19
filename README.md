@@ -121,9 +121,16 @@ or another one.
   or unnamed group, detector confidence (*Erkennung*) and similarity
   (*Ähnlichkeit*). Similarity compares a face with approved examples of the
   proposed person or, for unnamed groups, with the group centre. It measures
-  resemblance. A dash means no comparable score is available. Start a round
-  from the first result or tap a face to start there. *Weitere Runde* stays
-  within the selection and works through it in batches of up to twelve.
+  resemblance. Both scores use percentages in the filters, lists and wizards.
+  A dash means no comparable score is available. *Schritt für Schritt* goes
+  through the entire selection. Tap a face to start there and wrap around.
+  *Weitere Runde* in a quick review stays within the selection and shows
+  up to twelve questions at a time.
+  Apply a filter to enable *Alle bestätigen* or *Alle benennen*. The first
+  confirms each proposed name. The second gives every selected face the
+  same name and suggests it to the other faces of each unnamed group.
+  Check the selection in the confirmation dialog. The history lets you
+  undo the entire edit at once.
   A named person's page also has a *Spitzname* (nickname) and an *Art*:
   männlich, weiblich, Hund, Katze, Pferd, Vogel or another animal. With
   image descriptions on, the description model guesses the *Art* from the
