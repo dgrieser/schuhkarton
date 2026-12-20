@@ -488,11 +488,12 @@ a review and continuing with another quick round all use the filtered list.
   leaves the decision open.
 
   The list also compares cached image fingerprints, scene tags and
-  confirmed faces with dated photos in the folder. A matching file day
-  can support a weaker visual match. Two numbered photos up to 100
-  numbers away on either side can suggest a day if both and the file
-  modification date agree. These checks use local data. The file clock
-  may reflect when a copy or screenshot was saved.
+  confirmed faces with photos dated by capture metadata or a manual edit.
+  A filename can date an export or collage, so it only suggests a date for
+  that file itself. Two numbered photos from the same camera up to 100
+  numbers away on either side can suggest a day if they agree. File
+  modification times never influence these comparisons. The manual check
+  offers the file modification date only when no other date is available.
 
   **Vorschläge prüfen** opens the same checks as **Bearbeiten → Datum
   prüfen** on a single photo. Admins can check a photographed print even
@@ -532,9 +533,9 @@ a review and continuing with another quick round all use the filtered list.
   document-only OCR setups and leaves full-photo OCR settings unchanged.
   The review prefers day/month/year for ambiguous dates, checks calendar
   bounds and shows conflicting readings. Correct the fields before confirming.
-  For stamps without a time, the picker suggests the local modification
-  time from the file index, or noon if unavailable. This is a starting
-  value, not evidence of the original capture time.
+  For suggestions without a time, the picker first looks for a clock on
+  the same day, then an estimated time of day. The local file modification
+  time and finally noon are editable fallbacks.
 
 ## Events in Memories
 

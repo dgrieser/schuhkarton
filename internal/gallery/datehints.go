@@ -40,11 +40,10 @@ type datePhoto struct {
 	faces    []datedFace
 }
 type dateIndex struct {
-	folders  map[string][]*datePhoto
-	people   map[string][]*datePhoto
-	terms    map[string]*dateTerm
-	unseen   float64
-	modified map[int64]int
+	folders map[string][]*datePhoto
+	people  map[string][]*datePhoto
+	terms   map[string]*dateTerm
+	unseen  float64
 }
 
 func (idx *dateIndex) photo(l *Library, it *Item) *datePhoto {
@@ -100,7 +99,7 @@ func (idx *dateIndex) photo(l *Library, it *Item) *datePhoto {
 }
 
 func (l *Library) dateIndex(items []*Item) *dateIndex {
-	idx := &dateIndex{folders: map[string][]*datePhoto{}, people: map[string][]*datePhoto{}, terms: map[string]*dateTerm{}, modified: map[int64]int{}}
+	idx := &dateIndex{folders: map[string][]*datePhoto{}, people: map[string][]*datePhoto{}, terms: map[string]*dateTerm{}}
 	now := time.Now()
 	tomorrow := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC).Unix()
 	n := 0
@@ -108,23 +107,12 @@ func (l *Library) dateIndex(items []*Item) *dateIndex {
 		if it.Kind != Photo || it.LivePhoto != "" || it.Category != "" {
 			continue
 		}
-		idx.modified[it.MTime]++
-		// Never chain estimates. An imported file's mtime or a date-only
-		// filename with placeholder noon is not a camera clock.
-		if it.Taken == 0 || it.Taken >= tomorrow || it.TakenSrc == "exif" && resetClock(it.Taken) {
+		// File and folder dates can describe a later export or collage.
+		// Only capture metadata and explicit edits may date another photo.
+		if it.Taken == 0 || it.Taken >= tomorrow {
 			continue
 		}
-		switch it.TakenSrc {
-		case "exif":
-			if it.MetaTaken != it.Taken {
-				continue
-			}
-		case "name":
-			if !reNameFull.MatchString(path.Base(it.Rel)) || it.Taken%86400 == 43200 {
-				continue
-			}
-		case "edit":
-		default:
+		if it.TakenSrc != "edit" && (it.TakenSrc != "exif" || it.MetaTaken != it.Taken || resetClock(it.Taken)) {
 			continue
 		}
 		p := idx.photo(l, it)
@@ -274,26 +262,16 @@ func (idx *dateIndex) faceYear(p *datePhoto) DateHint {
 	return result
 }
 
-// Do not treat a batch copy timestamp as corroborating a reference clock.
-func (idx *dateIndex) closeClock(it, ref *Item) bool {
-	mt := fileWall(it)
-	return mt != 0 && idx.modified[it.MTime] == 1 && sameDay(mt, ref.Taken) && math.Abs(float64(mt-ref.Taken)) <= 1800
-}
-
-// sceneHints only admits very close frames or corroborated scene matches.
-// A conflicting file day within the folder month vetoes automatic suggestions.
+// A file modification time must neither support nor veto a scene match.
 // Manual checks can also find a copy in another folder (e.g. a scanned print).
 func (l *Library) sceneHints(idx *dateIndex, p *datePhoto, manual bool) []DateHint {
 	it := p.it
-	base := it.Taken
-	if it.TakenSrc == SrcNumber {
-		base = it.dateBase
+	base, src := it.Taken, it.TakenSrc
+	if src == SrcNumber {
+		base, src = it.dateBase, it.dateBaseSrc
 	}
 	date := time.Unix(base, 0).UTC()
-	mt := fileWall(it)
-	file := time.Unix(mt, 0).UTC()
-	checkFile := mt != 0 && file.Year() == date.Year() && file.Month() == date.Month()
-	var best, second, frame sceneMatch
+	var best, frame sceneMatch
 	var lower, upper *Item
 	prefix, num, number := p.prefix, p.number, p.numbered
 	lo, hi := num-101, num+101
@@ -304,19 +282,17 @@ func (l *Library) sceneHints(idx *dateIndex, p *datePhoto, manual bool) []DateHi
 			continue
 		}
 		tm := time.Unix(b.Taken, 0).UTC()
-		if !manual && (tm.Year() != date.Year() || !it.dateYearOnly && tm.Month() != date.Month()) {
+		if !manual && src == "folder" && (tm.Year() != date.Year() || !it.dateYearOnly && tm.Month() != date.Month()) {
 			continue
 		}
 		m := matchScene(p, q)
 		if m.score > best.score {
-			second, best = best, m
-		} else if m.score > second.score {
-			second = m
+			best = m
 		}
 		if m.distance < 18 && (frame.it == nil || m.distance < frame.distance) {
 			frame = m
 		}
-		if !number || b.TakenSrc == "name" || it.Model != "" && b.Model != "" && (it.Model != b.Model || it.Make != b.Make) {
+		if !number || it.Model != "" && b.Model != "" && (it.Model != b.Model || it.Make != b.Make) {
 			continue
 		}
 		pre, n, ok := q.prefix, q.number, q.numbered
@@ -352,18 +328,12 @@ func (l *Library) sceneHints(idx *dateIndex, p *datePhoto, manual bool) []DateHi
 			}
 		}
 	}
-	if best.it != nil {
-		b := best.it
-		close := idx.closeClock(it, b)
-		similar := best.tags >= .4 || best.distance < 22 || best.face >= .7 && best.tags >= .22
-		daySupport := mt != 0 && sameDay(mt, b.Taken) && similar && (best.score >= .65 || second.score > .5 && sameDay(second.it.Taken, mt))
-		if !(best.score >= 1.25 || best.score >= .65 && close || daySupport) {
-			best = sceneMatch{}
-		}
+	if best.score < 1.25 || best.distance >= 22 && best.tags < .22 {
+		best = sceneMatch{} // even a near-identical face needs visual context
 	}
 	conflict := frame.it != nil && best.it != nil && !sameDay(frame.it.Taken, best.it.Taken)
 	for _, m := range []sceneMatch{frame, best} {
-		if m.it == nil || !manual && (conflict || checkFile && !sameDay(mt, m.it.Taken)) {
+		if m.it == nil || !manual && conflict {
 			continue
 		}
 		if slices.ContainsFunc(out, func(h DateHint) bool { return len(h.Refs) > 0 && h.Refs[0] == m.it.ID }) {
@@ -373,10 +343,10 @@ func (l *Library) sceneHints(idx *dateIndex, p *datePhoto, manual bool) []DateHi
 		if m.distance < 18 {
 			source = "frame"
 		}
-		clock := !conflict && idx.closeClock(it, m.it)
-		out = append(out, DateHint{Source: source, Taken: m.it.Taken, Clock: clock, Refs: []string{m.it.ID}})
+		out = append(out, DateHint{Source: source, Taken: m.it.Taken, Refs: []string{m.it.ID}})
 	}
-	if mt != 0 && lower != nil && upper != nil && lower.Taken <= upper.Taken && sameDay(lower.Taken, upper.Taken) && sameDay(lower.Taken, mt) && lower.Make == upper.Make && lower.Model == upper.Model {
+	if lower != nil && upper != nil && lower.Taken <= upper.Taken && sameDay(lower.Taken, upper.Taken) &&
+		lower.Model != "" && lower.Make == upper.Make && lower.Model == upper.Model {
 		out = append(out, DateHint{Source: "sequence", Taken: lower.Taken, Refs: []string{lower.ID, upper.ID}})
 	}
 	return out
@@ -421,8 +391,11 @@ func (l *Library) DateChecks(it *Item) ([]DateHint, bool) {
 	if y, m, _, _ := l.folderInfo(it.Root, it.Album); y != 0 {
 		hints = append(hints, DateHint{Source: "folder", Year: y, Month: m})
 	}
-	if t := fileWall(it); t != 0 {
+	hints = l.withDateReading(it, hints)
+	if t := fileWall(it); t != 0 && it.TakenSrc == "mtime" && !slices.ContainsFunc(hints, func(h DateHint) bool {
+		return h.Taken != 0 || h.Year != 0
+	}) {
 		hints = append(hints, DateHint{Source: "mtime", Taken: t, Clock: true})
 	}
-	return l.withDateReading(it, hints), l.stampJob.client != nil || l.OCRApplies(it)
+	return hints, l.stampJob.client != nil || l.OCRApplies(it)
 }
