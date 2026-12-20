@@ -324,14 +324,15 @@ type CleanupItem struct {
 	NearSame bool   `json:"nearSame,omitempty"`
 	// dates: the date and source left after rejecting the suggestion.
 	// ModTime is the file's local clock, never a change to the suggested day.
-	Base        int64  `json:"base,omitempty"`
-	BaseSrc     string `json:"baseSrc,omitempty"`
-	ModTime     string `json:"modTime,omitempty"`
-	Stamp       int64  `json:"stamp,omitempty"`
-	Clock       bool   `json:"clock,omitempty"`
-	Alternative int64  `json:"alternative,omitempty"`
-	AltClock    bool   `json:"altClock,omitempty"`
-	Agreed      bool   `json:"agreed,omitempty"`
+	Base        int64      `json:"base,omitempty"`
+	BaseSrc     string     `json:"baseSrc,omitempty"`
+	ModTime     string     `json:"modTime,omitempty"`
+	Stamp       int64      `json:"stamp,omitempty"`
+	Clock       bool       `json:"clock,omitempty"`
+	Alternative int64      `json:"alternative,omitempty"`
+	AltClock    bool       `json:"altClock,omitempty"`
+	Agreed      bool       `json:"agreed,omitempty"`
+	Hints       []DateHint `json:"hints,omitempty"`
 }
 
 // orientSure: a turn the model is less sure of is not suggested.
@@ -486,6 +487,12 @@ func (l *Library) CheckOn() bool { return l.checkJob.client != nil }
 
 // CleanupList returns the files of one kind of cleanup, newest first.
 func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
+	return l.cleanupList(kind, true)
+}
+
+// Counts only need to know whether a prompt exists. Skip the optional
+// alternatives, especially cross-folder face comparisons, for those calls.
+func (l *Library) cleanupList(kind string, alternatives bool) ([]CleanupItem, error) {
 	if !slices.Contains(CleanupKinds, kind) {
 		return nil, fmt.Errorf("unknown kind %q", kind)
 	}
@@ -494,8 +501,8 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 	add := func(it *Item, c CleanupItem) {
 		c.ID, c.W, c.H, c.Size = it.ID, it.W, it.H, it.Size
 		c.Name, c.Album, c.Taken, c.Root = path.Base(it.Rel), it.Album, it.Taken, l.opt.Roots[it.Root].Name
-		if c.Stamp != 0 {
-			c.Taken = c.Stamp
+		if len(c.Hints) > 0 {
+			c.Taken = c.Hints[0].Taken
 		}
 		if kind == CleanDates {
 			c.Base, c.BaseSrc = it.Taken, it.TakenSrc
@@ -517,24 +524,44 @@ func (l *Library) CleanupList(kind string) ([]CleanupItem, error) {
 		l.placeList(items, add, haveBad)
 		return out, nil
 	case CleanDates:
+		var idx *dateIndex
 		for _, it := range items {
-			if it.LivePhoto != "" || (it.TakenSrc != SrcNumber && !stampEligible(it)) || l.kept(kind, it) {
+			if it.LivePhoto != "" || it.TakenSrc != SrcNumber && !stampEligible(it) || l.kept(kind, it) {
 				continue
 			}
+			var c CleanupItem
 			if stampEligible(it) && !l.IsDocument(it) {
-				s := l.stampOf(it)
-				// A short OCR result consisting solely of a date is also useful
-				// without the vision service. Never mine arbitrary document text.
-				if s.Key != it.Key() || s.Time == 0 {
-					s = parseStamp(l.OCRText(it))
+				st := l.currentStamp(it)
+				if st.Time != 0 && (!sameDay(st.Time, it.Taken) || st.Clock && st.Time/60 != it.Taken/60 || ApproxDate(it.TakenSrc)) {
+					c.Stamp, c.Clock, c.Alternative, c.AltClock, c.Agreed = st.Time, st.Clock, st.Alternative, st.AltClock, st.Agreed
+					c.Hints = stampHints(st)
 				}
-				if s.Time != 0 && (s.Time/86400 != it.Taken/86400 || s.Clock && s.Time/60 != it.Taken/60 || ApproxDate(it.TakenSrc)) {
-					add(it, CleanupItem{Stamp: s.Time, Clock: s.Clock, Alternative: s.Alternative, AltClock: s.AltClock, Agreed: s.Agreed})
-					continue
+				if ApproxDate(it.TakenSrc) {
+					if idx == nil {
+						idx = l.dateIndex(items)
+					}
+					c.Hints = append(c.Hints, l.sceneHints(idx, idx.photo(l, it), false)...)
 				}
 			}
 			if it.TakenSrc == SrcNumber {
-				add(it, CleanupItem{})
+				h := DateHint{Source: "near", Taken: it.Taken, Clock: true}
+				if c.Stamp == 0 {
+					c.Hints = append([]DateHint{h}, c.Hints...)
+				} else {
+					c.Hints = append(c.Hints, h)
+				}
+			}
+			if len(c.Hints) > 0 {
+				if alternatives && l.pendingPhoto(it) {
+					if idx == nil {
+						idx = l.dateIndex(items)
+					}
+					if h := idx.faceYear(idx.photo(l, it)); h.Year != 0 {
+						c.Hints = append(c.Hints, h)
+					}
+					c.Hints = l.withDateReading(it, c.Hints)
+				}
+				add(it, c)
 			}
 		}
 		return out, nil
@@ -643,7 +670,7 @@ func (l *Library) CleanupCounts() map[string]int {
 	}
 	out := map[string]int{}
 	for _, k := range CleanupKinds {
-		list, _ := l.CleanupList(k)
+		list, _ := l.cleanupList(k, false)
 		out[k] = len(list)
 	}
 	c.counts, c.countKey = maps.Clone(out), key

@@ -19,12 +19,13 @@ import (
 )
 
 type stampResult struct {
-	Key         string `json:"key"`
-	Time        int64  `json:"time,omitempty"`
-	Clock       bool   `json:"clock,omitempty"`
-	Alternative int64  `json:"alternative,omitempty"`
-	AltClock    bool   `json:"altClock,omitempty"`
-	Agreed      bool   `json:"agreed,omitempty"`
+	Review      *dateReview `json:"review,omitempty"`
+	Key         string      `json:"key"`
+	Time        int64       `json:"time,omitempty"`
+	Clock       bool        `json:"clock,omitempty"`
+	Alternative int64       `json:"alternative,omitempty"`
+	AltClock    bool        `json:"altClock,omitempty"`
+	Agreed      bool        `json:"agreed,omitempty"`
 }
 
 // Require a four-digit year. Day first is the local convention when both
@@ -272,11 +273,16 @@ func (l *Library) stampOf(it *Item) stampResult {
 }
 
 func (l *Library) stampLoop(ctx context.Context) {
-	l.jobLoop(ctx, &l.stampJob, jobTask{
+	l.jobLoop(ctx, &l.stampJob, l.stampTask())
+}
+
+func (l *Library) stampTask() jobTask {
+	return jobTask{
+		prepare:  l.prepareDateReview,
 		eligible: func(it *Item) bool { return stampEligible(it) && !l.IsDocument(it) && !l.kept(CleanDates, it) },
 		state:    func(it *Item, _ time.Time) (bool, bool) { return l.stampOf(it).Key == it.Key(), false },
 		workers:  1, one: l.readStamp, save: l.saveCleanup,
-	})
+	}
 }
 
 func (l *Library) readStamp(ctx context.Context, it *Item) error {
@@ -318,6 +324,7 @@ func (l *Library) readStamp(ctx context.Context, it *Item) error {
 		return nil
 	}
 	l.clean.mu.Lock()
+	result.Review = l.clean.stamps[l.favKey(it)].Review
 	l.clean.stamps[l.favKey(it)] = result
 	l.clean.mu.Unlock()
 	l.markCleanDirty(false)

@@ -153,7 +153,7 @@
   // ---------------------------------------------------------------------------
   // edit: date, place, category, position, text
   // ---------------------------------------------------------------------------
-  const wall = (ts) => (ts ? new Date(ts * 1000).toISOString().slice(0, 16) : ''); // stored wall clock is UTC
+  const wall = (ts) => (ts ? new Date(ts * 1000).toISOString().slice(0, 19).replace(/:00$/, '') : ''); // stored wall clock is UTC
 
   // an edit shows on the page at once; the files are written behind
   function showEdit(ids, body) {
@@ -206,7 +206,8 @@
     const geoOn = !!S.config.geo && S.config.geo !== 'off';
     const dlg = dialog(title, `<form class="adm-form" autocomplete="off">
       ${review ? '' : `<div class="adm-f"><span class="lbl">${esc(t('Datum und Uhrzeit'))}${badge('taken')}</span>
-        ${single ? `<input type="datetime-local" name="taken" value="${wall(d.taken)}" step="60">`
+        ${single ? `<input type="datetime-local" name="taken" value="${wall(d.taken)}" step="1">
+          ${d.kind === 1 ? `<button type="button" class="btn" data-check-date>${icon('cal')}${esc(t('Datum prüfen'))}</button>` : ''}`
           : `<div class="seg adm-seg"><button type="button" data-dm="keep" class="on">${esc(t('Unverändert'))}</button><button type="button" data-dm="set">${esc(t('Festlegen'))}</button><button type="button" data-dm="shift">${esc(t('Verschieben'))}</button></div>
           <div class="adm-pane" data-pane="set" hidden><input type="datetime-local" name="taken" step="60"></div>
           <div class="adm-pane adm-shift" data-pane="shift" hidden>
@@ -237,6 +238,12 @@
     </form>`, { wide: true });
     const f = $('form', dlg.body);
     dlg.foot.innerHTML = `<span class="grow"></span><button type="button" class="btn" data-x>${esc(t('Abbrechen'))}</button><button type="button" class="btn primary" data-save>${esc(t('Speichern'))}</button>`;
+
+    $('[data-check-date]', f)?.addEventListener('click', () => {
+      SK.ui.dateChecks(ids[0], f.taken.value || wall(d.taken), [], (value) => {
+        if (f.isConnected) f.taken.value = value;
+      });
+    });
 
     // date mode (bulk)
     let dmode = 'keep';

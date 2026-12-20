@@ -28,7 +28,7 @@
       hint: 'Orte aus Fotos derselben Zeit oder aus dem Ordnernamen beim Import: übernehmen oder bestätigen',
       empty: 'Keine ungefähren Orte zu prüfen', order: 62 },
     dates: { route: 'datenpruefen', title: 'Ungefähre Daten', icon: 'cal', quick: 'Daten prüfen',
-      hint: 'Datumsstempel und Schätzungen aus benachbarten Fotos prüfen',
+      hint: 'Stempel, ähnliche Aufnahmen und Bildfolgen prüfen',
       empty: 'Keine ungefähren Daten zu prüfen', order: 64 },
   };
   SK.NAV_PARENT.beschaedigt = 'aufraeumen';
@@ -412,39 +412,147 @@
         <label><small data-day-source></small><input type="date" required min="1900-01-01" max="${today}" aria-label="${esc(t('Datum'))}"></label>
         <label><small data-time-source></small><input type="time" required step="1" aria-label="${esc(t('Uhrzeit'))}"></label>
       </div>
-      <button type="button" class="link" data-other-date ${c.alternative ? '' : 'disabled'}>${esc(t('Keine abweichende Lesung'))}</button>
+      <div class="date-more">${c.hints?.[0]?.refs?.slice(0, 2).map(picture).join('') || ''}
+        <button type="button" class="btn" data-check-date ${itemOf(c)?.k === 2 ? 'disabled' : ''}>${icon('cal')}${esc(t('Vorschläge prüfen'))}${c.hints?.length > 1 ? ' · ' + num(c.hints.length) : ''}</button></div>
     </div></div>`;
   }
 
+  const periods = {
+    night: ['Nacht', '03:00'], morning: ['Vormittag', '09:00'],
+    afternoon: ['Nachmittag', '15:00'], evening: ['Abend', '21:00'],
+  };
+  const dateSources = { stamp: 'Datumsstempel im Bild', near: 'Datum aus Nachbarfotos', frame: 'Ähnliche Aufnahme',
+    scene: 'Ähnliche Szene', sequence: 'Erweiterte Bildfolge', faces: 'Jahr aus Gesichtern', period: 'Geschätzte Tageszeit',
+    folder: 'Ordner', exif: 'Kamera', name: 'Dateiname', mtime: 'Änderungsdatum der Datei' };
+  const dateLabel = (h) => t(dateSources[h.source] || 'Datum');
+  const isoTime = (ts) => new Date(ts * 1000).toISOString().slice(0, 19);
+  const hintLabel = (h) => {
+    if (h.month) return SK.fmtMonth(Date.UTC(h.year, h.month - 1, 1) / 1000);
+    if (h.year) return t('Etwa {year}', { year: h.year });
+    if (h.period) return t(periods[h.period][0]) + ' · ~' + periods[h.period][1];
+    return h.clock ? dayTime(h.taken) : SK.fmtDay(h.taken);
+  };
+  const picture = (id) => `<a href="#/fotos%7C${encodeURIComponent(id)}" target="_blank" rel="noopener" title="${esc(t('Im Betrachter öffnen'))}">
+    <img alt="${esc(t('Im Betrachter öffnen'))}" src="${esc(thumb({ id }))}"></a>`;
+
+  // A separate draft means asynchronous results never change the editor
+  // or save anything. Partial suggestions can be combined in either order.
+  ui.dateChecks = async (id, value, initial, apply) => {
+    const dlg = ui.dialog(t('Datum prüfen'), `<div class="date-check">
+      <div class="date-target">${picture(id)}<div><label>${esc(t('Datum und Uhrzeit'))}
+        <input type="datetime-local" step="1" required value="${esc(value)}"></label></div></div>
+      <small>${esc(t('Jahr und Tageszeit lassen sich einzeln übernehmen. Die übrigen Werte bleiben erhalten.'))}</small>
+      <small role="status">${esc(t('Wird geladen …'))}</small>
+      <button type="button" class="btn" data-vision hidden>${icon('spark')}${esc(t('Bild prüfen (KI)'))}</button>
+      <small data-explain hidden>${esc(t('Prüft Stempel, Tageszeit und ggf. dasselbe Ereignis mit den eingerichteten Bilddiensten.'))}</small>
+      <div class="date-options"></div><small data-face-note hidden>${esc(t('Für eine Jahresschätzung müssen bestätigte Gesichter auf mehreren datierten Fotos übereinstimmen.'))}</small></div>`);
+    dlg.foot.innerHTML = `<button class="btn" data-x>${esc(t('Abbrechen'))}</button><button class="btn primary" data-apply>${esc(t('Übernehmen'))}</button>`;
+    const draft = $('input', dlg.body), list = $('.date-options', dlg.body), status = $('[role=status]', dlg.body);
+    const run = $('[data-vision]', dlg.body), url = '/api/admin/date-check/' + encodeURIComponent(id);
+    const hints = [], controller = new AbortController();
+    new MutationObserver((_, mo) => {
+      if (!dlg.el.isConnected) { mo.disconnect(); controller.abort(); }
+    }).observe(document.body, { childList: true });
+    let dayHint, timeHint;
+    $('[data-apply]', dlg.foot).onclick = () => {
+      if (!draft.reportValidity()) return;
+      apply(draft.value, dayHint, timeHint);
+      dlg.close();
+    };
+    draft.oninput = () => {
+      dayHint = timeHint = undefined;
+      for (const b of $$('button', list)) b.setAttribute('aria-pressed', 'false');
+    };
+    const showEvent = (row, event) => {
+      let note = $('.date-event', row);
+      if (!note) { note = document.createElement('small'); note.className = 'date-event'; row.append(note); }
+      note.textContent = t(({ yes: 'KI vermutet dasselbe Ereignis', no: 'KI vermutet ein anderes Ereignis', unsure: 'Ereignis unklar' })[event]);
+    };
+    const add = (rows) => {
+      for (const h of rows || []) {
+        if (hints.some((b) => b.source === h.source && b.taken === h.taken && b.clock === h.clock && b.year === h.year && b.month === h.month && b.period === h.period && b.refs?.[0] === h.refs?.[0])) continue;
+        hints.push(h);
+        const row = document.createElement('div');
+        row.innerHTML = `<button type="button"><small>${esc(dateLabel(h))}</small><b>${esc(hintLabel(h))}</b></button>
+          ${h.refs ? `<div class="date-refs">${h.refs.map(picture).join('')}</div>` : ''}`;
+        if (h.event) showEvent(row, h.event);
+        $('button', row).onclick = () => {
+          const [date, clock] = (draft.value || value).split('T');
+          if (h.year) {
+            const month = h.month || Number(date.slice(5, 7));
+            const last = new Date(Date.UTC(h.year, month, 0)).getUTCDate();
+            const day = Math.min(Number(date.slice(8)), last);
+            draft.value = isoTime(Date.UTC(h.year, month - 1, day) / 1000).slice(0, 11) + clock;
+            dayHint = h;
+          } else if (h.period) {
+            draft.value = date + 'T' + periods[h.period][1];
+            timeHint = h;
+          } else {
+            const iso = isoTime(h.taken);
+            draft.value = h.clock ? iso : iso.slice(0, 11) + clock;
+            dayHint = h;
+            if (h.clock) timeHint = h;
+          }
+          for (const [i, b] of $$('button', list).entries()) b.setAttribute('aria-pressed', String(hints[i] === dayHint || hints[i] === timeHint));
+        };
+        list.append(row);
+      }
+    };
+    add(initial);
+    const request = (opts) => api(url, { signal: controller.signal, quiet: true, ...opts });
+    try {
+      const data = await request();
+      add(data.hints);
+      $('[data-face-note]', dlg.body).hidden = hints.some((h) => h.source === 'faces');
+      status.textContent = hints.length ? '' : t('Keine Vorschläge');
+      if (data.vision) run.hidden = $('[data-explain]', dlg.body).hidden = false;
+    } catch { status.textContent = t('Nicht erreichbar'); }
+    run.onclick = async () => {
+      const i = hints.findIndex((h) => ['frame', 'scene'].includes(h.source) && h.refs?.length);
+      run.disabled = true;
+      status.textContent = t('Bild wird geprüft …');
+      try {
+        const r = await request({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ref: hints[i]?.refs[0] }) });
+        add(r.hints);
+        if (r.event && i >= 0) {
+          const row = list.children[i];
+          showEvent(row, r.event);
+        }
+        status.textContent = r.partial ? t('Einige Bildprüfungen sind fehlgeschlagen.') : t('Bild geprüft');
+      } catch { status.textContent = t('Nicht erreichbar'); }
+      finally { run.disabled = false; }
+    };
+  };
+
   function bindDateReview(el, c, fit) {
     const fields = $('.stamp-fields', el), date = $('input[type=date]', fields), time = $('input[type=time]', fields);
-    const other = $('[data-other-date]', el);
-    let alternative = false;
-    const select = () => {
-      const iso = new Date((alternative ? c.alternative : c.taken) * 1000).toISOString();
-      const clock = !c.stamp || (alternative ? c.altClock : c.clock);
-      date.value = iso.slice(0, 10);
-      time.value = clock ? iso.slice(11, 19) : c.modTime || '12:00';
-      const initialDay = date.value, initialTime = time.value;
-      const daySource = c.stamp ? t('Datumsstempel im Bild') : t('Datum aus Nachbarfotos');
-      if (c.agreed) $('[data-day-source]', fields).title = t('Beide Lesungen stimmen überein');
-      const timeSource = !c.stamp ? t('Geschätzte Uhrzeit') : clock ? t('Uhrzeit im Bild')
-        : c.modTime ? t('Änderungszeit der Datei') : t('Standardzeit');
-      if (c.alternative) {
-        const ts = alternative ? c.taken : c.alternative;
-        other.textContent = `${t('Abweichende Lesung')} · ${(alternative ? c.clock : c.altClock) ? dayTime(ts) : SK.fmtDay(ts)}`;
-      }
-      fields.oninput = () => {
-        $('[data-day-source]', fields).textContent = date.value === initialDay ? daySource : t('Datum');
-        $('[data-time-source]', fields).textContent = time.value === initialTime ? timeSource : t('Uhrzeit');
-        $('[data-preview]', el).textContent = date.validity.valid && time.validity.valid
-          ? `${SK.fmtDay(date.valueAsNumber / 1000)} · ${time.value.replace(/^(..:..):00$/, '$1')}` : t('Datum und Uhrzeit prüfen');
-        fit();
-      };
-      fields.oninput();
+    const h = c.hints?.[0] || { source: c.stamp ? 'stamp' : 'near', taken: c.taken, clock: !c.stamp || c.clock };
+    const iso = isoTime(h.taken);
+    date.value = iso.slice(0, 10);
+    time.value = h.clock ? iso.slice(11) : c.modTime || '12:00';
+    let initialDay = date.value, initialTime = time.value, daySource = dateLabel(h);
+    const clockSource = (h) => h.source === 'stamp' ? t('Uhrzeit im Bild') : ['near', 'frame', 'scene'].includes(h.source) ? t('Geschätzte Uhrzeit') : dateLabel(h);
+    let timeSource = h.clock ? clockSource(h) : c.modTime ? t('Änderungszeit der Datei') : t('Standardzeit');
+    if (c.agreed) $('[data-day-source]', fields).title = t('Beide Lesungen stimmen überein');
+    fields.oninput = () => {
+      $('[data-day-source]', fields).textContent = date.value === initialDay ? daySource : t('Datum');
+      $('[data-time-source]', fields).textContent = time.value === initialTime ? timeSource : t('Uhrzeit');
+      $('[data-preview]', el).textContent = date.validity.valid && time.validity.valid
+        ? `${SK.fmtDay(date.valueAsNumber / 1000)} · ${time.value.replace(/^(..:..):00$/, '$1')}` : t('Datum und Uhrzeit prüfen');
+      fit();
     };
-    if (c.alternative) other.onclick = () => { alternative = !alternative; select(); };
-    select();
+    fields.oninput();
+    $('[data-check-date]', el).onclick = () => {
+      if (!date.reportValidity() || !time.reportValidity()) return;
+      ui.dateChecks(c.id, date.value + 'T' + time.value, c.hints, (value, day, clock) => {
+        if (!fields.isConnected) return;
+        date.value = value.slice(0, 10);
+        time.value = value.slice(11);
+        if (day) { initialDay = date.value; daySource = dateLabel(day); }
+        if (clock) { initialTime = time.value; timeSource = clockSource(clock); }
+        fields.oninput();
+      });
+    };
   }
 
   const cardLine = (kind, c) => {
@@ -466,13 +574,16 @@
   }
 
   // The proposed day and the date kept on rejection can have different sources.
-  const proposal = (kind, c) => kind === 'dates' ? (c.stamp ? 'stamp' : 'near') : c.from;
   const yearOf = (c) => c.taken ? String(new Date(c.taken * 1000).getUTCFullYear()) : 'unknown';
+  const proposals = (kind, c) => kind === 'dates' && c.hints?.length
+    ? c.hints.map((h) => ({ source: h.source, year: h.year ? String(h.year) : yearOf(h.taken ? h : c) }))
+    : [{ source: kind === 'dates' ? (c.stamp ? 'stamp' : 'near') : c.from, year: yearOf(c) }];
   const placesOf = (c) => [c.place, c.alt].filter(Boolean);
-  const sourceNames = { stamp: 'Datumsstempel', near: 'Nachbarfotos', folder: 'Ordner', mtime: 'Änderungsdatum', name: 'Dateiname', exif: 'Kamera' };
+  const sourceNames = { ...dateSources, stamp: 'Datumsstempel', near: 'Nachbarfotos', mtime: 'Änderungsdatum' };
   const sourceName = (key) => t(sourceNames[key] || 'Unbekannt');
   function reviewFilters(kind, items, saved) {
     const dates = kind === 'dates';
+    const choices = items.flatMap((c) => proposals(kind, c));
     const select = (name, title, values, label, compare) => {
       // Keep an exhausted filter selected after a wizard closes.
       const keys = new Set(values);
@@ -483,10 +594,10 @@
         `<option value="${esc(k)}">${esc(label(k))}</option>`).join('')}</select></label>`;
     };
     return `<form class="cl-filters">
-      ${select('source', 'Vorschlag aus', items.map((c) => proposal(kind, c)), sourceName)}
+      ${select('source', 'Vorschlag aus', choices.map((h) => h.source), sourceName)}
       ${dates ? select('base', 'Bei „Verwerfen“', items.map((c) => c.baseSrc || 'unknown'), sourceName)
         : select('place', 'Ort', items.flatMap(placesOf), (k) => k, (a, b) => a.localeCompare(b, SK.LANG))}
-      ${select('year', dates ? 'Vorgeschlagenes Jahr' : 'Jahr', items.map(yearOf), (k) => k === 'unknown' ? t('Unbekannt') : k, (a, b) => (+b || 0) - (+a || 0))}
+      ${select('year', dates ? 'Vorgeschlagenes Jahr' : 'Jahr', choices.map((h) => h.year), (k) => k === 'unknown' ? t('Unbekannt') : k, (a, b) => (+b || 0) - (+a || 0))}
       <label>${esc(t('Suche'))}<input type="search" class="filter-in" name="query" placeholder="${esc(t(dates ? 'Datei oder Ordner' : 'Ort, Datei, Ordner'))}"></label>
       <strong aria-live="polite"></strong>
       <button type="reset" class="btn">${icon('refresh')}${esc(t('Zurücksetzen'))}</button>
@@ -496,10 +607,9 @@
 
   function reviewMatch(kind, { source, base, place, year, query }) {
     const needle = query.trim().toLowerCase();
-    return (c) => (!source || proposal(kind, c) === source)
+    return (c) => proposals(kind, c).some((h) => (!source || h.source === source) && (!year || h.year === year))
       && (!base || (c.baseSrc || 'unknown') === base)
       && (!place || placesOf(c).includes(place))
-      && (!year || yearOf(c) === year)
       && (!needle || [c.root, c.album, c.name, c.place, c.alt].some((s) => s?.toLowerCase().includes(needle)));
   }
 

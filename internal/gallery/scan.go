@@ -674,21 +674,12 @@ var (
 	liveMaxDurat = 6.0
 )
 
-// finishItem fills album, place, category, date and aspect from what is known.
-func (l *Library) finishItem(it *Item) {
-	prevT, prevSrc := it.Taken, it.TakenSrc // a date from the numbers around stays (dates.go)
-	dir := path.Dir(it.Rel)
-	if dir == "." {
-		dir = ""
-	}
-	it.Album = dir
+func (l *Library) folderInfo(root int, dir string) (folderYear, folderMonth int, place, category string) {
 	// the root's own name counts too: a root ".../Bilder/2025" holds "11 November Ort"
-	parts := []string{path.Base(filepath.ToSlash(l.opt.Roots[it.Root].Path))}
+	parts := []string{path.Base(filepath.ToSlash(l.opt.Roots[root].Path))}
 	if dir != "" {
 		parts = append(parts, strings.Split(dir, "/")...)
 	}
-	it.Place, it.Category = "", ""
-	folderYear, folderMonth := 0, 0
 	if l.opt.IgnoreFolders {
 		parts = nil // no heuristics from folder names
 	}
@@ -709,10 +700,10 @@ func (l *Library) finishItem(it *Item) {
 		if tail := strings.TrimSpace(m[3]); tail != "" {
 			if i <= 1 {
 				if !noPlace[strings.ToLower(tail)] {
-					it.Place = tail
+					place = tail
 				}
 			} else {
-				it.Category = tail
+				category = tail
 			}
 		}
 		break
@@ -725,6 +716,19 @@ func (l *Library) finishItem(it *Item) {
 			}
 		}
 	}
+	return
+}
+
+// finishItem fills album, place, category, date and aspect from what is known.
+func (l *Library) finishItem(it *Item) {
+	prevT, prevSrc := it.Taken, it.TakenSrc // a date from the numbers around stays (dates.go)
+	dir := path.Dir(it.Rel)
+	if dir == "." {
+		dir = ""
+	}
+	it.Album = dir
+	folderYear, folderMonth, place, category := l.folderInfo(it.Root, dir)
+	it.Place, it.Category = place, category
 
 	// Capture date: metadata, then file name; the folder wins when it disagrees
 	// (the library folders were sorted with care, camera clocks were not).
