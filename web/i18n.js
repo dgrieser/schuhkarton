@@ -113,6 +113,8 @@ window.I18N.en = {
   "Jahr aus Gesichtern": "Year from faces",
   "Geschätzte Tageszeit": "Estimated time of day",
   "Etwa {year}": "Around {year}",
+  "Etwa {year} · ±{n} Jahre": "Around {year} · ±{n} years",
+  "Grobe Schätzung aus Veränderungen im Aussehen auf Fotos mit Kameradatum. Die Abweichung kann größer sein.": "Rough estimate from changes in appearance across camera-dated photos. The actual year may be further away.",
   "Jahr und Tageszeit lassen sich einzeln übernehmen. Die übrigen Werte bleiben erhalten.": "Choose a year or time of day separately. Other fields stay as they are.",
   "Bild prüfen (KI)": "Check image with AI",
   "Prüft Stempel, Tageszeit und ggf. dasselbe Ereignis mit den eingerichteten Bilddiensten.": "Checks for a stamp, time of day and a shared event using the configured image services.",

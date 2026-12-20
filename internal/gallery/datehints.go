@@ -12,14 +12,15 @@ import (
 // DateHint is a review option, never an input to indexing. A year or a
 // time of day changes only that part of the editor's current value.
 type DateHint struct {
-	Source string   `json:"source"`
-	Taken  int64    `json:"taken,omitempty"`
-	Clock  bool     `json:"clock,omitempty"`
-	Year   int      `json:"year,omitempty"`
-	Month  int      `json:"month,omitempty"`
-	Period string   `json:"period,omitempty"`
-	Refs   []string `json:"refs,omitempty"`
-	Event  string   `json:"event,omitempty"`
+	Source    string   `json:"source"`
+	Taken     int64    `json:"taken,omitempty"`
+	Clock     bool     `json:"clock,omitempty"`
+	Year      int      `json:"year,omitempty"`
+	YearError int      `json:"yearError,omitempty"`
+	Month     int      `json:"month,omitempty"`
+	Period    string   `json:"period,omitempty"`
+	Refs      []string `json:"refs,omitempty"`
+	Event     string   `json:"event,omitempty"`
 }
 
 type datedFace struct {
@@ -42,6 +43,7 @@ type datePhoto struct {
 type dateIndex struct {
 	folders map[string][]*datePhoto
 	people  map[string][]*datePhoto
+	trends  map[string]*yearTrend
 	terms   map[string]*dateTerm
 	unseen  float64
 }
@@ -259,7 +261,10 @@ func (idx *dateIndex) faceYear(p *datePhoto) DateHint {
 			result = DateHint{Source: "faces", Year: y, Refs: ids}
 		}
 	}
-	return result
+	if result.Year != 0 {
+		return result
+	}
+	return idx.estimateFaceYear(p)
 }
 
 // A file modification time must neither support nor veto a scene match.

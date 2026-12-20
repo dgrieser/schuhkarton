@@ -502,8 +502,20 @@ a review and continuing with another quick round all use the filtered list.
   The manual comparison looks across folders for close copies. Both
   modes estimate a year from the closest confirmed faces of the same person.
   It considers up to five distinct days and requires at least three days
-  and 80% agreement. Conflicting estimates from different people suppress
+  and 80% agreement. Conflicting votes from different people suppress
   the year suggestion.
+
+  When no year wins the vote, the editor can suggest a rough year from
+  changes in the same person's appearance. This runs locally on cached
+  SFace and AuraFace data. It requires confirmed faces on at least 40
+  distinct camera-dated days across six or more years. It uses one face
+  per day and up to 400 days. The target photo and manually edited dates
+  are excluded from training. The estimate must improve on the median
+  year when tested on withheld years. The displayed margin uses the
+  80th percentile of those errors, with a minimum of three years. Larger
+  errors are possible. Estimates with a margin over six years or conflicting
+  predictions more than three years apart are omitted. Selecting a year
+  updates the draft only. Review the month, day and time before saving.
 
   With AI enabled, the next date estimation window checks pending photo
   suggestions, including those with an existing stamp reading. The worker

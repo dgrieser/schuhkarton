@@ -428,6 +428,7 @@
   const isoTime = (ts) => new Date(ts * 1000).toISOString().slice(0, 19);
   const hintLabel = (h) => {
     if (h.month) return SK.fmtMonth(Date.UTC(h.year, h.month - 1, 1) / 1000);
+    if (h.yearError) return t('Etwa {year} · ±{n} Jahre', { year: h.year, n: h.yearError });
     if (h.year) return t('Etwa {year}', { year: h.year });
     if (h.period) return t(periods[h.period][0]) + ' · ~' + periods[h.period][1];
     return h.clock ? dayTime(h.taken) : SK.fmtDay(h.taken);
@@ -475,6 +476,12 @@
         const row = document.createElement('div');
         row.innerHTML = `<button type="button"><small>${esc(dateLabel(h))}</small><b>${esc(hintLabel(h))}</b></button>
           ${h.refs ? `<div class="date-refs">${h.refs.map(picture).join('')}</div>` : ''}`;
+        if (h.yearError) {
+          const note = document.createElement('small');
+          note.className = 'date-event';
+          note.textContent = t('Grobe Schätzung aus Veränderungen im Aussehen auf Fotos mit Kameradatum. Die Abweichung kann größer sein.');
+          row.append(note);
+        }
         if (h.event) showEvent(row, h.event);
         $('button', row).onclick = () => {
           const [date, clock] = (draft.value || value).split('T');
