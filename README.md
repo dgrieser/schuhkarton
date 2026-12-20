@@ -488,11 +488,12 @@ a review and continuing with another quick round all use the filtered list.
   leaves the decision open.
 
   The list also compares cached image fingerprints, scene tags and
-  confirmed faces with dated photos in the folder. A matching file day
-  can support a weaker visual match. Two numbered photos up to 100
-  numbers away on either side can suggest a day if both and the file
-  modification date agree. These checks use local data. The file clock
-  may reflect when a copy or screenshot was saved.
+  confirmed faces with photos dated by capture metadata or a manual edit.
+  A filename can date an export or collage, so it only suggests a date for
+  that file itself. Two numbered photos from the same camera up to 100
+  numbers away on either side can suggest a day if they agree. File
+  modification times never influence these comparisons. The manual check
+  offers the file modification date only when no other date is available.
 
   **Vorschläge prüfen** opens the same checks as **Bearbeiten → Datum
   prüfen** on a single photo. Admins can check a photographed print even
@@ -501,8 +502,20 @@ a review and continuing with another quick round all use the filtered list.
   The manual comparison looks across folders for close copies. Both
   modes estimate a year from the closest confirmed faces of the same person.
   It considers up to five distinct days and requires at least three days
-  and 80% agreement. Conflicting estimates from different people suppress
+  and 80% agreement. Conflicting votes from different people suppress
   the year suggestion.
+
+  When no year wins the vote, the editor can suggest a rough year from
+  changes in the same person's appearance. This runs locally on cached
+  SFace and AuraFace data. It requires confirmed faces on at least 40
+  distinct camera-dated days across six or more years. It uses one face
+  per day and up to 400 days. The target photo and manually edited dates
+  are excluded from training. The estimate must improve on the median
+  year when tested on withheld years. The displayed margin uses the
+  80th percentile of those errors, with a minimum of three years. Larger
+  errors are possible. Estimates with a margin over six years or conflicting
+  predictions more than three years apart are omitted. Selecting a year
+  updates the draft only. Review the month, day and time before saving.
 
   With AI enabled, the next date estimation window checks pending photo
   suggestions, including those with an existing stamp reading. The worker
@@ -532,9 +545,9 @@ a review and continuing with another quick round all use the filtered list.
   document-only OCR setups and leaves full-photo OCR settings unchanged.
   The review prefers day/month/year for ambiguous dates, checks calendar
   bounds and shows conflicting readings. Correct the fields before confirming.
-  For stamps without a time, the picker suggests the local modification
-  time from the file index, or noon if unavailable. This is a starting
-  value, not evidence of the original capture time.
+  For suggestions without a time, the picker first looks for a clock on
+  the same day, then an estimated time of day. The local file modification
+  time and finally noon are editable fallbacks.
 
 ## Events in Memories
 

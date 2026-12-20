@@ -423,11 +423,12 @@
   };
   const dateSources = { stamp: 'Datumsstempel im Bild', near: 'Datum aus Nachbarfotos', frame: 'Ähnliche Aufnahme',
     scene: 'Ähnliche Szene', sequence: 'Erweiterte Bildfolge', faces: 'Jahr aus Gesichtern', period: 'Geschätzte Tageszeit',
-    folder: 'Ordner', exif: 'Kamera', name: 'Dateiname', mtime: 'Änderungsdatum der Datei' };
+    folder: 'Ordner', exif: 'Kamera', name: 'Dateiname', mtime: 'Ersatzdatum aus Dateiänderung' };
   const dateLabel = (h) => t(dateSources[h.source] || 'Datum');
   const isoTime = (ts) => new Date(ts * 1000).toISOString().slice(0, 19);
   const hintLabel = (h) => {
     if (h.month) return SK.fmtMonth(Date.UTC(h.year, h.month - 1, 1) / 1000);
+    if (h.yearError) return t('Etwa {year} · ±{n} Jahre', { year: h.year, n: h.yearError });
     if (h.year) return t('Etwa {year}', { year: h.year });
     if (h.period) return t(periods[h.period][0]) + ' · ~' + periods[h.period][1];
     return h.clock ? dayTime(h.taken) : SK.fmtDay(h.taken);
@@ -475,6 +476,12 @@
         const row = document.createElement('div');
         row.innerHTML = `<button type="button"><small>${esc(dateLabel(h))}</small><b>${esc(hintLabel(h))}</b></button>
           ${h.refs ? `<div class="date-refs">${h.refs.map(picture).join('')}</div>` : ''}`;
+        if (h.yearError) {
+          const note = document.createElement('small');
+          note.className = 'date-event';
+          note.textContent = t('Grobe Schätzung aus Veränderungen im Aussehen auf Fotos mit Kameradatum. Die Abweichung kann größer sein.');
+          row.append(note);
+        }
         if (h.event) showEvent(row, h.event);
         $('button', row).onclick = () => {
           const [date, clock] = (draft.value || value).split('T');
@@ -497,6 +504,8 @@
         };
         list.append(row);
       }
+      const fallback = hints.findIndex((h) => h.source === 'mtime');
+      if (fallback >= 0) list.children[fallback].hidden = hints.some((h) => h.source !== 'mtime' && (h.taken || h.year));
     };
     add(initial);
     const request = (opts) => api(url, { signal: controller.signal, quiet: true, ...opts });
@@ -529,10 +538,13 @@
     const h = c.hints?.[0] || { source: c.stamp ? 'stamp' : 'near', taken: c.taken, clock: !c.stamp || c.clock };
     const iso = isoTime(h.taken);
     date.value = iso.slice(0, 10);
-    time.value = h.clock ? iso.slice(11) : c.modTime || '12:00';
+    const clockHint = h.clock ? h : c.hints?.find((other) => other.clock && isoTime(other.taken).slice(0, 10) === date.value);
+    const period = c.hints?.find((other) => periods[other.period]);
+    time.value = clockHint ? isoTime(clockHint.taken).slice(11) : period ? periods[period.period][1] : c.modTime || '12:00';
     let initialDay = date.value, initialTime = time.value, daySource = dateLabel(h);
     const clockSource = (h) => h.source === 'stamp' ? t('Uhrzeit im Bild') : ['near', 'frame', 'scene'].includes(h.source) ? t('Geschätzte Uhrzeit') : dateLabel(h);
-    let timeSource = h.clock ? clockSource(h) : c.modTime ? t('Änderungszeit der Datei') : t('Standardzeit');
+    let timeSource = clockHint ? clockSource(clockHint) : period ? dateLabel(period)
+      : c.modTime ? t('Ersatzzeit aus Dateiänderung') : t('Standardzeit');
     if (c.agreed) $('[data-day-source]', fields).title = t('Beide Lesungen stimmen überein');
     fields.oninput = () => {
       $('[data-day-source]', fields).textContent = date.value === initialDay ? daySource : t('Datum');

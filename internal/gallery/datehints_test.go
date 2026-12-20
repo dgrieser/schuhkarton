@@ -70,10 +70,13 @@ func TestManualDateChecks(t *testing.T) {
 	if enabled {
 		t.Fatal("vision enabled")
 	}
-	for _, source := range []string{"stamp", "near", "faces", "exif", "mtime"} {
+	for _, source := range []string{"stamp", "near", "faces", "exif"} {
 		if !slices.ContainsFunc(hints, func(h DateHint) bool { return h.Source == source }) {
 			t.Errorf("%s missing from %+v", source, hints)
 		}
+	}
+	if slices.ContainsFunc(hints, func(h DateHint) bool { return h.Source == "mtime" }) {
+		t.Fatal("file date offered alongside capture evidence")
 	}
 	if scan.TakenSrc != "edit" || scan.Taken != parseStamp("2023-08-03").Time || !l.kept(CleanDates, scan) {
 		t.Fatal("manual check mutated library")
@@ -102,7 +105,7 @@ func TestDateSceneAndSequence(t *testing.T) {
 		}
 		for i, s := range want {
 			h := list[0].Hints[i]
-			if h.Source != s || h.Clock != (s == "frame") || len(h.Refs) == 0 {
+			if h.Source != s || h.Clock || len(h.Refs) == 0 {
 				t.Fatalf("expected %s, got %+v", s, h)
 			}
 		}
@@ -119,15 +122,73 @@ func TestDateSceneAndSequence(t *testing.T) {
 	if b.TakenSrc != "folder" {
 		t.Fatal("estimate applied automatically")
 	}
+	// A later copy must neither veto the match nor lend it a clock.
 	b.MTime += 86400
-	check()
-	b.MTime -= 86400
+	check("frame", "sequence")
+	b.MTime = 0
+	check("frame", "sequence")
 	l.dupe.sigs[l.favKey(b)].Key = "stale"
 	check("sequence")
 	if _, err := l.CleanupKeep(CleanDates, []string{b.ID}, false); err != nil {
 		t.Fatal(err)
 	}
 	check()
+}
+
+func TestDateReferenceSources(t *testing.T) {
+	l, _ := testLib(t, "original.jpg", "image-20220709-180428.jpg", "copy.jpg", "camera.jpg", "corrected.jpg")
+	target := byRel(l, "original.jpg")
+	for _, it := range l.Items() {
+		it.Faces = []Face{{Emb: []float32{1, 0}}}
+		l.people.labels[FaceRef{it.ID, 0}.key()] = "A"
+		it.Taken = parseStamp("2022-07-09 18:04").Time
+		it.TakenSrc = "mtime"
+		switch it.Rel {
+		case "image-20220709-180428.jpg":
+			it.TakenSrc = "name"
+		case "camera.jpg":
+			it.TakenSrc, it.MetaTaken = "exif", it.Taken
+		case "corrected.jpg":
+			it.TakenSrc = "edit"
+		}
+	}
+	idx := l.dateIndex(l.Items())
+	if len(idx.people["A"]) != 2 || len(idx.folders[l.opt.Roots[0].Name]) != 2 {
+		t.Fatal("unexpected face or scene references")
+	}
+	for _, ref := range idx.people["A"] {
+		if ref.it.TakenSrc != "edit" && ref.it.TakenSrc != "exif" {
+			t.Fatal("file date used as reference", ref.it.TakenSrc)
+		}
+	}
+	// The folder has no date. A later modification cannot narrow the search to that month.
+	target.Taken = parseStamp("2025-03-19").Time
+	for _, it := range l.Items() {
+		l.dupe.sigs[l.favKey(it)] = &dupeSig{Key: it.Key(), Var: 30}
+	}
+	list, _ := l.CleanupList(CleanDates)
+	for _, c := range list {
+		if c.ID == target.ID && c.Hints[0].Source == "frame" && !c.Hints[0].Clock && c.Taken == parseStamp("2022-07-09 18:04").Time {
+			return
+		}
+	}
+	t.Fatal("modification year filtered out valid match", list)
+}
+
+func TestDateFileFallback(t *testing.T) {
+	l, _ := testLib(t, "photo.jpg")
+	it := l.Items()[0]
+	it.TakenSrc = "mtime"
+	h, _ := l.DateChecks(it)
+	if len(h) != 1 || h[0].Source != "mtime" || h[0].Taken != fileWall(it) {
+		t.Fatalf("missing fallback: %+v", h)
+	}
+	l.clean.stamps[l.favKey(it)] = stampResult{Review: &dateReview{Key: l.reviewKey(it, nil),
+		DateReading: DateReading{Hints: []DateHint{{Source: "stamp", Taken: parseStamp("2011-06-17").Time}}}}}
+	h, _ = l.DateChecks(it)
+	if len(h) != 1 || h[0].Source != "stamp" {
+		t.Fatalf("file date competing with cached stamp: %+v", h)
+	}
 }
 
 func TestManualDateVision(t *testing.T) {
