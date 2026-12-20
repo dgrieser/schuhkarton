@@ -32,8 +32,8 @@ type remoteJob struct {
 
 // jobTask is what a job works on.
 type jobTask struct {
-	// prepare can add work to a pass once inside its window, without
-	// running expensive comparisons for progress reports while closed.
+	// prepare plans a pass and updates its counts. Outside the window
+	// only the counts are used, and no files are processed.
 	prepare  func(*jobTask)
 	workers  int
 	eligible func(*Item) bool
@@ -187,7 +187,11 @@ func (l *Library) jobLoop(ctx context.Context, j *remoteJob, t jobTask) {
 				}
 			}
 			j.paused.Store(0) // no old pause shown: the window decides now
-			l.jobTodo(j, t)   // the counts for the UI meanwhile
+			pending := t
+			if pending.prepare != nil {
+				pending.prepare(&pending)
+			}
+			l.jobTodo(j, pending) // the counts for the UI meanwhile
 		}
 		// waiting for the window; urgent work asked for meanwhile does not wait
 		waitCtx, stopWait := context.WithCancel(ctx)
@@ -420,7 +424,8 @@ func (l *Library) urgentWaiter(waitCtx context.Context, j *remoteJob, t jobTask,
 			stop()
 			return
 		case <-j.wake:
-			if j.hasUrgent() {
+			// Run preparation on the worker so it cannot overlap a new pass.
+			if j.hasUrgent() || t.prepare != nil {
 				stop()
 				return
 			}

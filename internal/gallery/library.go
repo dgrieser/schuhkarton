@@ -252,8 +252,8 @@ type Status struct {
 	Window     string `json:"window,omitempty"`
 	WindowNext int64  `json:"windowNext,omitempty"`
 	// WindowWait: the kinds of work (schedule.Job…) whose window is closed
-	// now while others may run, with the unix time it opens (0: no window
-	// ahead allows it)
+	// beyond the next general opening, with the unix time it opens
+	// (0: no window ahead allows it).
 	WindowWait map[string]int64 `json:"windowWait,omitempty"`
 	// Windows: the rules and one-time windows, each with the kinds of work
 	// it allows
@@ -327,6 +327,15 @@ type Status struct {
 	XMPFail  int64   `json:"xmpFail"`
 	XMPError string  `json:"xmpError,omitempty"`
 	XMPRate  float64 `json:"xmpRate,omitempty"`
+	// Whole-photo date suggestions have a smaller queue than the stamp scan.
+	DateOn     bool    `json:"dateOn,omitempty"`
+	DateReady  bool    `json:"dateReady,omitempty"`
+	DateDone   int64   `json:"dateDone"`
+	DateTodo   int64   `json:"dateTodo"`
+	DateFail   int64   `json:"dateFail,omitempty"`
+	DateError  string  `json:"dateError,omitempty"`
+	DatePaused int64   `json:"datePausedUntil,omitempty"`
+	DateRate   float64 `json:"dateRate,omitempty"`
 	// The picture check (cleanup.go), progress like AI*.
 	CheckOn     bool    `json:"checkOn"`
 	CheckDone   int64   `json:"checkDone"`
@@ -393,6 +402,7 @@ type Library struct {
 	ai        aiStore
 	aiJob     remoteJob
 	stampJob  remoteJob
+	dates     dateProgress
 	ocr       ocrStore
 	ocrJob    remoteJob
 	ocrTr     *aiClient // translates recognized texts (nil: they are not)
@@ -551,7 +561,7 @@ func Open(opt Options) (*Library, error) {
 		l.checkJob.client = newAIClient(opt.AI)
 		l.stampJob.client = l.checkJob.client
 		l.stampJob.wake = make(chan struct{}, 1)
-		l.stampJob.name, l.stampJob.kind = "date stamps", schedule.JobAI
+		l.stampJob.name, l.stampJob.kind = "date stamps", schedule.JobDates
 		l.checkJob.wake = make(chan struct{}, 1)
 		l.checkJob.urgentWake = make(chan struct{}, 1)
 		l.checkJob.name, l.checkJob.kind = "picture check", schedule.JobAI
@@ -798,19 +808,23 @@ func (l *Library) Status() Status {
 		s.Windows = w.PartsAt(now)
 		if !w.Open(now) {
 			s.WindowNext = w.Next(now).Unix()
-		} else {
-			for _, j := range schedule.Jobs {
-				if jw := w.For(j.Key); !jw.Open(now) {
-					if s.WindowWait == nil {
-						s.WindowWait = map[string]int64{}
-					}
-					var at int64
-					if n := jw.Next(now); !n.IsZero() {
-						at = n.Unix()
-					}
-					s.WindowWait[j.Key] = at
+		}
+		for _, j := range schedule.Jobs {
+			jw := w.For(j.Key)
+			if jw.Open(now) {
+				continue
+			}
+			var at int64
+			if n := jw.Next(now); !n.IsZero() {
+				at = n.Unix()
+				if at == s.WindowNext {
+					continue // the general reopening time already covers this job
 				}
 			}
+			if s.WindowWait == nil {
+				s.WindowWait = map[string]int64{}
+			}
+			s.WindowWait[j.Key] = at
 		}
 	}
 	s.DupeMode = "on"
@@ -861,6 +875,18 @@ func (l *Library) Status() Status {
 		s.SpeechError, _ = j.err.Load().(string)
 		s.SpeechPaused = j.paused.Load()
 		s.SpeechRate = j.rate.perHour(time.Now())
+	}
+	if j := &l.stampJob; j.client != nil {
+		p := &l.dates
+		p.mu.Lock()
+		s.DateOn, s.DateReady = true, p.ready
+		s.DateTodo, s.DateDone, s.DateFail = p.total, p.done, p.failed
+		p.mu.Unlock()
+		if s.DateDone < s.DateTodo {
+			s.DateError, _ = j.err.Load().(string)
+			s.DatePaused = j.paused.Load()
+			s.DateRate = p.rate.perHour(time.Now())
+		}
 	}
 	if j := &l.checkJob; j.client != nil {
 		s.CheckOn = true

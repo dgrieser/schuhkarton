@@ -254,7 +254,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		st.Import, st.Unreadable = nil, nil // folder paths and file errors are for admins
 		// that something failed shows to everybody, what exactly (addresses
 		// of services, paths) only to admins
-		for _, e := range []*string{&st.FaceErr, &st.AIError, &st.OCRError, &st.SpeechError, &st.XMPError, &st.CheckError, &st.RulesError, &st.GeoError} {
+		for _, e := range []*string{&st.FaceErr, &st.AIError, &st.OCRError, &st.SpeechError, &st.XMPError, &st.CheckError, &st.DateError, &st.RulesError, &st.GeoError} {
 			if *e != "" {
 				*e = "Fehler"
 			}

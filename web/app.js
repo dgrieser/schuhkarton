@@ -4679,7 +4679,7 @@
 
   // the kinds of background work, as the chips of the time windows in the setup call them
   const WORK = [['scan', 'Einlesen'], ['thumbs', 'Vorschaubilder'], ['video', 'Videos optimieren'], ['faces', 'Gesichter'],
-    ['ai', 'Beschreibungen'], ['ocr', 'Texterkennung'], ['speech', 'Spracherkennung'], ['metadata', 'Metadaten schreiben'],
+    ['ai', 'Beschreibungen'], ['dates', 'Datumsschätzung'], ['ocr', 'Texterkennung'], ['speech', 'Spracherkennung'], ['metadata', 'Metadaten schreiben'],
     ['dupes', 'Duplikate'], ['backup', 'Sicherung'], ['cache', 'Cache auslagern'], ['import', 'Import'], ['geo', 'Ortsnamen']];
   const workLabel = (job) => t(WORK.find(([k]) => k === job)?.[1] || job);
 
@@ -4718,6 +4718,7 @@
       const res = await api('/api/status', { quiet: true });
       const { status: s, scanning } = res;
       S.status = s;
+      window.SK.refreshDateProgress?.();
       S.backupStatus = res.backup || null;
       Quick.refresh();
       const rows = [];
@@ -4786,7 +4787,7 @@
           return 0;
         }
         const wasBusy = busy;
-        bar(label, s[`${p}Done`], s[`${p}Todo`], 0, { steady: true, note: jobNote(s, p), job: { xmp: 'metadata', check: 'ai' }[p] || p });
+        bar(label, s[`${p}Done`], s[`${p}Todo`], 0, { steady: true, note: jobNote(s, p), job: { xmp: 'metadata', check: 'ai', date: 'dates' }[p] || p });
         if (s[`${p}PausedUntil`]) busy = wasBusy; // nothing moves until the pause ends
         return s[`${p}Done`] >= s[`${p}Todo`] && Account.can('admin') ? s[`${p}Fail`] || 0 : 0;
       };
@@ -4794,6 +4795,7 @@
       if (s.ocrMode && s.ocrMode !== 'off') noOCR = remote('ocr', t('Texterkennung'), t('Texterkennung angehalten'));
       if (s.speechOn) remote('speech', t('Spracherkennung'), t('Spracherkennung angehalten'));
       if (s.geoOn && Account.can('admin')) remote('geo', t('Ortsnamen'), t('Ortsnamen angehalten'));
+      if (s.dateOn && Account.can('admin')) remote('date', t('Datumsschätzung'), t('Datumsschätzung angehalten'));
       if (s.checkOn && Account.can('admin')) remote('check', t('Bilder prüfen'), t('Bildprüfung angehalten'));
       if (s.xmpOn && Account.can('admin')) remote('xmp', t('In Dateien schreiben'), t('Schreiben in Dateien angehalten'));
       if (s.dupeMode === 'on' && Account.can('admin')) bar(t('Duplikate prüfen'), s.dupeDone, s.dupeTodo, 0, { job: 'dupes' });
@@ -4832,7 +4834,7 @@
       // folded while work runs (one line, a bar for all of it); idle, the summary shows as it is
       statusView = { rows, head, frac: jobs ? fracSum / jobs : null, bad: rows.filter((r) => r.includes('class="bad"')).length,
         // the link to the details: failures of any job, a job stopped, files the share hangs on
-        fails: ['ai', 'ocr', 'speech', 'check', 'xmp'].reduce((n, p) => n + (s[`${p}Fail`] || 0) + (s[`${p}Error`] ? 1 : 0), 0) + (s.unreadable || []).filter((f) => !f.excluded).length };
+        fails: ['ai', 'ocr', 'speech', 'check', 'date', 'xmp'].reduce((n, p) => n + (s[`${p}Fail`] || 0) + (s[`${p}Error`] ? 1 : 0), 0) + (s.unreadable || []).filter((f) => !f.excluded).length };
       drawStatus();
       const mini = $('#statusMini');
       mini.hidden = first === null;

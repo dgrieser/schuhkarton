@@ -635,9 +635,11 @@
         view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length && !filterable ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
             ${items.length && !filterable ? reviewButtons('Schnell prüfen') : ''}</div>
           ${kind === 'orient' || kind === 'docs' ? checkLine(st) : ''}
+          ${kind === 'dates' ? '<a href="#/hintergrund" class="dp-scan" data-date-progress hidden></a>' : ''}
           ${kind === 'docs' && st && !st.docs ? `<p class="cl-note">${icon('info')}<span>${esc(t('Es sind keine Dokumenten-Ordner eingestellt.'))}</span></p>` : ''}
           ${items.length ? `${filterable ? reviewFilters(kind, items, filters) : ''}<div class="cl-grid"></div>`
             : `<div class="empty">${icon(d.icon)}<h2>${esc(t('Alles aufgeräumt'))}</h2><p>${esc(t(d.empty))}</p></div>`}`;
+        if (kind === 'dates') SK.refreshDateProgress?.();
         if (!items.length) { filters = {}; return; }
         const form = $('.cl-filters', view), grid = $('.cl-grid', view);
         const steps = $('[data-steps]', view), quick = $('[data-round]', view);

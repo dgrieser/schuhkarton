@@ -108,7 +108,7 @@
     return out.join(',');
   };
   // the kinds of background work a window can allow (schedule.Jobs)
-  const JOBS = [['scan', 'Einlesen'], ['thumbs', 'Vorschaubilder'], ['video', 'Videos optimieren'], ['faces', 'Gesichter'], ['ai', 'Beschreibungen'], ['ocr', 'Texterkennung'],
+  const JOBS = [['scan', 'Einlesen'], ['thumbs', 'Vorschaubilder'], ['video', 'Videos optimieren'], ['faces', 'Gesichter'], ['ai', 'Beschreibungen'], ['dates', 'Datumsschätzung'], ['ocr', 'Texterkennung'],
     ['speech', 'Spracherkennung'], ['metadata', 'Metadaten schreiben'], ['dupes', 'Duplikate'], ['backup', 'Sicherung'],
     ['cache', 'Cache auslagern'], ['import', 'Import'], ['geo', 'Ortsnamen']];
   // as the server reads them: any case, spaces around, each once
@@ -503,7 +503,7 @@
           <p class="note ${sizesChanged() ? 'warn' : ''}" id="sizewarn">${icon('info')}<span>${t('Gilt nur für Vorschauen, die ab jetzt entstehen. Vorhandene bleiben, wie sie sind; im Raster stehen dann alte und neue nebeneinander. Größere Werte brauchen mehr Platz im Cache und mehr Rechenzeit.')}</span></p>
         </details>
         <h3>${t('Hintergrundarbeit')}</h3>
-        <p class="muted">${t('Vorschaubilder, Videos, Gesichter, Beschreibungen, Text- und Spracherkennung, Schreiben in Dateien, Duplikate, Import, regelmäßiges Einlesen und Sicherung laufen nur in diesen Zeitfenstern, z.B. Mo–Fr 23:00–08:00 und Sa–So 00:00–07:00. Ein Fenster über Mitternacht gehört zum Tag, an dem es beginnt. Keine Fenster: jederzeit. Was jemand anschaut oder von Hand startet, läuft sofort.')}</p>
+        <p class="muted">${t('Vorschaubilder, Videos, Gesichter, Beschreibungen, Datumsschätzung, Text- und Spracherkennung, Schreiben in Dateien, Duplikate, Import, regelmäßiges Einlesen und Sicherung laufen nur in diesen Zeitfenstern, z.B. Mo–Fr 23:00–08:00 und Sa–So 00:00–07:00. Ein Fenster über Mitternacht gehört zum Tag, an dem es beginnt. Keine Fenster: jederzeit. Was jemand anschaut oder von Hand startet, läuft sofort.')}</p>
         <p class="muted">${t('Pro Fenster lässt sich wählen, welche Arbeit darin laufen darf, z.B. tagsüber nur Duplikate oder nur die Sicherung. Arbeit, die kein Fenster erlaubt, wartet.')}</p>
         <div id="bgwin"></div>
         <div class="btns"><button class="btn" id="bgadd" ${dis('background.windows')}>${icon('plus')}<span>${t('Zeitfenster')}</span></button></div>
@@ -873,7 +873,7 @@
             ${numField('ai.image_size', t('Bildgröße für das Modell (lange Seite, Pixel)'), 256, 4096, 64, `${t('Größer: mehr Details, aber mehr Tokens und langsamer.')} ${defaultNote('ai.image_size')}`)}
             <label class="field"><span>${t('Fehlgeschlagenes erneut versuchen nach')}</span><select id="aretry" ${dis('ai.retry_failed')}>
               ${[...RETRY, ...(RETRY.some(([v]) => v === (C.ai.retry_failed || '')) ? [] : [[C.ai.retry_failed, C.ai.retry_failed]])].map(([v, l]) => `<option value="${esc(v)}" ${(C.ai.retry_failed || '') === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}
-            </select>${lockNote('ai.retry_failed')}${fieldHelp(t('Gilt für Beschreibungen, Text- und Spracherkennung.'))}</label>
+            </select>${lockNote('ai.retry_failed')}${fieldHelp(t('Gilt für Beschreibungen, Datumsschätzung, Text- und Spracherkennung.'))}</label>
           </div>
           <label class="check"><input type="checkbox" id="athink" ${C.ai.thinking ? 'checked' : ''} ${dis('ai.thinking')}>
             <span><b>${t('Modell erst nachdenken lassen')}</b><br><span class="muted">${t('Nur bei Modellen mit Denkmodus: langsamer und mehr Tokens, selten bessere Antworten.')}</span></span></label>${lockNote('ai.thinking')}
@@ -1041,7 +1041,7 @@
       if (h < 1) return pl(minutes, '{n} Minute', '{n} Minuten');
       return h < 48 ? pl(Math.round(h), '{n} Stunde', '{n} Stunden') : pl(Math.round(h / 24), '{n} Tag', '{n} Tage');
     };
-    // one block per job: ai (descriptions), ocr (text recognition)
+    // one block per background job
     const block = (p, done, stopped) => {
       const lines = [], todo = st[`${p}Todo`], n = st[`${p}Done`], rate = st[`${p}Rate`];
       if (st[`${p}PausedUntil`]) {
@@ -1049,6 +1049,9 @@
         lines.push(`<span title="${esc(t(st[`${p}Error`] || ''))}">${t('Dienst ausgelastet, weiter um {t}', { t: until })}</span>`);
       } else if (st[`${p}Error`]) {
         lines.push(`<span class="bad">${icon('warn')}${stopped}: ${esc(t(st[`${p}Error`]))}</span>`);
+      } else if (p === 'date' && n < todo && (st.windowNext || 'dates' in (st.windowWait || {}))) {
+        const at = st.windowWait?.dates ?? st.windowNext;
+        lines.push(at ? t('wartet bis {t}', { t: new Date(at * 1000).toLocaleString(LANG === 'en' ? 'en-GB' : 'de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) }) : t('wartet, kein Zeitfenster dafür'));
       } else if (rate > 0 && n < todo) {
         lines.push(`${rate >= 60 ? t('{n} pro Minute', { n: num(Math.round(rate / 60)) }) : t('{n} pro Stunde', { n: num(Math.round(rate)) })} · ${t('noch etwa {d}', { d: roughly((todo - n) / rate) })}`);
       }
@@ -1059,6 +1062,7 @@
     };
     const parts = [];
     if (st?.aiMode === 'on' && st.aiTodo) parts.push(block('ai', t('{a} von {b} Fotos und Videos beschrieben', { a: num(st.aiDone), b: num(st.aiTodo) }), t('Beschreibungen angehalten')));
+    if (st?.dateOn && st.dateTodo) parts.push(block('date', t('Datumsschätzung') + ' · ' + t('{n} von {total}', { n: num(st.dateDone), total: num(st.dateTodo) }), t('Datumsschätzung angehalten')));
     if (st?.ocrMode && st.ocrMode !== 'off' && st.ocrTodo) parts.push(block('ocr', t('Text in {a} von {b} Bildern gelesen', { a: num(st.ocrDone), b: num(st.ocrTodo) }), t('Texterkennung angehalten')));
     if (st?.speechOn && st.speechTodo) parts.push(block('speech', t('{a} von {b} Videos und Live Photos angehört', { a: num(st.speechDone), b: num(st.speechTodo) }), t('Spracherkennung angehalten')));
     if (st?.xmpOn && st.xmpTodo) parts.push(block('xmp', t('{a} von {b} Dateien mit allen Angaben beschrieben', { a: num(st.xmpDone), b: num(st.xmpTodo) }), t('Schreiben in Dateien angehalten')));

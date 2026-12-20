@@ -494,3 +494,42 @@ func TestBackupFolderLinkIntoLibrary(t *testing.T) {
 		t.Errorf("separate backup folder refused: %v", err)
 	}
 }
+
+func TestDateWindowMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(`library:
+  folders: [{path: /srv/Bilder}]
+background:
+  windows:
+    - {from: "01:00", to: "02:00", jobs: [" AI ", ocr]}
+    - {from: "03:00", to: "04:00", jobs: [ocr]}
+    - {from: "05:00", to: "06:00"}
+  once:
+    - {from: "2999-01-01 09:00", to: "13:00", jobs: [ai]}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	load := func() *Config {
+		t.Helper()
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := load()
+	w := c.Window()
+	if strings.Join(w.Rules[0].Jobs, ",") != "ai,ocr,dates" || strings.Join(w.Extra[0].Jobs, ",") != "ai,dates" ||
+		strings.Join(w.Rules[1].Jobs, ",") != "ocr" || len(w.Rules[2].Jobs) != 0 {
+		t.Fatalf("migrated windows: %+v", w)
+	}
+	c.Background.Windows[0].Jobs = []string{"ai"}
+	c.Background.Once[0].Jobs = []string{"dates"}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	w = load().Window()
+	if strings.Join(w.Rules[0].Jobs, ",") != "ai" || strings.Join(w.Extra[0].Jobs, ",") != "dates" {
+		t.Fatalf("changed after restart: %+v", w)
+	}
+}
