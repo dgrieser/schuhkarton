@@ -32,6 +32,9 @@ type remoteJob struct {
 
 // jobTask is what a job works on.
 type jobTask struct {
+	// prepare can add work to a pass once inside its window, without
+	// running expensive comparisons for progress reports while closed.
+	prepare  func(*jobTask)
 	workers  int
 	eligible func(*Item) bool
 	// state tells whether a file is handled already (a result, or a failure
@@ -253,6 +256,9 @@ func (l *Library) jobLoop(ctx context.Context, j *remoteJob, t jobTask) {
 func (l *Library) jobPass(ctx context.Context, j *remoteJob, t jobTask) error {
 	if err := background.Wait(ctx); err != nil {
 		return err
+	}
+	if t.prepare != nil {
+		t.prepare(&t)
 	}
 	todo := l.jobTodo(j, t)
 	if len(todo) == 0 {

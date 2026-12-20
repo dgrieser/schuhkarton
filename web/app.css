@@ -1639,7 +1639,27 @@ select.sel, .setup .user select, .setup #nrole, .adm-shift select {
 .stamp-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .stamp-fields label { display: flex; flex-direction: column; justify-content: end; gap: 3px; }
 .stamp-fields input { min-width: 0; width: 100%; height: 40px; font-size: 16px; color-scheme: dark; color: white; background: #24272b; padding: 6px; border: 1px solid #444; border-radius: 8px; }
-.cl-sugg [data-other-date] { background: none; border: 0; color: #ffbf53; padding: 0; text-align: left; font-size: 14px; height: 40px; line-height: 1.2; }
+.date-more, .date-target, .date-refs, .date-options > div { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.date-more .btn { flex: 1; min-height: 42px; padding: 4px; background: #24272b; border-color: #444; color: #ffbf53; font-size: 14px; }
+.date-more img, .date-check img { display: block; width: 42px; height: 42px; object-fit: cover; border-radius: 8px; }
+.date-target { position: sticky; top: -4px; background: var(--surface); padding: 4px 0 8px; z-index: 1; }
+.date-target img { width: 62px; height: 62px; object-fit: contain; background: #000; }
+.date-target > div { flex: 1; min-width: 0; }
+.date-target label { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; font-size: 13px; }
+.date-target input { min-width: 0; max-width: 100%; }
+@media (max-width: 370px) {
+  .date-target img { width: 40px; height: 40px; }
+  .date-target input { padding-inline: 5px; }
+}
+.date-check, .date-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.date-check small { color: var(--muted); line-height: 1.4; }
+.date-check [role=status]:empty { display: none; }
+.date-options > div { flex-wrap: wrap; }
+.date-options button { flex: 1 1 150px; min-width: 0; padding: 8px 10px; display: grid; text-align: left; gap: 3px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 14px; cursor: pointer; }
+.date-options button:hover, .date-options [aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.date-refs { gap: 4px; flex-wrap: wrap; }
+.date-event { flex: 0 0 100%; }
+
 @media (max-width: 380px) {
   .stamp-fields input { padding: 4px; }
 }

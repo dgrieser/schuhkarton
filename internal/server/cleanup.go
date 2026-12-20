@@ -9,6 +9,8 @@ import (
 // cleanupRoutes registers the cleanup page (admins) and what is known about
 // people besides their names (accounts).
 func (s *Server) cleanupRoutes(mux *http.ServeMux, admin func(http.HandlerFunc) http.HandlerFunc) {
+	mux.HandleFunc("GET /api/admin/date-check/{id}", admin(s.adminDateCheck))
+	mux.HandleFunc("POST /api/admin/date-check/{id}", admin(s.adminDateCheck))
 	mux.HandleFunc("GET /api/admin/cleanup", admin(s.adminCleanup))
 	mux.HandleFunc("GET /api/admin/cleanup/{kind}", admin(s.adminCleanupList))
 	mux.HandleFunc("POST /api/admin/cleanup/{kind}/keep", admin(s.adminCleanupKeep))
@@ -153,4 +155,33 @@ func (s *Server) personInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, r, map[string]any{"ok": true, "was": was, "info": s.lib.InfoOf(req.Name)})
+}
+
+// Keep the local suggestions usable while the optional image checks run.
+func (s *Server) adminDateCheck(w http.ResponseWriter, r *http.Request) {
+	it := s.lib.Get(r.PathValue("id"))
+	if it == nil || it.Kind != gallery.Photo {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodGet {
+		hints, vision := s.lib.DateChecks(it)
+		writeJSON(w, r, map[string]any{"hints": hints, "vision": vision})
+		return
+	}
+	var req struct {
+		Ref string `json:"ref"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var ref *gallery.Item
+	if req.Ref != "" {
+		ref = s.lib.Get(req.Ref)
+		if ref != nil && (ref.Kind != gallery.Photo || ref.ID == it.ID) {
+			ref = nil
+		}
+	}
+	writeJSON(w, r, s.lib.ReadDate(r.Context(), it, ref))
 }
