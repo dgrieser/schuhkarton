@@ -431,6 +431,12 @@ change runs in the background; ← (or the arrow at the top left) goes back
 and undoes the last decision. What is left as it is (*So lassen*,
 *Behalten*, *Kein Dokument*) is remembered and not listed again.
 
+On *Ungefähre Daten* and *Ungefähre Orte*, filter by suggestion source,
+year, file or folder. For dates, you can also filter by the source of the
+date kept on rejection, such as the folder name. For places, select a town
+to include both suggestions and alternatives. Opening a thumbnail, starting
+a review and continuing with another quick round all use the filtered list.
+
 - **Ausrichtung:** photos that are likely turned the wrong way. With image
   descriptions on, a background job (the picture check, in the window of
   the descriptions) shows the description model every photo without a

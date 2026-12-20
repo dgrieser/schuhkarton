@@ -130,8 +130,8 @@
     ? `<a href="#/ortegps" class="${cur === 'geo' ? 'on' : ''}">${icon('pin')}<span>${esc(t('Orte aus GPS'))}</span><em></em></a>` : ''}</nav>`;
   }
   const reviewButtons = (quick) => `<div class="cl-review">
-    <button class="btn" data-steps title="${esc(t('Alle der Reihe nach entscheiden'))}">${icon('right')}<span>${esc(t('Schritt für Schritt'))}</span></button>
-    <button class="btn primary" data-round title="${esc(t('Ein Dutzend auf einmal'))}">${icon('bolt')}<span>${esc(t(quick))}</span></button>
+    <button type="button" class="btn" data-steps title="${esc(t('Alle der Reihe nach entscheiden'))}">${icon('right')}<span>${esc(t('Schritt für Schritt'))}</span></button>
+    <button type="button" class="btn primary" data-round title="${esc(t('Ein Dutzend auf einmal'))}">${icon('bolt')}<span>${esc(t(quick))}</span></button>
   </div>`;
   const onlyAdmins = (view, title) => {
     view.innerHTML = `<div class="empty">${icon('broom')}<h2>${esc(t(title))}</h2><p>${esc(t('Nur für Admins.'))}</p></div>`;
@@ -349,13 +349,7 @@
         const card = e.target.closest('[data-i]');
         if (card) run(+card.dataset.i, true);
       };
-      form.onsubmit = (e) => e.preventDefault();
-      form.oninput = draw;
-      form.onreset = (e) => {
-        e.preventDefault();
-        for (const field of form.elements) if (field.name) field.value = '';
-        draw();
-      };
+      bindFilters(form, draw);
       draw();
     };
   }
@@ -461,7 +455,56 @@
     return esc(docWhy(c.why));
   };
 
+  function bindFilters(form, draw) {
+    form.onsubmit = (e) => e.preventDefault();
+    form.oninput = draw;
+    form.onreset = (e) => {
+      e.preventDefault();
+      for (const field of form.elements) if (field.name) field.value = '';
+      draw();
+    };
+  }
+
+  // The proposed day and the date kept on rejection can have different sources.
+  const proposal = (kind, c) => kind === 'dates' ? (c.stamp ? 'stamp' : 'near') : c.from;
+  const yearOf = (c) => c.taken ? String(new Date(c.taken * 1000).getUTCFullYear()) : 'unknown';
+  const placesOf = (c) => [c.place, c.alt].filter(Boolean);
+  const sourceNames = { stamp: 'Datumsstempel', near: 'Nachbarfotos', folder: 'Ordner', mtime: 'Änderungsdatum', name: 'Dateiname', exif: 'Kamera' };
+  const sourceName = (key) => t(sourceNames[key] || 'Unbekannt');
+  function reviewFilters(kind, items, saved) {
+    const dates = kind === 'dates';
+    const select = (name, title, values, label, compare) => {
+      // Keep an exhausted filter selected after a wizard closes.
+      const keys = new Set(values);
+      if (saved[name]) keys.add(saved[name]);
+      const options = [...keys];
+      if (compare) options.sort(compare);
+      return `<label>${esc(t(title))}<select class="filter-in" name="${name}"><option value="">${esc(t('Alle'))}</option>${options.map((k) =>
+        `<option value="${esc(k)}">${esc(label(k))}</option>`).join('')}</select></label>`;
+    };
+    return `<form class="cl-filters">
+      ${select('source', 'Vorschlag aus', items.map((c) => proposal(kind, c)), sourceName)}
+      ${dates ? select('base', 'Bei „Verwerfen“', items.map((c) => c.baseSrc || 'unknown'), sourceName)
+        : select('place', 'Ort', items.flatMap(placesOf), (k) => k, (a, b) => a.localeCompare(b, SK.LANG))}
+      ${select('year', dates ? 'Vorgeschlagenes Jahr' : 'Jahr', items.map(yearOf), (k) => k === 'unknown' ? t('Unbekannt') : k, (a, b) => (+b || 0) - (+a || 0))}
+      <label>${esc(t('Suche'))}<input type="search" class="filter-in" name="query" placeholder="${esc(t(dates ? 'Datei oder Ordner' : 'Ort, Datei, Ordner'))}"></label>
+      <strong aria-live="polite"></strong>
+      <button type="reset" class="btn">${icon('refresh')}${esc(t('Zurücksetzen'))}</button>
+      ${reviewButtons('Schnell prüfen')}
+    </form>`;
+  }
+
+  function reviewMatch(kind, { source, base, place, year, query }) {
+    const needle = query.trim().toLowerCase();
+    return (c) => (!source || proposal(kind, c) === source)
+      && (!base || (c.baseSrc || 'unknown') === base)
+      && (!place || placesOf(c).includes(place))
+      && (!year || yearOf(c) === year)
+      && (!needle || [c.root, c.album, c.name, c.place, c.alt].some((s) => s?.toLowerCase().includes(needle)));
+  }
+
   for (const [kind, d] of Object.entries(KIND)) {
+    let filters = {};
     SK.VIEWS[d.route] = async (view) => {
       if (!admin()) { onlyAdmins(view, d.title); return; }
       view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${esc(t('Wird geladen …'))}</div></div></div>${SK.loading()}`;
@@ -478,20 +521,40 @@
       if (!here()) return;
       const paint = (items, st) => {
         const hint = kind === 'small' && st ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : t(d.hint);
-        view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
-            ${items.length ? reviewButtons('Schnell prüfen') : ''}</div>
+        const filterable = kind === 'dates' || kind === 'place';
+        view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length && !filterable ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
+            ${items.length && !filterable ? reviewButtons('Schnell prüfen') : ''}</div>
           ${kind === 'orient' || kind === 'docs' ? checkLine(st) : ''}
           ${kind === 'docs' && st && !st.docs ? `<p class="cl-note">${icon('info')}<span>${esc(t('Es sind keine Dokumenten-Ordner eingestellt.'))}</span></p>` : ''}
-          ${items.length ? `<div class="cl-grid">${items.map((c, i) => `<button type="button" class="cl-th" data-i="${i}" title="${esc(c.name)}">
-              <span class="cl-pic"><img loading="lazy" alt="" src="${thumb(c)}"${kind === 'orient' ? ` style="--turn:${c.turn}deg" class="turned"` : ''}></span>
-              <span class="cl-line">${cardLine(kind, c)}</span></button>`).join('')}</div>`
+          ${items.length ? `${filterable ? reviewFilters(kind, items, filters) : ''}<div class="cl-grid"></div>`
             : `<div class="empty">${icon(d.icon)}<h2>${esc(t('Alles aufgeräumt'))}</h2><p>${esc(t(d.empty))}</p></div>`}`;
-        $('[data-steps]', view)?.addEventListener('click', () => review(kind, items, 0));
-        $('[data-round]', view)?.addEventListener('click', () => round(kind));
-        $('.cl-grid', view)?.addEventListener('click', (e) => {
+        if (!items.length) { filters = {}; return; }
+        const form = $('.cl-filters', view), grid = $('.cl-grid', view);
+        const steps = $('[data-steps]', view), quick = $('[data-round]', view);
+        let shown = items, matches;
+        const draw = () => {
+          if (form) {
+            filters = Object.fromEntries(new FormData(form));
+            matches = reviewMatch(kind, filters);
+            shown = items.filter(matches);
+            $('strong', form).textContent = t('{n} von {total}', { n: num(shown.length), total: num(items.length) });
+            steps.disabled = quick.disabled = !shown.length;
+          }
+          grid.innerHTML = shown.length ? shown.map((c, i) => `<button type="button" class="cl-th" data-i="${i}" title="${esc(c.name)}">
+              <span class="cl-pic"><img loading="lazy" alt="" src="${thumb(c)}"${kind === 'orient' ? ` style="--turn:${c.turn}deg" class="turned"` : ''}></span>
+              <span class="cl-line">${cardLine(kind, c)}</span></button>`).join('') : `<div class="empty">${esc(t('Keine Treffer'))}</div>`;
+        };
+        if (form) {
+          for (const field of form.elements) if (filters[field.name]) field.value = filters[field.name];
+          bindFilters(form, draw);
+        }
+        draw();
+        steps.onclick = () => review(kind, shown, 0);
+        quick.onclick = () => round(kind, matches);
+        grid.onclick = (e) => {
           const b = e.target.closest('[data-i]');
-          if (b) review(kind, items, +b.dataset.i);
-        });
+          if (b) review(kind, shown, +b.dataset.i);
+        };
       };
       const initial = C.status;
       paint(items, initial);
@@ -746,7 +809,7 @@
     const off = items.filter((c) => putOff.has(c.id)).sort((a, b) => putOff.get(a.id) - putOff.get(b.id));
     return [...items.filter((c) => !putOff.has(c.id)), ...off].slice(0, ROUND);
   };
-  async function round(kind) {
+  async function round(kind, matches = () => true) {
     if (!admin()) return;
     let items;
     try {
@@ -756,14 +819,16 @@
       return;
     }
     if (!items.length) { toast(t(KIND[kind].empty)); return; }
-    review(kind, roundOf(items), 0, { round: true });
+    const shown = items.filter(matches);
+    if (!shown.length) { toast(t('Keine Treffer')); return; }
+    review(kind, roundOf(shown), 0, { round: true, matches });
   }
 
   // ---------------------------------------------------------------------------
   // full screen: one file at a time
   // ---------------------------------------------------------------------------
   let full = null;
-  function review(kind, items, at, { round: isRound = false } = {}) {
+  function review(kind, items, at, { round: isRound = false, matches = () => true } = {}) {
     full?.close();
     const d = KIND[kind];
     const el = document.createElement('div');
@@ -795,7 +860,7 @@
       <button class="btn ghost icon qz-x" data-x title="${esc(t('Schließen (Esc)'))}">${icon('x')}</button></div>`;
     const end = () => {
       ended = true;
-      const left = (L[kind] || []).filter((c) => !done.some((x) => x.id === c.id && x.what !== 'later' && !x.failed)).length;
+      const left = (L[kind] || []).filter((c) => matches(c) && !done.some((x) => x.id === c.id && x.what !== 'later' && !x.failed)).length;
       const parts = [stats.rotate && t('{n} gedreht', { n: num(stats.rotate) }), stats.trash && t('{n} gelöscht', { n: num(stats.trash) }),
         stats.move && t('{n} zu den Dokumenten', { n: num(stats.move) }), stats.place && t('{n} Orte übernommen', { n: num(stats.place) }),
         stats.date && t('{n} Daten gespeichert', { n: num(stats.date) }),
@@ -814,8 +879,8 @@
         let all;
         try { all = await list(kind); } catch { toast(t('Nicht erreichbar')); btn.disabled = false; return; }
         if (!el.isConnected || !ended) return;
-        const next = roundOf(all);
-        if (!next.length) { toast(t(d.empty)); close(); return; }
+        const next = roundOf(all.filter(matches));
+        if (!next.length) { toast(t(all.length ? 'Keine Treffer' : d.empty)); close(); return; }
         for (const c of next) byId.set(c.id, c);
         ids = next.map((c) => c.id);
         pos = 0; ended = false;
