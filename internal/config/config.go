@@ -419,7 +419,7 @@ type AI struct {
 	// the same service and key: off or on. The text is searched and shown.
 	Speech      string `yaml:"speech" json:"speech"`
 	SpeechModel string `yaml:"speech_model" json:"speech_model"`
-	// SpeechFallback listens again when SpeechModel hears nothing in loud
+	// SpeechFallback listens again when SpeechModel hears little or nothing in loud
 	// sound (e.g. cohere-transcribe-03-2026); empty: no second try.
 	SpeechFallback string `yaml:"speech_fallback" json:"speech_fallback"`
 	SpeechWorkers  int    `yaml:"speech_workers" json:"speech_workers"`
