@@ -1685,15 +1685,11 @@
       const p = $('#vInfoPanel [data-face-info]');
       if (!p || !this.showInfo || !this.detail) return;
       const d = this.detail, it = this.it, rows = this.visibleFaces();
-      // the faces of the photo (also none) approved as a whole: none comes or goes when
-      // faces are looked for again (not offered when every face is approved on its own:
-      // nothing left to approve)
       const checking = this.faceChecks.has(it.id);
       const recheck = it.k === 1 && Account.can('admin') && (checking || S.config.faces !== 'off')
         ? `<button type="button" class="check-faces" data-checkfaces title="${t('Gesichter neu suchen und offene Namen prüfen')}"${checking || rows.some((f) => f.saving) ? ' disabled' : ''}>
             ${icon(checking ? 'clock' : 'refresh')}${t(checking ? 'Wird geprüft …' : 'Neu prüfen')}</button>` : '';
-      const allOk = rows.length > 0 && rows.every((f) => f.ok);
-      const approveBtn = rows.some((f) => f.saving) || !Account.can('user') || (it.k !== 1 && it.k !== 2) || (allOk && !d.facesMine) ? '' // photos and videos
+      const approveBtn = !this.showFaceApproval(d, rows) ? ''
         : d.facesMine ? `<button type="button" class="btn ghost" data-unapprove aria-pressed="true" aria-label="${t('Bestätigung aufheben')}" title="${t('Bestätigung aufheben')}">${icon('check')}${t('Bestätigt')}</button>`
           : `<button type="button" class="btn ghost" data-approve title="${t('Die Gesichter in diesem Bild sind vollständig (auch wenn keins da ist): keins kommt dazu oder fällt weg, wenn neu gesucht wird')}">${icon('check')}${t('Bestätigen')}</button>`;
       const faces = rows.map((f) => {
@@ -1772,10 +1768,15 @@
       this.approveFaces({ faces: [f.idx], ok: !f.ok }).then((done) => { if (!done && this.it === it) { this.renderInfo(); this.drawFaces(); } });
     },
 
-    // all faces of the photo approved at once (as "Bestätigen" in the details, also a photo without
-    // faces); ticked on this visit it stays to untick
-    drawApproveAll(d) {
-      if (!Account.can('user') || (this.it.k !== 1 && this.it.k !== 2) || (d.facesMine && !this.ticks?.has('all'))) return;
+    // Both the details and the overlay use the full list, including other video frames.
+    // A whole-item approval can be undone. An empty photo can still be approved explicitly.
+    showFaceApproval(d, faces) {
+      if (!Account.can('user') || (this.it.k !== 1 && this.it.k !== 2) || faces.some((f) => f.saving)) return false;
+      return d.facesMine || (!d.facesOK && (!faces.length || faces.some((f) => !f.ok)));
+    },
+
+    drawApproveAll(d, faces) {
+      if (!this.showFaceApproval(d, faces) || (d.facesMine && !this.ticks?.has('all'))) return;
       const all = document.createElement('button');
       all.type = 'button';
       all.id = 'vApproveAll';
@@ -1828,7 +1829,7 @@
       if (!this.showFaces || !this.it || (this.it.k !== 1 && this.it.k !== 2)) return;
       let faces = this.visibleFaces();
       const checking = this.faceChecks.has(this.it.id);
-      if (d && !checking && !faces.some((f) => f.saving)) this.drawApproveAll(d);
+      if (d && !checking) this.drawApproveAll(d, faces);
       if (!faces.length) return;
       if (this.it.k === 2) { // a video: the faces of the frame it is paused at
         const v = $('video', this.media);
