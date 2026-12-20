@@ -5,6 +5,7 @@ import (
 	"context"
 	"image/jpeg"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/mittwald/cli-kit/ai"
@@ -133,6 +134,31 @@ func (l *Library) pendingPhoto(it *Item) bool {
 		(it.TakenSrc == SrcNumber || stampEligible(it)) && !l.IsDocument(it) && !l.kept(CleanDates, it)
 }
 
+// A full-image check counts once, even when it yields no suggestion.
+// Keep status polling independent of the cost of comparing the gallery.
+type dateProgress struct {
+	mu                  sync.Mutex
+	ready               bool
+	total, done, failed int64
+	rate                jobRate
+}
+
+func (p *dateProgress) drop() {
+	p.mu.Lock()
+	p.total--
+	p.mu.Unlock()
+}
+
+func (p *dateProgress) finish(failed bool) {
+	p.mu.Lock()
+	p.done++
+	if failed {
+		p.failed++
+	}
+	p.mu.Unlock()
+	p.rate.add(time.Now())
+}
+
 // Reuse the stamp worker's window, priority, cancellation and service
 // backoff. Only unresolved photo prompts need a whole-image request.
 func (l *Library) prepareDateReview(t *jobTask) {
@@ -141,8 +167,11 @@ func (l *Library) prepareDateReview(t *jobTask) {
 		ref *Item
 	}
 	queue := map[string]request{}
-	list, _ := l.CleanupList(CleanDates)
+	// Only scene and frame hints affect the reference. Skip face-year
+	// comparisons and cached alternatives, including while the window is closed.
+	list, _ := l.cleanupList(CleanDates, false)
 	now := time.Now()
+	var done, failed int64
 	for _, c := range list {
 		it := l.Get(c.ID)
 		if !l.pendingPhoto(it) {
@@ -152,14 +181,31 @@ func (l *Library) prepareDateReview(t *jobTask) {
 		key := l.reviewKey(it, ref)
 		old := l.stampOf(it).Review
 		if old != nil && old.Key == key && (old.Failed == 0 || now.Sub(time.Unix(old.Failed, 0)) < l.retryFailed()) {
+			done++
+			if old.Failed != 0 {
+				failed++
+			}
+			continue
+		}
+		if l.unreadable(it) != nil || ref != nil && l.unreadable(ref) != nil {
+			done++
+			failed++
 			continue
 		}
 		queue[it.ID] = request{key, ref}
 	}
+	progress := &l.dates
+	progress.mu.Lock()
+	progress.total, progress.done, progress.failed = done+int64(len(queue)), done, failed
+	progress.ready = true
+	progress.mu.Unlock()
 	if len(queue) == 0 {
 		return
 	}
-	l.logf("date suggestions: %d pending photos to recheck", len(queue))
+	if l.window(l.stampJob.kind).Open(now) {
+		progress.rate.begin(now)
+		l.logf("date suggestions: %d pending photos to recheck", len(queue))
+	}
 	base := *t
 	t.eligible = func(it *Item) bool {
 		_, queued := queue[it.ID]
@@ -179,6 +225,8 @@ func (l *Library) prepareDateReview(t *jobTask) {
 		if !queued {
 			return base.one(ctx, it)
 		}
+		// If a decision or a new file version overtakes this check it is
+		// no longer part of the current batch. A service pause keeps it due.
 		current := func() bool {
 			cur := l.Get(it.ID)
 			if !l.pendingPhoto(cur) || cur.Key() != it.Key() {
@@ -193,6 +241,7 @@ func (l *Library) prepareDateReview(t *jobTask) {
 			return req.key == l.reviewKey(cur, req.ref)
 		}
 		if !current() {
+			progress.drop()
 			return nil
 		}
 		r := &dateReview{Key: req.key}
@@ -204,6 +253,7 @@ func (l *Library) prepareDateReview(t *jobTask) {
 			return stop
 		}
 		if !current() {
+			progress.drop()
 			return nil
 		}
 		if err != nil || r.Partial {
@@ -216,6 +266,7 @@ func (l *Library) prepareDateReview(t *jobTask) {
 		l.clean.stamps[k] = s
 		l.clean.mu.Unlock()
 		l.markCleanDirty(false)
+		progress.finish(r.Failed != 0)
 		if s.Key != it.Key() && base.eligible(it) {
 			return base.one(ctx, it)
 		}

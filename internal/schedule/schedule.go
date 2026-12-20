@@ -45,6 +45,7 @@ const (
 	JobVideo    = "video"    // video previews and H.264 playback copies
 	JobFaces    = "faces"    // face scans, embeddings and crops
 	JobAI       = "ai"       // descriptions
+	JobDates    = "dates"    // date stamps and full-photo estimates
 	JobOCR      = "ocr"      // text recognition
 	JobSpeech   = "speech"   // speech recognition
 	JobMetadata = "metadata" // writing into the files
@@ -65,6 +66,7 @@ var Jobs = []Job{
 	{JobVideo, "Videos optimieren"},
 	{JobFaces, "Gesichter"},
 	{JobAI, "Beschreibungen"},
+	{JobDates, "Datumsschätzung"},
 	{JobOCR, "Texterkennung"},
 	{JobSpeech, "Spracherkennung"},
 	{JobMetadata, "Metadaten schreiben"},

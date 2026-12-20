@@ -1,14 +1,18 @@
 package gallery
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
 
 func TestFaceYearConsensus(t *testing.T) {
@@ -234,5 +238,122 @@ func TestNightlyDateReviewDismissedDuringRequest(t *testing.T) {
 	}
 	if !l.kept(CleanDates, it) || l.stampOf(it).Review != nil {
 		t.Fatal("published result after dismissal")
+	}
+	if s := l.Status(); s.DateDone != 0 || s.DateTodo != 0 {
+		t.Fatal("dismissed item remains in progress", s.DateDone, s.DateTodo)
+	}
+}
+
+func TestDateProgress(t *testing.T) {
+	l, _ := testLib(t, "open.jpg", "cached.jpg", "failed.jpg", "strip-only.jpg")
+	if l.Status().DateOn {
+		t.Fatal("disabled estimator shown")
+	}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		io.WriteString(w, `{"choices":[{"message":{"content":"{}"}}]}`)
+	}))
+	defer srv.Close()
+	l.stampJob.client = newAIClient(AIOptions{URL: srv.URL, Model: "vision"})
+	l.stampJob.todo.Store(999)
+	l.stampJob.done.Store(998)
+	for _, it := range l.Items() {
+		s := stampResult{Key: it.Key(), Time: parseStamp("2011-06-17").Time}
+		switch it.Rel {
+		case "cached.jpg":
+			s.Review = &dateReview{Key: l.reviewKey(it, nil)}
+		case "failed.jpg":
+			s.Review = &dateReview{Key: l.reviewKey(it, nil), Failed: time.Now().Unix()}
+		case "strip-only.jpg":
+			s.Time = 0
+		}
+		l.clean.stamps[l.favKey(it)] = s
+	}
+	check := func(done, total, fail int64) {
+		t.Helper()
+		s := l.Status()
+		if !s.DateOn || !s.DateReady || s.DateDone != done || s.DateTodo != total || s.DateFail != fail {
+			t.Fatalf("got %d/%d (%d failed), want %d/%d (%d failed)", s.DateDone, s.DateTodo, s.DateFail, done, total, fail)
+		}
+	}
+	task := l.stampTask()
+	task.prepare(&task)
+	check(2, 3, 1)
+	if calls.Load() != 0 {
+		t.Fatal("counting sent a photo")
+	}
+	l.stampJob.err.Store("busy")
+	l.stampJob.paused.Store(time.Now().Add(time.Minute).Unix())
+	if s := l.Status(); s.DateError != "busy" || s.DatePaused == 0 {
+		t.Fatal("missing service pause")
+	}
+	if err := task.one(t.Context(), byRel(l, "open.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	check(3, 3, 1)
+	if s := l.Status(); s.DateError != "" || s.DatePaused != 0 {
+		t.Fatal("stamp worker error shown on finished review")
+	}
+	task = l.stampTask()
+	task.prepare(&task)
+	check(3, 3, 1)
+	if calls.Load() != 1 {
+		t.Fatal("inconclusive check repeated")
+	}
+}
+
+func TestDateWindow(t *testing.T) {
+	for _, allowed := range []string{schedule.JobAI, schedule.JobDates} {
+		t.Run(allowed, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				io.WriteString(w, `{"choices":[{"message":{"content":"{}"}}]}`)
+			}))
+			defer srv.Close()
+			root := t.TempDir()
+			writeTestJPEG(t, filepath.Join(root, "print.jpg"), 40, 30)
+			now := time.Now()
+			win := schedule.Window{
+				Rules: []schedule.Rule{{Days: 127, From: 0, To: 1, Jobs: []string{schedule.JobOCR}}},
+				Extra: []schedule.Span{{From: now.Add(-time.Hour), To: now.Add(time.Hour), Jobs: []string{allowed}}},
+			}
+			l, err := Open(Options{Roots: []Root{{Name: "B", Path: root}}, CacheDir: t.TempDir(), Workers: 1,
+				Window: win, AI: AIOptions{URL: srv.URL, Model: "vision"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if err := l.Scan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			it := l.Items()[0]
+			l.clean.stamps[l.favKey(it)] = stampResult{Key: it.Key(), Time: parseStamp("2011-06-17").Time}
+			l.bg.Add(1)
+			go l.stampLoop(ctx)
+			l.stampJob.kick()
+			want := int64(0)
+			if allowed == schedule.JobDates {
+				want = 1
+			}
+			deadline := time.Now().Add(4 * time.Second)
+			for {
+				s := l.Status()
+				_, waiting := s.WindowWait[schedule.JobDates]
+				if s.DateReady && s.DateDone >= want {
+					if s.DateTodo != 1 || s.DateDone != want || waiting != (want == 0) || l.window(l.stampJob.kind).Open(now) != (want == 1) || int64(calls.Load()) != want || s.DateFail != 0 {
+						t.Fatalf("allowed %s: %d/%d, failed %d, waiting %v, calls %d", allowed, s.DateDone, s.DateTodo, s.DateFail, waiting, calls.Load())
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("date worker did not report progress")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
 	}
 }

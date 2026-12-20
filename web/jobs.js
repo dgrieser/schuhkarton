@@ -81,6 +81,27 @@
     return card({ key: p, label: t(label), done, todo, job: WINDOW[p], state, more, wide: open.has(p) });
   };
 
+  // Date checks retry automatically and have no per-file retry endpoint.
+  const dateState = (s) => {
+    if (!s.dateReady) return esc(t('Wird geladen …'));
+    const fail = s.dateFail ? `<span class="bad">${esc(pl(s.dateFail, '{n} fehlgeschlagen', '{n} fehlgeschlagen'))}</span>` : '';
+    let state;
+    if (s.datePausedUntil) state = SK.jobNote({ ...s, dateFail: 0 }, 'date');
+    else if (s.dateError) state = `<span class="bad">${esc(t('Angehalten'))} · ${esc(t(s.dateError))}</span>`;
+    else if (fail && s.dateDone >= s.dateTodo) return fail;
+    else state = stateOf(s, 'dates', s.dateDone, s.dateTodo, SK.jobNote({ ...s, dateFail: 0 }, 'date'));
+    return state + fail;
+  };
+  const dateCard = (s) => s.dateOn ? card({ key: 'date', label: t('Datumsschätzung'),
+    done: s.dateDone, todo: s.dateTodo, job: 'dates', state: dateState(s) }) : '';
+
+  SK.refreshDateProgress = () => {
+    const row = $('[data-date-progress]'), s = S.status;
+    if (!row) return;
+    row.hidden = !admin() || !s?.dateOn || !s.dateTodo;
+    if (!row.hidden) row.innerHTML = `${SK.ring(s.dateDone / s.dateTodo)}<span>${esc(t('Datumsschätzung'))} · ${num(s.dateDone)} / ${num(s.dateTodo)}</span><span class="bg-state">${dateState(s)}</span>`;
+  };
+
   // weekdays as ranges: Mo–Fr, Sa, So
   const SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'], ORDER = [1, 2, 3, 4, 5, 6, 0];
   const daysText = (m) => {
@@ -179,7 +200,7 @@
       const sub = s.windowNext ? t('Hintergrundarbeit ab {t}', { t: when(s.windowNext) })
         : s.windows?.length ? t('Im Zeitfenster') : t('Kein Zeitfenster: läuft jederzeit');
       view.innerHTML = `<div class="head"><div><h1>${esc(t('Hintergrundarbeit'))}</h1><div class="sub">${esc(sub)}</div></div></div>
-        <div class="bg-jobs">${windowsCard(s)}${mediaCards(s)}${jobs.map((j) => jobCard(s, j)).join('')}${otherCard(s)}${unreadCard(s)}</div>`;
+        <div class="bg-jobs">${windowsCard(s)}${mediaCards(s)}${jobs.map((j) => jobCard(s, j)).join('')}${dateCard(s)}${otherCard(s)}${unreadCard(s)}</div>`;
     };
     const counters = (p) => { const s = S.status || {}; return `${s[`${p}Fail`]}/${s[`${p}Done`]}/${s[`${p}Todo`]}`; };
     const fetchFails = async (p) => {

@@ -43,3 +43,21 @@ func TestWindowHoldsBackgroundWork(t *testing.T) {
 		t.Errorf("status: %q %d", st.Window, st.WindowNext)
 	}
 }
+
+func TestDateWindowAfterGeneralOpening(t *testing.T) {
+	l, _ := testLib(t)
+	now := time.Now()
+	// The first window allows descriptions only. Date checks have to wait.
+	m := now.Hour()*60 + now.Minute()
+	w := schedule.Daily((m+360)%1440, (m+420)%1440)
+	w.Rules[0].Jobs = []string{schedule.JobDates}
+	w.Extra = []schedule.Span{{From: now.Add(time.Hour), To: now.Add(2 * time.Hour), Jobs: []string{schedule.JobAI}}}
+	l.opt.Window = w
+	s := l.Status()
+	if s.WindowNext != w.Extra[0].From.Unix() || s.WindowWait[schedule.JobDates] != w.For(schedule.JobDates).Next(now).Unix() {
+		t.Fatalf("general opening %d, per-job waits %v", s.WindowNext, s.WindowWait)
+	}
+	if at, ok := s.WindowWait[schedule.JobOCR]; !ok || at != 0 {
+		t.Fatal("missing indication that no window allows OCR")
+	}
+}

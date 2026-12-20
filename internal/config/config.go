@@ -160,12 +160,14 @@ type Rule struct {
 }
 
 // Background is a daily time window for the work Schuhkarton does on its
-// own: thumbnails and previews, faces, descriptions, text and speech
+// own: thumbnails and previews, faces, descriptions, date estimation, text and speech
 // recognition, writing metadata into files, duplicates, the import folder,
 // regular rescans and backups. Both empty: any time. From "23:00", To
 // "05:00": only at night. What people ask for (opening a photo, a rescan or
 // backup started by hand) runs at once.
 type Background struct {
+	// JobsVersion distinguishes older windows where ai also covered dates.
+	JobsVersion int `yaml:"jobs_version" json:"-"`
 	// From and To are one window for every day (the older form; Windows
 	// may take it over).
 	From string `yaml:"from" json:"from"`
@@ -184,7 +186,7 @@ type BackgroundWindow struct {
 	From string `yaml:"from" json:"from"`
 	To   string `yaml:"to" json:"to"`
 	// Jobs are the kinds of work allowed in it (scan, thumbs, video, faces,
-	// ai, ocr, speech, metadata, dupes, backup, cache, import; the older
+	// ai, dates, ocr, speech, metadata, dupes, backup, cache, import, geo; the older
 	// media is thumbs, video and faces); empty: all.
 	Jobs []string `yaml:"jobs,omitempty" json:"jobs"`
 }
@@ -195,6 +197,30 @@ type BackgroundOnce struct {
 	From string   `yaml:"from" json:"from"`
 	To   string   `yaml:"to" json:"to"`
 	Jobs []string `yaml:"jobs,omitempty" json:"jobs"` // as in BackgroundWindow
+}
+
+const currentJobsVersion = 2
+
+// Migrate on loading an older file, before settings reach the editor.
+// Save records the version even if the user later removes dates everywhere.
+func (b *Background) migrateJobs() {
+	if b.JobsVersion >= currentJobsVersion {
+		return
+	}
+	addDates := func(jobs []string) []string {
+		parsed, err := schedule.ParseJobs(jobs)
+		if err == nil && slices.Contains(parsed, schedule.JobAI) && !slices.Contains(parsed, schedule.JobDates) {
+			return append(jobs, schedule.JobDates)
+		}
+		return jobs
+	}
+	for i, w := range b.Windows {
+		b.Windows[i].Jobs = addDates(w.Jobs)
+	}
+	for i, w := range b.Once {
+		b.Once[i].Jobs = addDates(w.Jobs)
+	}
+	b.JobsVersion = currentJobsVersion
 }
 
 // Window returns the time windows (the valid parts; Validate tells about
@@ -553,6 +579,7 @@ func Load(path string) (*Config, error) {
 		if err := dec.Decode(c); err != nil && !errors.Is(err, io.EOF) { // empty file: defaults
 			return nil, fmt.Errorf("%s: %w", c.path, err)
 		}
+		c.Background.migrateJobs()
 		c.found = true
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, err
@@ -1043,6 +1070,7 @@ func (c *Config) Save() error {
 	enc := yaml.NewEncoder(&b)
 	enc.SetIndent(2)
 	out := *c // folders inside the configuration's folder are written relative to it
+	out.Background.JobsVersion = max(currentJobsVersion, out.Background.JobsVersion)
 	out.Cache.Dir = relToConfig(c.path, c.Cache.Dir)
 	out.Faces.ModelsDir = relToConfig(c.path, c.Faces.ModelsDir)
 	if err := enc.Encode(&out); err != nil {

@@ -504,7 +504,7 @@ a review and continuing with another quick round all use the filtered list.
   and 80% agreement. Conflicting estimates from different people suppress
   the year suggestion.
 
-  With AI enabled, the next AI window also checks pending photo
+  With AI enabled, the next date estimation window checks pending photo
   suggestions, including those with an existing stamp reading. The worker
   sends a preview and, when available, a matching scene as a reference
   to the configured vision service. It checks for a
@@ -1200,9 +1200,9 @@ windows, e.g. Monday to Friday 23:00 to 08:00 and at the weekend 00:00 to
 07:00; `background.once` adds one-time windows (today 09:00 to 13:00) that
 drop out of the settings when they are over. Days are written like
 `mon-fri`, `sat,sun` or `mo,mi,fr`. The windows cover thumbnails and previews,
-video previews and playback copies, faces, descriptions, text and speech recognition, writing metadata into
+video previews and playback copies, faces, descriptions, date estimation, text and speech recognition, writing metadata into
 files, duplicates, the import folder, regular rescans and backups. Each
-window may allow only some of it with `jobs` (`scan`, `thumbs`, `video`, `faces`, `ai`,
+window may allow only some of it with `jobs` (`scan`, `thumbs`, `video`, `faces`, `ai`, `dates`,
 `ocr`, `speech`, `metadata`, `dupes`, `backup`, `cache`, `import`; none: all;
 the older `media` stands for `thumbs`, `video` and `faces`), e.g.
 a short window today for the duplicates only; work no window allows waits. Work that
@@ -1211,6 +1211,13 @@ a scan or an import that has begun finishes. The status shows when the work
 starts again. The scan at start, what somebody opens (a thumbnail, a video)
 and what an admin starts by hand (*Rescan*, *Back up now*) run at once.
 No windows (the default) means any time.
+
+**Date estimation** (*Datumsschätzung*, `dates`) schedules camera stamp scans
+and full-photo date and time checks. The progress count covers full-photo
+checks, including those that found no useful hint. On upgrade, weekly and
+one-time windows containing `ai` also receive `dates`. Saving the settings
+records `background.jobs_version: 2` so later changes stay independent.
+Use that version when writing separate windows by hand.
 
 ## Backup and restore
 
