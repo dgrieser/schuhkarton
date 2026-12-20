@@ -128,10 +128,18 @@ func (l *Library) redateNumbers() {
 
 // dateByNumber finds the date of number n between the exact files around it.
 func dateByNumber(list []numbered, n int, it *Item) (int64, bool) {
+	return numberEstimate(list, n, it, false)
+}
+
+// Manual checks may have a scan date or an edit instead of a folder date.
+func numberEstimate(list []numbered, n int, it *Item, manual bool) (int64, bool) {
 	i := sort.Search(len(list), func(i int) bool { return list[i].n >= n })
 	fits := func(o *Item) bool {
 		if it.Model != "" && o.Model != "" && (it.Model != o.Model || it.Make != o.Make) {
 			return false // another camera with the same kind of names
+		}
+		if manual {
+			return true
 		}
 		if it.dateBaseSrc != "folder" { // no folder to check against: the same camera only
 			return it.Model != "" && it.Model == o.Model && it.Make == o.Make

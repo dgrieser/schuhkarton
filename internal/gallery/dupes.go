@@ -730,6 +730,7 @@ func (l *Library) findDupes(ctx context.Context) {
 		close(ch)
 		wg.Wait()
 		if hashed.Load() > 0 {
+			l.clean.ver.Add(1) // newly available signatures can change the date review count
 			l.markSigsDirty()
 		}
 	}

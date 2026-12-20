@@ -487,6 +487,42 @@ a review and continuing with another quick round all use the filtered list.
   the suggestion and uses the fallback shown with its source. *Später*
   leaves the decision open.
 
+  The list also compares cached image fingerprints, scene tags and
+  confirmed faces with dated photos in the folder. A matching file day
+  can support a weaker visual match. Two numbered photos up to 100
+  numbers away on either side can suggest a day if both and the file
+  modification date agree. These checks use local data. The file clock
+  may reflect when a copy or screenshot was saved.
+
+  **Vorschläge prüfen** opens the same checks as **Bearbeiten → Datum
+  prüfen** on a single photo. Admins can check a photographed print even
+  if the camera date is valid, the date was edited or a suggestion was
+  dismissed. Tap a thumbnail to open its photo in a new tab.
+  The manual comparison looks across folders for close copies. Both
+  modes estimate a year from the closest confirmed faces of the same person.
+  It considers up to five distinct days and requires at least three days
+  and 80% agreement. Conflicting estimates from different people suppress
+  the year suggestion.
+
+  With AI enabled, the next AI window also checks pending photo
+  suggestions, including those with an existing stamp reading. The worker
+  sends a preview and, when available, a matching scene as a reference
+  to the configured vision service. It checks for a
+  printed or handwritten capture date, compares the occasion and estimates
+  a six-hour period from the scene. The picker offers the midpoint of
+  that period as an editable starting time. These alternatives leave the
+  primary suggestion intact. Completed checks are reused until the photo,
+  reference, model or check version changes. Dismissed and manually dated
+  photos stay out of automatic review. **Bild prüfen (KI)** repeats the
+  check on demand, including stamp strips and, within the configured
+  photo scope, full-image OCR. It leaves stored descriptions and OCR
+  results alone.
+
+  Selecting a year keeps the month, day and time where possible. An
+  estimated time of day changes only the clock. **Übernehmen** copies
+  the draft into the editor. Check the whole timestamp before pressing
+  **Speichern**, which stores it as a complete date and time.
+
   The same review also offers dates from yellow or orange camera stamps
   when capture metadata is missing or suspect. The background check screens
   cached thumbnails, then crops candidate regions from the cached preview
