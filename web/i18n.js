@@ -405,7 +405,7 @@ window.I18N.en = {
   "Videos werden nicht wiederholt": "Videos play once",
   "Original herunterladen (D)": "Download original (D)",
   "Drucken (P)": "Print (P)",
-  "Zweiter Versuch, wenn das Modell in lautem Ton nichts hört": "Second try when the model hears nothing in loud sound",
+  "Zweiter Versuch bei fehlendem oder auffällig kurzem Text trotz lautem Ton": "Second try for missing or unusually short transcripts of loud recordings",
   "keiner": "none",
   "leer: keiner": "empty: none",
   "Gesprochen": "Spoken",

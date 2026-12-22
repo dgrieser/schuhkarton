@@ -858,7 +858,7 @@
           <label class="field"><span>${t('Modell')}</span>${modelField('smodel', C.ai.speech_model, 'ai.speech_model')}${lockNote('ai.speech_model')}</label>
           <label class="field"><span>${t('Gleichzeitige Anfragen')}</span><input type="number" id="swork" min="1" max="16" value="${C.ai.speech_workers || 2}" ${dis('ai.speech_workers')}></label>
         </div>
-        <label class="field"><span>${t('Zweiter Versuch, wenn das Modell in lautem Ton nichts hört')}</span>
+        <label class="field"><span>${t('Zweiter Versuch bei fehlendem oder auffällig kurzem Text trotz lautem Ton')}</span>
           ${models.length
             ? `<select id="sfb" ${dis('ai.speech_fallback')}><option value="">${t('keiner')}</option>${[...new Set([C.ai.speech_fallback, ...models])].filter(Boolean).map((m) => `<option ${m === C.ai.speech_fallback ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>`
             : `<input id="sfb" value="${esc(C.ai.speech_fallback || '')}" placeholder="${t('leer: keiner')}" spellcheck="false" ${dis('ai.speech_fallback')}>`}

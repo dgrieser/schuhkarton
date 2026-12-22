@@ -1,24 +1,34 @@
 package gallery
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
+	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
-func TestVolume(t *testing.T) {
-	out := "[Parsed_volumedetect_0 @ 0x1] mean_volume: -52.3 dB\n[Parsed_volumedetect_0 @ 0x1] max_volume: -18.0 dB\n"
-	if m, x := volume(meanVolumeRe, out), volume(maxVolumeRe, out); m != -52.3 || x != -18 {
-		t.Errorf("volume: %v %v", m, x)
+func TestSpeechLevels(t *testing.T) {
+	pcm := make([]byte, pcmPerSecond)
+	if m, p := speechLevels(pcm); !math.IsInf(m, -1) || !math.IsInf(p, -1) {
+		t.Fatal("silence", m, p)
 	}
-	// long and quiet, but a few loud words: not silence
-	if m, x := volume(meanVolumeRe, out), volume(maxVolumeRe, out); m < speechQuiet && x < speechPeak {
-		t.Error("loud peaks must keep the video")
+	binary.LittleEndian.PutUint16(pcm, 32768)
+	if m, p := speechLevels(pcm); m >= speechLoud || p != 0 {
+		t.Fatal("brief peak", m, p)
 	}
-	if v := volume(meanVolumeRe, "mean_volume: -inf dB"); !math.IsInf(v, -1) {
-		t.Errorf("silence: %v", v)
+	for i := range len(pcm) / 2 {
+		binary.LittleEndian.PutUint16(pcm[i*2:], 16384)
+	}
+	if m, p := speechLevels(pcm); math.Abs(m+6.02) > .01 || m != p {
+		t.Fatal("half amplitude", m, p)
 	}
 }
 
@@ -60,6 +70,9 @@ func TestTranscribeVideos(t *testing.T) {
 	}
 	mk("talk.mp4", "sine=frequency=440:sample_rate=16000:duration=1")
 	mk("quiet.mp4", "anullsrc=r=16000:cl=mono")
+	if out, err := exec.Command(ff, "-v", "error", "-i", filepath.Join(root, "talk.mp4"), "-an", "-c:v", "copy", filepath.Join(root, "mute.mp4")).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
 	writeTestJPEG(t, filepath.Join(root, "photo.jpg"), 40, 30)
 	f := &fakeAI{}
 	srv := f.server(t)
@@ -84,8 +97,13 @@ func TestTranscribeVideos(t *testing.T) {
 	if s == nil || s.Text != "Hallo Oma, guck mal!" || s.Lang != "de" {
 		t.Fatalf("speech: %+v", s)
 	}
-	if q := l.speechOf(byRel(l, "quiet.mp4")); q == nil || q.Text != "" {
-		t.Errorf("silent video: %+v", q)
+	for _, name := range []string{"quiet.mp4", "mute.mp4"} {
+		if q := l.speechOf(byRel(l, name)); q == nil || q.Text != "" {
+			t.Errorf("%s: %+v", name, q)
+		}
+	}
+	if files, err := filepath.Glob(filepath.Join(l.opt.CacheDir, "speech-*.pcm")); err != nil || len(files) != 0 {
+		t.Errorf("temporary audio left behind: %v, %v", files, err)
 	}
 	if l.SpeechApplies(byRel(l, "photo.jpg")) {
 		t.Error("a photo without Live Photo video has no sound")
@@ -135,5 +153,97 @@ func TestSpeechFallback(t *testing.T) {
 			t.Errorf("%s: model %q", fallback, s.Model)
 		}
 		l.Close()
+	}
+}
+
+func TestSparseSpeech(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		seconds            int
+		mean               float64
+		primary, alternate string
+		ask, replace       bool
+	}{
+		{"truncated", 19, -19, "Okay.", "Hello everyone, we all wish you a lovely weekend.", true, true},
+		{"brief response", 20, -21, "Okay.", "Yes, all right.", true, false},
+		{"empty fallback", 20, -21, "Okay.", "[Noise]", true, false},
+		{"short video", 4, -16, "Okay.", "", false, false},
+		{"quiet", 20, -42, "Okay.", "", false, false},
+		{"ordinary", 20, -20, "Look at the blue car!", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				text := tc.primary
+				if r.FormValue("model") == "second" {
+					asked.Store(true)
+					text = tc.alternate
+				}
+				json.NewEncoder(w).Encode(map[string]string{"text": text})
+			}))
+			defer srv.Close()
+			l := &Library{}
+			l.speechJob.client = newAIClient(AIOptions{URL: srv.URL, Key: "test", Model: "first"})
+			l.opt.Speech.Fallback = "second"
+			got, err := l.transcribePart(t.Context(), make([]byte, tc.seconds*pcmPerSecond), tc.mean)
+			want, model := tc.primary, "first"
+			if tc.replace {
+				want, model = tc.alternate, "second"
+			}
+			if err != nil || got.Text != want || got.Model != model || asked.Load() != tc.ask {
+				t.Fatalf("result %+v, fallback %v, error %v", got, asked.Load(), err)
+			}
+		})
+	}
+}
+
+func TestSpeechParts(t *testing.T) {
+	// A gap just before the request limit should be chosen over a
+	// mid-word cut. Concatenating the WAV payloads must recover every sample.
+	pcm := bytes.Repeat([]byte{0, 32}, 100*pcmPerSecond)
+	gap := 176 * pcmPerSecond
+	clear(pcm[gap : gap+pcmPerSecond/5])
+	wantCut := gap + pcmPerSecond/10
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		part := calls.Add(1)
+		file, h, err := r.FormFile("file")
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		defer file.Close()
+		data, err := io.ReadAll(file)
+		if err != nil || h.Filename != "audio.wav" || h.Header.Get("Content-Type") != "audio/wav" || len(data) < 44 ||
+			string(data[:4]) != "RIFF" || string(data[8:12]) != "WAVE" ||
+			binary.LittleEndian.Uint32(data[24:]) != speechRate ||
+			int(binary.LittleEndian.Uint32(data[40:])) != len(data)-44 {
+			t.Errorf("invalid WAV: %d bytes, %v", len(data), err)
+			w.WriteHeader(400)
+			return
+		}
+		want, text := pcm[:wantCut], "First."
+		if part == 2 {
+			want, text = pcm[wantCut:], "Second."
+		}
+		if !bytes.Equal(data[44:], want) {
+			t.Errorf("part %d: wrong samples (%d bytes, expected %d)", part, len(data)-44, len(want))
+		}
+		json.NewEncoder(w).Encode(map[string]string{"text": text, "language": "en"})
+	}))
+	defer srv.Close()
+	l := &Library{}
+	l.speechJob.client = newAIClient(AIOptions{URL: srv.URL, Key: "test", Model: "first"})
+	got, err := l.transcribePCM(t.Context(), bytes.NewReader(pcm), int64(len(pcm)))
+	if err != nil || calls.Load() != 2 || got.Text != "First. Second." || got.Lang != "en" {
+		t.Fatalf("result %+v, calls %d, error %v", got, calls.Load(), err)
+	}
+	if partial, err := l.transcribePCM(t.Context(), bytes.NewReader(pcm), int64(len(pcm))+2); err == nil || partial != nil {
+		t.Fatal("accepted a partial recording")
+	}
+	clear(pcm[:speechPart])
+	if text, err := l.transcribePCM(t.Context(), bytes.NewReader(pcm), speechPart); err != nil || text.Text != "" || calls.Load() != 3 {
+		t.Fatal("silent recording triggered a request", text, err, calls.Load())
 	}
 }

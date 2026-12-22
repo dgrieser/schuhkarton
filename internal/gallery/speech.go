@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,7 +32,7 @@ import (
 type SpeechOptions struct {
 	URL, Key string
 	Model    string
-	// Fallback is asked when Model hears nothing in sound loud enough for
+	// Fallback is asked when Model hears little or nothing in sound loud enough for
 	// speech (e.g. cohere-transcribe-03-2026 after whisper); "" none.
 	Fallback string
 	Workers  int
@@ -59,8 +61,7 @@ const speechMaxSeconds = 30 * 60
 const (
 	speechQuiet = -45.0
 	speechPeak  = -25.0
-	// speechLoud: the fallback model only gets sound at least this loud on
-	// average; it writes fluent sentences into quiet noise.
+	// The fallback model writes fluent sentences into quiet noise.
 	speechLoud = -40.0
 )
 
@@ -296,36 +297,7 @@ func (l *Library) transcribeOne(ctx context.Context, it *Item) error {
 			return fail(err)
 		}
 	}
-	audio, lvl, err := l.extractAudio(ctx, src, cmpInt(l.opt.Speech.MaxSeconds, speechMaxSeconds))
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fail(err)
-	}
-	if audio == nil || lvl.quiet() {
-		// no sound, or too quiet for speech: done without asking the model
-		l.setSpeech(it, &SpeechInfo{Model: j.client.opt.Model, At: time.Now().Unix()})
-		j.handled(false, 0)
-		l.kickXMP()
-		return nil
-	}
-	s, err := j.client.transcribe(ctx, audio, "audio.mp3", j.client.opt.Model)
-	if fb := l.opt.Speech.Fallback; err == nil && s.Text == "" && fb != "" && fb != j.client.opt.Model && lvl.mean >= speechLoud {
-		// nothing heard in loud sound: a second model listens. Only a busy
-		// service makes the file wait; other errors (a model the service
-		// does not have) leave the first answer.
-		s2, err2 := j.client.transcribe(ctx, audio, "audio.mp3", fb)
-		var ae *aiError
-		switch {
-		case err2 == nil && s2.Text != "":
-			s = s2
-		case err2 != nil && (ctx.Err() != nil || (errors.As(err2, &ae) && ae.transient)):
-			err = err2
-		case err2 != nil:
-			l.logf("speech %s: %s: %v", it.Rel, fb, err2)
-		}
-	}
+	s, err := l.transcribeAudio(ctx, src)
 	if err != nil {
 		if stop := jobStop(ctx, err); stop != nil {
 			return stop
@@ -342,70 +314,160 @@ func (l *Library) transcribeOne(ctx context.Context, it *Item) error {
 	return nil
 }
 
-var (
-	meanVolumeRe = regexp.MustCompile(`mean_volume:\s*(-?[0-9.]+|-inf) dB`)
-	maxVolumeRe  = regexp.MustCompile(`max_volume:\s*(-?[0-9.]+|-inf) dB`)
+// Keep a short recording together. Long recordings use bounded WAV
+// requests (under 6 MB) so one missed passage need not sink the whole file.
+const (
+	speechRate   = 16000
+	pcmPerSecond = speechRate * 2 // signed 16-bit mono
+	speechPart   = 180 * pcmPerSecond
 )
 
-// volume reads a volumedetect value (-inf: silence; missing: loud).
-func volume(re *regexp.Regexp, text string) float64 {
-	m := re.FindStringSubmatch(text)
-	if m == nil {
-		return 0
-	}
-	if m[1] == "-inf" {
-		return math.Inf(-1)
-	}
-	v, err := strconv.ParseFloat(m[1], 64)
-	if err != nil {
-		return 0
-	}
-	return v
-}
-
-// audioLevel is the mean and peak volume of a sound in dB.
-type audioLevel struct{ mean, max float64 }
-
-// quiet: too quiet to hold speech.
-func (a audioLevel) quiet() bool { return a.mean < speechQuiet && a.max < speechPeak }
-
-// extractAudio returns the sound of a video as small mono MP3 (nil: the
-// video has none) and how loud it is.
-func (l *Library) extractAudio(ctx context.Context, src string, maxSec int) ([]byte, audioLevel, error) {
-	var lvl audioLevel
+// Decode once to a private, temporary PCM file. Re-encoding as low-bitrate
+// MP3 can turn an entire conversation into a single word for Whisper.
+func (l *Library) transcribeAudio(ctx context.Context, src string) (*SpeechInfo, error) {
 	if l.media.ffmpeg == "" {
-		return nil, lvl, errors.New("ffmpeg fehlt")
+		return nil, errors.New("ffmpeg fehlt")
 	}
-	tmp, err := os.CreateTemp(l.opt.CacheDir, "speech-*.mp3")
+	tmp, err := os.CreateTemp(l.opt.CacheDir, "speech-*.pcm")
 	if err != nil {
-		return nil, lvl, err
+		return nil, err
 	}
 	tmp.Close()
 	defer os.Remove(tmp.Name())
-	cmd := exec.CommandContext(ctx, l.media.ffmpeg, "-v", "info", "-nostats", "-y", "-i", src, "-vn", "-sn", "-dn",
-		"-t", strconv.Itoa(maxSec), "-ac", "1", "-ar", "16000", "-af", "volumedetect",
-		"-c:a", "libmp3lame", "-b:a", "32k", "-f", "mp3", tmp.Name())
+	maxSec := cmpInt(l.opt.Speech.MaxSeconds, speechMaxSeconds)
+	cmd := exec.CommandContext(ctx, l.media.ffmpeg, "-v", "error", "-nostdin", "-y", "-i", src, "-vn", "-sn", "-dn",
+		"-t", strconv.Itoa(maxSec), "-ac", "1", "-ar", strconv.Itoa(speechRate), "-c:a", "pcm_s16le", "-f", "s16le", tmp.Name())
 	out, err := l.ffmpegOutput(ctx, cmd)
-	text := string(out)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, lvl, ctx.Err()
+			return nil, ctx.Err()
 		}
-		if strings.Contains(text, "does not contain any stream") || strings.Contains(text, "Output file is empty") ||
-			strings.Contains(text, "matches no streams") {
-			return nil, lvl, nil
+		text := string(out)
+		if strings.Contains(text, "does not contain any stream") || strings.Contains(text, "matches no streams") ||
+			strings.Contains(text, "Output file is empty") {
+			return &SpeechInfo{Model: l.speechJob.client.opt.Model, At: time.Now().Unix()}, nil
 		}
-		return nil, lvl, fmt.Errorf("ffmpeg: %v %s", err, lastLine(text))
+		return nil, fmt.Errorf("ffmpeg: %v %s", err, lastLine(text))
 	}
-	b, err := os.ReadFile(tmp.Name())
+	f, err := os.Open(tmp.Name())
 	if err != nil {
-		return nil, lvl, err
+		return nil, err
 	}
-	if len(b) == 0 {
-		return nil, lvl, nil
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
-	lvl = audioLevel{mean: volume(meanVolumeRe, text), max: volume(maxVolumeRe, text)}
-	return b, lvl, nil
+	return l.transcribePCM(ctx, f, st.Size())
+}
+
+// Pick the quietest 200 ms near the boundary and split at its midpoint.
+// Leave at least ten seconds of context for the next request.
+func speechCut(pcm []byte, remaining int64) int {
+	if int64(len(pcm)) == remaining {
+		return len(pcm)
+	}
+	const window = pcmPerSecond / 5
+	limit := min(int64(len(pcm)), remaining-10*pcmPerSecond)
+	cut, best := 0, math.Inf(1)
+	for end := int(limit); end > int(limit)-10*pcmPerSecond; end -= window {
+		rms, _ := speechLevels(pcm[end-window : end])
+		if cut == 0 || rms < best {
+			cut, best = end-window/2, rms
+		}
+	}
+	return cut
+}
+
+// Measure each part in dBFS before deciding whether to send it.
+func speechLevels(pcm []byte) (mean, peak float64) {
+	n := len(pcm) / 2
+	var sum float64
+	var maxAmp int
+	for len(pcm) >= 2 {
+		v := int(int16(binary.LittleEndian.Uint16(pcm)))
+		maxAmp = max(maxAmp, v, -v)
+		sum += float64(v * v)
+		pcm = pcm[2:]
+	}
+	return 10 * math.Log10(sum/float64(n)/(32768*32768)), 20 * math.Log10(float64(maxAmp)/32768)
+}
+
+func (l *Library) transcribePCM(ctx context.Context, f io.ReaderAt, size int64) (*SpeechInfo, error) {
+	if size%2 != 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	result := &SpeechInfo{Model: l.speechJob.client.opt.Model}
+	var parts, models []string
+	longest := 0
+	buf := make([]byte, min(size, speechPart))
+	for offset := int64(0); offset < size; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pcm := buf[:min(int64(len(buf)), size-offset)]
+		if _, err := f.ReadAt(pcm, offset); err != nil {
+			return nil, err
+		}
+		pcm = pcm[:speechCut(pcm, size-offset)]
+		offset += int64(len(pcm))
+		mean, peak := speechLevels(pcm)
+		if mean < speechQuiet && peak < speechPeak {
+			continue
+		}
+		s, err := l.transcribePart(ctx, pcm, mean)
+		if err != nil {
+			return nil, err
+		}
+		if s.Text == "" {
+			continue
+		}
+		parts = append(parts, s.Text)
+		if !slices.Contains(models, s.Model) {
+			models = append(models, s.Model)
+		}
+		if s.Lang != "" && len(s.Text) > longest {
+			longest, result.Lang = len(s.Text), s.Lang
+		}
+	}
+	result.Text = strings.Join(parts, " ")
+	if len(models) > 0 {
+		result.Model = strings.Join(models, " + ")
+	}
+	result.At = time.Now().Unix()
+	return result, nil
+}
+
+func (l *Library) transcribePart(ctx context.Context, pcm []byte, mean float64) (*SpeechInfo, error) {
+	c := l.speechJob.client
+	audio := speechWAV(pcm)
+	s, err := c.transcribe(ctx, audio, "audio.wav", c.opt.Model)
+	fb := l.opt.Speech.Fallback
+	if err != nil || fb == "" || fb == c.opt.Model || mean < speechLoud {
+		return s, err
+	}
+	// A single "Okay." can be a clipped answer. Give the second model
+	// a chance on substantial recordings with very little recognized text.
+	words := len(strings.Fields(s.Text))
+	seconds := len(pcm) / pcmPerSecond
+	if words > 0 && (seconds < 10 || words > max(3, seconds/10)) {
+		return s, nil
+	}
+	other, err := c.transcribe(ctx, audio, "audio.wav", fb)
+	if err != nil {
+		var ae *aiError
+		if ctx.Err() != nil || (errors.As(err, &ae) && ae.transient) {
+			return nil, err
+		}
+		l.logf("speech fallback %s: %v", fb, err)
+		return s, nil
+	}
+	// Keep brief, plausible answers unless the second pass recovered
+	// substantially more speech. Both passes already filter boilerplate.
+	if (words == 0 && other.Text != "") || len(strings.Fields(other.Text)) >= max(words+4, 2*words) {
+		return other, nil
+	}
+	return s, nil
 }
 
 func lastLine(s string) string {
@@ -421,12 +483,8 @@ func (c *aiClient) transcribe(ctx context.Context, audio []byte, name, model str
 	if err != nil {
 		return nil, err
 	}
-	contentType := "audio/mpeg"
-	if strings.HasSuffix(name, ".wav") {
-		contentType = "audio/wav"
-	}
 	resp, err := endpoint.Transcribe(ctx, ai.AudioRequest{
-		Data: audio, Filename: name, ContentType: contentType, Model: model, Temperature: new(0.0),
+		Data: audio, Filename: name, ContentType: "audio/wav", Model: model, Temperature: new(0.0),
 	})
 	if err != nil {
 		return nil, galleryError(ctx, err)
@@ -527,16 +585,20 @@ func TestSpeech(ctx context.Context, o SpeechOptions) SpeechTest {
 
 // silentWAV is one second of silence, 16 kHz mono.
 func silentWAV() []byte {
-	const rate, n = 16000, 16000
+	return speechWAV(make([]byte, pcmPerSecond))
+}
+
+func speechWAV(pcm []byte) []byte {
 	var b bytes.Buffer
+	b.Grow(44 + len(pcm))
 	b.WriteString("RIFF")
-	binary.Write(&b, binary.LittleEndian, uint32(36+n*2))
+	binary.Write(&b, binary.LittleEndian, uint32(36+len(pcm)))
 	b.WriteString("WAVEfmt ")
-	for _, v := range []any{uint32(16), uint16(1), uint16(1), uint32(rate), uint32(rate * 2), uint16(2), uint16(16)} {
+	for _, v := range []any{uint32(16), uint16(1), uint16(1), uint32(speechRate), uint32(pcmPerSecond), uint16(2), uint16(16)} {
 		binary.Write(&b, binary.LittleEndian, v)
 	}
 	b.WriteString("data")
-	binary.Write(&b, binary.LittleEndian, uint32(n*2))
-	b.Write(make([]byte, n*2))
+	binary.Write(&b, binary.LittleEndian, uint32(len(pcm)))
+	b.Write(pcm)
 	return b.Bytes()
 }

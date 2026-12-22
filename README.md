@@ -890,19 +890,23 @@ are not written into the files.
 ### Speech recognition
 
 *Einstellungen → KI → Sprache erkennen* writes down what is said in videos
-and Live Photos with a transcription model behind `/audio/transcriptions`;
-the default is `whisper-large-v3-turbo` at mittwald AI hosting. When it
-hears nothing although the sound is loud enough for speech, a second model
-listens (`ai.speech_fallback`, default `cohere-transcribe-03-2026`): it catches
-speech in noisy clips that whisper drops, but gives no confidence values, so
-it only gets loud sound. ffmpeg takes the sound as
-small mono MP3 (at most 30 minutes per video). Videos without sound or with
-very quiet sound are skipped, and what the models tend to invent for silence
-and noise ("Vielen Dank.", "*Musik*", "Untertitel im Auftrag des ZDF",
-endless repetitions, segments the model was unsure of) is dropped. The text
-lives in `speech.json`, is found by the search (`typ:gesprochen` finds videos
-with speech) and shows under *Gesprochen* in the details; admins can have it
-recognized again.
+and Live Photos with a transcription model behind `/audio/transcriptions`.
+The default is `whisper-large-v3-turbo` at mittwald AI hosting. For speech
+recognition, ffmpeg extracts only the audio as 16 kHz mono PCM, up to 30
+minutes per video. The service receives lossless WAV audio in requests of
+up to three minutes (about 5.8 MB). Long recordings are split near quiet
+points and the results are joined in order.
+
+When a loud recording yields no text or unusually few words, a second
+model listens (`ai.speech_fallback`, default `cohere-transcribe-03-2026`).
+It replaces a nonempty answer only if it recovers substantially more
+words. Each part uses its own original volume to avoid amplifying quiet
+noise. Admins can use *Neu anhören* to revisit an existing transcript.
+
+Videos without audio and very quiet passages are skipped. The app filters
+common invented phrases, noise annotations, repetitions and low-confidence
+segments. The text lives in `speech.json` and appears under *Gesprochen* in
+the details. Search for `typ:gesprochen` to find videos with speech.
 
 ```yaml
 ai:

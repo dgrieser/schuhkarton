@@ -162,7 +162,7 @@ func (f *fakeAI) server(t *testing.T) *httptest.Server {
 				return
 			}
 			defer file.Close()
-			want := map[string]string{"audio.mp3": "audio/mpeg", "test.wav": "audio/wav"}
+			want := map[string]string{"audio.wav": "audio/wav", "test.wav": "audio/wav"}
 			if got := h.Header.Get("Content-Type"); got != want[h.Filename] {
 				t.Errorf("unexpected audio type for %s: %s", h.Filename, got)
 			}
