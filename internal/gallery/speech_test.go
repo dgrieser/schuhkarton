@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -245,5 +247,38 @@ func TestSpeechParts(t *testing.T) {
 	clear(pcm[:speechPart])
 	if text, err := l.transcribePCM(t.Context(), bytes.NewReader(pcm), speechPart); err != nil || text.Text != "" || calls.Load() != 3 {
 		t.Fatal("silent recording triggered a request", text, err, calls.Load())
+	}
+}
+
+func TestSpeechReviews(t *testing.T) {
+	l := &Library{opt: Options{Roots: []Root{{Name: "B"}}}, items: []*Item{
+		{ID: "still", Kind: Photo},
+		{ID: "photo", Kind: Photo, Rel: "album/live.jpg", LiveVideo: "motion"},
+		{ID: "motion", Kind: Video, LivePhoto: "photo"},
+		{ID: "silent", Kind: Video, Rel: "silent.mov"},
+		{ID: "error", Kind: Video, Rel: "bad.mov"},
+		{ID: "waiting", Kind: Video, Rel: "new.mov"},
+		{ID: "queued", Kind: Video, Rel: "again.mov"},
+	}}
+	if len(l.SpeechReviews()) != 0 {
+		t.Fatal("speech disabled")
+	}
+	l.speechJob.client = &aiClient{}
+	l.speechJob.urgent.ids = map[string]bool{"queued": true}
+	l.speech.items = map[string]*SpeechInfo{
+		"B/album/live.jpg": {At: 123, Model: "a + b", Text: strings.Repeat("ü ", 60)},
+		"B/silent.mov":     {At: 456},
+		"B/bad.mov":        {At: 789, Model: "a", Err: "private details"},
+	}
+	got := l.SpeechReviews()
+	want := []SpeechReview{
+		{ID: "photo", Name: "live.jpg", State: "text", At: 123, Model: "a + b", Words: 60, Preview: strings.Repeat("ü ", 50) + "…"},
+		{ID: "silent", Name: "silent.mov", State: "empty", At: 456},
+		{ID: "error", Name: "bad.mov", State: "failed", At: 789, Model: "a"},
+		{ID: "waiting", Name: "new.mov", State: "waiting"},
+		{ID: "queued", Name: "again.mov", State: "queued"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }

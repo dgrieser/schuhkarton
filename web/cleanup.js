@@ -35,6 +35,9 @@
   const faceTitles = { name: 'Gesichter ohne Namen', approve: 'Nicht bestätigte Gesichter' };
   const faceRounds = SK.Quick.list.filter((q) => q.route);
   const TABS = [['dupes', 'duplikate', 'Duplikate', 'dupes'], ...Object.entries(KIND).map(([k, d]) => [k, d.route, d.title, d.icon])];
+  const speechOn = () => S.config?.speech === 'on';
+  const speechHint = 'Videos und Live Photos filtern und die Auswahl neu anhören';
+  TABS.push(['speech', 'sprachepruefen', 'Spracherkennung', 'text', speechOn]);
   const faceTabs = faceRounds.map((q) => [q.key, q.route, faceTitles[q.key], q.key === 'name' ? 'face' : 'people', q.can]);
   for (const q of faceRounds) SK.NAV_PARENT[q.route] = 'aufraeumen';
   for (const [, r] of TABS) SK.NAV_PARENT[r] = 'aufraeumen';
@@ -162,6 +165,7 @@
         ${Object.entries(KIND).map(([k, d]) => card(k, d.route, d.title, d.icon, st && k === 'small' ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : d.hint)).join('')}
         ${geoOn() ? `<div class="cl-card"><a class="cl-card-main" href="#/ortegps">${icon('pin')}<span class="qk-text"><b>${esc(t('Orte aus GPS'))}</b><small>${esc(t('Ortsnamen aus der GPS-Position übernehmen, vor allem für Fotos ohne Ort'))}</small></span>
           <em class="qk-n"></em>${icon('right')}</a></div>` : ''}
+        ${speechOn() ? card('speech', 'sprachepruefen', 'Spracherkennung', 'text', speechHint) : ''}
         ${faceCards()}${badCard()}</div>`;
       for (const b of $$('[data-cround]', view)) b.onclick = () => (b.dataset.cround === 'dupes' ? SK.dupes?.round() : round(b.dataset.cround));
       for (const b of $$('[data-fround]', view)) b.onclick = () => SK.Quick.avail().find((q) => q.key === b.dataset.fround)?.run();
@@ -575,6 +579,99 @@
     return esc(docWhy(c.why));
   };
 
+  // Free text matches partial names. Choosing a suggestion pins that person
+  // by ID so similar names stay distinct, even across review rounds.
+  const peopleField = () => `<div class="cl-people">
+    <label for="cl-person">${t('Personen (eine oder mehrere)')}</label>
+    <div class="cl-combo">
+      <input id="cl-person" class="filter-in" type="search" name="personQuery" autocomplete="off"
+        role="combobox" aria-controls="cl-options" aria-expanded="false" aria-autocomplete="list" placeholder="${esc(t('Person suchen …'))}">
+      <button type="button" aria-label="${esc(t('Personen anzeigen'))}" tabindex="-1">${icon('down')}</button>
+      <div id="cl-options" role="listbox" aria-label="${esc(t('Personen'))}" hidden></div>
+    </div>
+    <div class="cl-chosen"></div>
+  </div>`;
+  const loadNames = () => 'people' in S.peopleInfo ? null : SK.loadPeople({ quiet: true }).catch(() => null);
+  const lower = (s) => (s || '').trim().toLowerCase();
+  function bindPeople(form, items, saved, draw) {
+    const field = $('.cl-people', form), input = $('#cl-person', field), list = $('#cl-options', field);
+    const chosen = $('.cl-chosen', field), toggle = $('button', field);
+    const ids = new Set(items.flatMap((c) => itemOf(c)?.pp || []));
+    const people = S.people.filter((p) => p.name && ids.has(p.id)).sort((a, b) => a.name.localeCompare(b.name, SK.LANG));
+    const selected = new Map(saved);
+    let options = [], active = -1;
+    const chips = () => {
+      chosen.innerHTML = [...selected].map(([id, name]) =>
+        `<button type="button" class="chip" data-remove="${esc(id)}">${esc(name)}${icon('x')}</button>`).join('');
+    };
+    const close = () => {
+      list.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+      active = -1;
+    };
+    const open = () => {
+      close();
+      const q = lower(input.value);
+      options = people.filter((p) => !selected.has(p.id) && lower(p.name).includes(q));
+      list.innerHTML = options.map((p, i) => `<div role="option" aria-selected="false" id="cl-opt-${i}" data-opt="${i}">${esc(p.name)}</div>`).join('')
+        || `<div>${t('Keine Treffer')}</div>`;
+      list.hidden = false;
+      input.setAttribute('aria-expanded', 'true');
+    };
+    const choose = (p) => {
+      if (!p) return;
+      selected.set(p.id, p.name);
+      input.value = '';
+      chips();
+      input.focus();
+      close();
+      draw();
+    };
+    toggle.onmousedown = list.onmousedown = (e) => e.preventDefault();
+    toggle.onclick = () => {
+      const show = list.hidden;
+      input.focus();
+      if (show) open(); else close();
+    };
+    input.oninput = open;
+    input.onclick = open;
+    input.onblur = close;
+    input.onkeydown = (e) => {
+      if (e.key === 'Escape' && !list.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+      if (e.key === 'Enter' && !list.hidden) {
+        e.preventDefault();
+        choose(options[Math.max(0, active)]);
+      }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      if (list.hidden) open();
+      if (!options.length) return;
+      if (active >= 0) list.children[active].setAttribute('aria-selected', 'false');
+      active = e.key === 'ArrowDown' ? (active + 1) % options.length : active <= 0 ? options.length - 1 : active - 1;
+      const el = list.children[active];
+      el.setAttribute('aria-selected', 'true');
+      input.setAttribute('aria-activedescendant', el.id);
+      el.scrollIntoView({ block: 'nearest' });
+    };
+    list.onclick = (e) => choose(options[e.target.dataset.opt]);
+    chosen.onclick = (e) => {
+      const b = e.target.closest('[data-remove]');
+      if (b) { selected.delete(b.dataset.remove); chips(); draw(); }
+    };
+    form.addEventListener('reset', () => { selected.clear(); chips(); close(); });
+    chips();
+    return selected;
+  }
+
+  function peopleMatch({ personQuery, people }) {
+    const q = lower(personQuery);
+    if (!q && !people.size) return () => true;
+    const ids = new Set(people.keys());
+    if (q) for (const p of S.people) if (lower(p.name).includes(q)) ids.add(p.id);
+    return (c) => itemOf(c)?.pp?.some((id) => ids.has(id));
+  }
+
   function bindFilters(form, draw) {
     form.onsubmit = (e) => e.preventDefault();
     form.oninput = draw;
@@ -611,15 +708,18 @@
         : select('place', 'Ort', items.flatMap(placesOf), (k) => k, (a, b) => a.localeCompare(b, SK.LANG))}
       ${select('year', dates ? 'Vorgeschlagenes Jahr' : 'Jahr', choices.map((h) => h.year), (k) => k === 'unknown' ? t('Unbekannt') : k, (a, b) => (+b || 0) - (+a || 0))}
       <label>${esc(t('Suche'))}<input type="search" class="filter-in" name="query" placeholder="${esc(t(dates ? 'Datei oder Ordner' : 'Ort, Datei, Ordner'))}"></label>
+      ${peopleField()}
       <strong aria-live="polite"></strong>
       <button type="reset" class="btn">${icon('refresh')}${esc(t('Zurücksetzen'))}</button>
       ${reviewButtons('Schnell prüfen')}
     </form>`;
   }
 
-  function reviewMatch(kind, { source, base, place, year, query }) {
+  function reviewMatch(kind, filters) {
+    const { source, base, place, year, query } = filters;
+    const byPerson = peopleMatch(filters);
     const needle = query.trim().toLowerCase();
-    return (c) => proposals(kind, c).some((h) => (!source || h.source === source) && (!year || h.year === year))
+    return (c) => byPerson(c) && proposals(kind, c).some((h) => (!source || h.source === source) && (!year || h.year === year))
       && (!base || (c.baseSrc || 'unknown') === base)
       && (!place || placesOf(c).includes(place))
       && (!needle || [c.root, c.album, c.name, c.place, c.alt].some((s) => s?.toLowerCase().includes(needle)));
@@ -633,9 +733,10 @@
       const gen = (view.clGen = (view.clGen || 0) + 1);
       const here = () => SK.route().view === d.route && view.isConnected && view.clGen === gen;
       let items;
+      const filterable = kind === 'dates' || kind === 'place';
       const status = loadStatus();
       try {
-        items = await list(kind);
+        [items] = await Promise.all([list(kind), filterable && loadNames()]);
       } catch (e) {
         $('.sub', view).textContent = t('Nicht erreichbar');
         return;
@@ -643,7 +744,6 @@
       if (!here()) return;
       const paint = (items, st) => {
         const hint = kind === 'small' && st ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : t(d.hint);
-        const filterable = kind === 'dates' || kind === 'place';
         view.innerHTML = `${tabs(kind)}<div class="head"><div><h1>${esc(t(d.title))}</h1><div class="sub">${items.length && !filterable ? `${esc(SK.pl(items.length, '{n} Foto', '{n} Fotos'))} · ` : ''}${esc(hint)}</div></div>
             ${items.length && !filterable ? reviewButtons('Schnell prüfen') : ''}</div>
           ${kind === 'orient' || kind === 'docs' ? checkLine(st) : ''}
@@ -655,10 +755,10 @@
         if (!items.length) { filters = {}; return; }
         const form = $('.cl-filters', view), grid = $('.cl-grid', view);
         const steps = $('[data-steps]', view), quick = $('[data-round]', view);
-        let shown = items, matches;
+        let shown = items, matches, people;
         const draw = () => {
           if (form) {
-            filters = Object.fromEntries(new FormData(form));
+            filters = { ...Object.fromEntries(new FormData(form)), people };
             matches = reviewMatch(kind, filters);
             shown = items.filter(matches);
             $('strong', form).textContent = t('{n} von {total}', { n: num(shown.length), total: num(items.length) });
@@ -670,6 +770,7 @@
         };
         if (form) {
           for (const field of form.elements) if (filters[field.name]) field.value = filters[field.name];
+          people = bindPeople(form, items, filters.people, draw);
           bindFilters(form, draw);
         }
         draw();
@@ -709,6 +810,167 @@
       setTimeout(tick, 20000);
     };
   }
+
+  // ---------------------------------------------------------------------------
+  // Speech is a catalogue of recordings, not a backlog of decisions. In
+  // particular, empty results and short transcripts can be worth revisiting.
+  const speechStates = { text: 'Mit Text', empty: 'Ohne Text', failed: 'Fehlgeschlagen', waiting: 'Ausstehend', queued: 'In der Warteschlange' };
+  const speechModels = (c) => c.model ? c.model.split(' + ') : [];
+  function speechFilters(items, saved) {
+    const select = (name, title, opts) => `<label>${t(title)}<select class="filter-in" name="${name}"><option value="">${t('Alle')}</option>${opts.map(([key, label]) =>
+      `<option value="${esc(key)}">${esc(label)}</option>`).join('')}</select></label>`;
+    const field = (name, title, type = 'date') => `<label>${t(title)}<input type="${type}" class="filter-in" name="${name}"${type === 'number' ? ' min="0" inputmode="numeric"' : ''}></label>`;
+    const models = new Set(items.flatMap(speechModels));
+    if (saved.model) models.add(saved.model);
+    const places = [...new Set(items.map((c) => itemOf(c)?.p).filter(Boolean))].sort((a, b) => a.localeCompare(b, SK.LANG));
+    return `<form class="cl-filters sp-filters">
+      ${peopleField()}
+      <label>${t('Ort')}<input type="search" class="filter-in" name="place" list="sp-places" autocomplete="off" placeholder="${t('Alle')}">
+        <datalist id="sp-places">${places.map((p) => `<option value="${esc(p)}"></option>`).join('')}</datalist></label>
+      ${select('model', 'Modell', [...models].sort().map((m) => [m, m]))}
+      ${field('from', 'Aufnahme von')}${field('to', 'Aufnahme bis')}
+      ${field('heardFrom', 'Transkribiert von')}${field('heardTo', 'Transkribiert bis')}
+      ${select('state', 'Ergebnis', Object.entries(speechStates).map(([k, v]) => [k, t(v)]))}
+      ${select('kind', 'Art', [['video', t('Video')], ['live', t('Live Photo')]])}
+      ${field('minWords', 'Wörter ab', 'number')}${field('maxWords', 'Wörter bis', 'number')}
+      <strong aria-live="polite"></strong>
+      <button type="reset" class="btn">${icon('refresh')}${t('Zurücksetzen')}</button>
+      <button type="button" class="btn" data-all></button>
+      <button type="button" class="btn primary" data-retry>${icon('refresh')}<span></span></button>
+    </form>`;
+  }
+
+  function speechMatch(f) {
+    const byPerson = peopleMatch(f), place = lower(f.place);
+    // Captures are wall-clock dates stored as UTC. Recognition times are real
+    // instants, displayed in local time. Both end dates include the whole day.
+    const start = f.heardFrom && new Date(f.heardFrom + 'T00:00:00');
+    const end = f.heardTo && new Date(f.heardTo + 'T00:00:00');
+    if (end) end.setDate(end.getDate() + 1);
+    return (c) => {
+      const it = itemOf(c);
+      if (!it || !byPerson(c) || !lower(it.p).includes(place)) return false;
+      if (f.kind && (it.k === 2 ? 'video' : 'live') !== f.kind) return false;
+      if (f.state && c.state !== f.state || f.model && !speechModels(c).includes(f.model)) return false;
+      if (f.from || f.to) {
+        const day = it.t && new Date(it.t * 1000).toISOString().slice(0, 10);
+        if (!day || f.from && day < f.from || f.to && day > f.to) return false;
+      }
+      const done = c.state === 'text' || c.state === 'empty';
+      if ((start || end || f.minWords || f.maxWords) && !done) return false;
+      if ((start || end) && (!c.at || start && c.at * 1000 < start || end && c.at * 1000 >= end)) return false;
+      return (!f.minWords || c.words >= +f.minWords) && (!f.maxWords || c.words <= +f.maxWords);
+    };
+  }
+
+  function speechCard(c, checked) {
+    const it = itemOf(c), queued = c.state === 'queued';
+    if (!it) return ''; // removed since the list was loaded
+    const when = c.at && new Date(c.at * 1000).toLocaleString(SK.LANG, { dateStyle: 'medium', timeStyle: 'short' });
+    const details = [c.model, when].filter(Boolean).join(' · ');
+    const stamp = [it.t && SK.fmtDay(it.t), it.p].filter(Boolean).join(' · ');
+    return `<article class="cl-th sp-card">
+      <label><input type="checkbox" value="${esc(c.id)}"${checked ? ' checked' : ''}${queued ? ' disabled' : ''}>
+        <span class="cl-pic"><img loading="lazy" decoding="async" alt="" src="${thumb(c)}"></span>
+        <span class="sp-copy"><b>${esc(c.name)}</b><span>${esc(stamp)}</span>
+          <strong>${c.state === 'text' ? SK.pl(c.words, '{n} Wort', '{n} Wörter') : t(speechStates[c.state])}</strong>
+          ${c.preview ? `<span class="sp-preview">${esc(c.preview)}</span>` : ''}
+          <small>${esc(details)}</small></span>
+      </label>${SK.reviewTab(c.id)}
+    </article>`;
+  }
+
+  let speechSaved = {};
+  SK.VIEWS.sprachepruefen = async (view) => {
+    if (!admin()) { onlyAdmins(view, 'Spracherkennung'); return; }
+    view.innerHTML = `${tabs('speech')}<div class="head sp-head"><div><h1>${t('Spracherkennung')}</h1>
+      <div class="sub">${t(speechHint)}</div></div>
+      <button type="button" class="btn icon" data-reload title="${t('Aktualisieren')}">${icon('refresh')}</button></div>
+      <section class="sp-results">${SK.loading()}</section>`;
+    const root = $('.sp-results', view), reload = $('[data-reload]', view);
+    const selected = new Set();
+    if (!speechOn()) { root.textContent = t('Spracherkennung ist ausgeschaltet'); reload.hidden = true; return; }
+    async function load() {
+      reload.disabled = true;
+      let items;
+      try {
+        const [r] = await Promise.all([api('/api/admin/cleanup/speech'), loadNames()]);
+        items = r.items.filter((c) => itemOf(c));
+      } catch {
+        if (root.isConnected) { root.textContent = t('Nicht erreichbar'); reload.disabled = false; }
+        return;
+      }
+      if (!root.isConnected) return;
+      reload.disabled = false;
+      root.innerHTML = speechFilters(items, speechSaved) + '<div class="sp-grid"></div><button class="btn sp-more" type="button"></button>';
+      const form = $('form', root), grid = $('.sp-grid', root), more = $('.sp-more', root);
+      const all = $('[data-all]', form), retry = $('[data-retry]', form);
+      for (const field of form.elements) if (speechSaved[field.name]) field.value = speechSaved[field.name];
+      let shown, eligible, limit;
+      function actions() {
+        $('strong', form).textContent = t('{n} von {total}', { n: num(shown.length), total: num(items.length) });
+        all.textContent = t(selected.size ? 'Auswahl aufheben' : 'Alle auswählen');
+        all.disabled = !eligible.length;
+        retry.disabled = !selected.size || !form.checkValidity();
+        $('span', retry).textContent = t('Neu anhören ({n})', { n: num(selected.size) });
+      }
+      function page() {
+        const next = shown.slice(limit, limit + 60);
+        grid.insertAdjacentHTML('beforeend', next.map((c) => speechCard(c, selected.has(c.id))).join(''));
+        limit += next.length;
+        more.hidden = limit >= shown.length;
+        more.textContent = t('Mehr anzeigen');
+      }
+      function draw() {
+        speechSaved = { ...Object.fromEntries(new FormData(form)), people };
+        shown = items.filter(speechMatch(speechSaved));
+        eligible = shown.filter((c) => c.state !== 'queued').map((c) => c.id);
+        // Never submit a hidden selection after changing the filters.
+        const allowed = new Set(eligible);
+        for (const id of selected) if (!allowed.has(id)) selected.delete(id);
+        grid.innerHTML = shown.length ? '' : `<div class="empty">${t('Keine Treffer')}</div>`;
+        limit = 0;
+        page();
+        actions();
+      }
+      const people = bindPeople(form, items, speechSaved.people, draw);
+      bindFilters(form, draw);
+      more.onclick = page;
+      grid.onchange = ({ target }) => {
+        if (target.checked) selected.add(target.value); else selected.delete(target.value);
+        actions();
+      };
+      all.onclick = () => {
+        if (selected.size) selected.clear(); else for (const id of eligible) selected.add(id);
+        for (const box of $$('input', grid)) box.checked = selected.has(box.value);
+        actions();
+      };
+      retry.onclick = async () => {
+        const ids = [...selected].filter((id) => S.byId.has(id));
+        if (ids.length !== selected.size) { draw(); toast(t('Die Auswahl hat sich geändert. Bitte erneut prüfen.')); return; }
+        if (!ids.length || !await ui.confirmDlg(t('Sprache für {n} Aufnahmen neu erkennen?', { n: num(ids.length) }),
+          t('Die Tonspuren gehen sofort an den eingerichteten Dienst. Bisherige Texte werden ersetzt. Auch Videobeschreibungen können sich ändern.'),
+          t('Neu anhören')) || !form.isConnected) return;
+        reload.disabled = true;
+        root.inert = true;
+        // Bound each request and its undo record, even on large libraries.
+        let changed = 0;
+        for (let i = 0; i < ids.length; i += 500) {
+          const batch = ids.slice(i, i + 500);
+          const r = await ui.call('/api/admin/speech', { ids: batch });
+          if (!r) break;
+          changed += r.changed;
+          for (const id of batch) selected.delete(id);
+        }
+        if (changed) toast(t('{n} von {total} zur Spracherkennung vorgemerkt', { n: num(changed), total: num(ids.length) }));
+        root.inert = false;
+        if (root.isConnected) await load();
+      };
+      draw();
+    }
+    reload.onclick = load;
+    await load();
+  };
 
   // ---------------------------------------------------------------------------
   // places from positions: groups of files by their place name now and the one

@@ -158,6 +158,58 @@ func (l *Library) storeSpeech(it *Item, s *SpeechInfo, force bool) bool {
 	return true
 }
 
+// SpeechReview summarizes a recording for the admin cleanup list. A Live
+// Photo appears once under the same ID as its transcript and face labels.
+type SpeechReview struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	State   string `json:"state"`
+	At      int64  `json:"at,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Words   int    `json:"words"`
+	Preview string `json:"preview,omitempty"`
+}
+
+// SpeechReviews includes silent recordings, failed attempts and items still
+// waiting for recognition. Avoid sending entire transcripts or service errors.
+func (l *Library) SpeechReviews() []SpeechReview {
+	out := []SpeechReview{}
+	for _, it := range l.Items() {
+		if !l.SpeechApplies(it) {
+			continue
+		}
+		c := SpeechReview{ID: it.ID, Name: filepath.Base(it.Rel), State: "waiting"}
+		l.speech.mu.Lock()
+		s := l.speech.items[l.favKey(it)]
+		l.speech.mu.Unlock()
+		if s != nil {
+			c.At, c.Model = s.At, s.Model
+			switch {
+			case s.Err != "":
+				c.State = "failed"
+			case s.Text == "":
+				c.State = "empty"
+			default:
+				c.State = "text"
+				c.Words = len(strings.Fields(s.Text))
+				c.Preview = s.Text
+				n := 0
+				for i := range s.Text {
+					if n == 100 {
+						c.Preview = s.Text[:i] + "…"
+						break
+					}
+					n++
+				}
+			}
+		} else if l.speechJob.isUrgent(it.ID) {
+			c.State = "queued"
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // renameSpeech moves texts to new keys ("" drops them).
 func (l *Library) renameSpeech(pairs map[string]string) {
 	l.speech.mu.Lock()

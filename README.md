@@ -902,6 +902,14 @@ model listens (`ai.speech_fallback`, default `cohere-transcribe-03-2026`).
 It replaces a nonempty answer only if it recovers substantially more
 words. Each part uses its own original volume to avoid amplifying quiet
 noise. Admins can use *Neu anhören* to revisit an existing transcript.
+Under *Aufräumen → Spracherkennung*, filter recordings by person, place,
+capture date, transcription date, model, word count, result or media type.
+For example, set *Wörter bis* to 3 to find very short or empty transcripts.
+Select recordings individually or select all matches across all pages.
+Confirming the selection queues audio immediately, including outside scheduled
+windows. Video descriptions may be regenerated. Existing transcripts can be
+restored from history. The person picker on the speech, date and place cleanup
+pages matches any selected person or a partial name.
 
 Videos without audio and very quiet passages are skipped. The app filters
 common invented phrases, noise annotations, repetitions and low-confidence
