@@ -58,6 +58,10 @@ func (s *Server) adminCleanup(w http.ResponseWriter, r *http.Request) {
 
 // adminCleanupList lists the files of one kind of cleanup.
 func (s *Server) adminCleanupList(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("kind") == "speech" {
+		writeJSON(w, r, map[string]any{"items": s.lib.SpeechReviews()})
+		return
+	}
 	list, err := s.lib.CleanupList(r.PathValue("kind"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)

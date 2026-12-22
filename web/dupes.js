@@ -330,7 +330,7 @@
       <div class="head"><div><h1>${esc(t('Duplikate'))}</h1>
         <div class="sub">${st.mode === 'off' ? esc(t('Die Suche nach Duplikaten ist ausgeschaltet (Einstellungen → Fotos).'))
           : total ? esc(t('{n} Gruppen · bis zu {s} frei', { n: num(total), s: size(st.save) })) : esc(t('Keine Duplikate gefunden'))}</div></div>
-        <div class="tools">${list.length ? `<button class="btn primary" data-round title="${esc(t('Gruppe für Gruppe im Vollbild entscheiden'))}">${icon('dupes')}<span>${esc(t('Schnell prüfen'))}</span></button>` : ''}<button class="btn dp-rescan" data-rescan title="${esc(t('Alles neu vergleichen'))}">${icon('refresh')}<span>${esc(t('Neu prüfen'))}</span></button></div></div>
+        <div class="tools">${list.length ? `<button class="btn primary" data-round aria-label="${esc(t('Schnell prüfen'))}" title="${esc(t('Gruppe für Gruppe im Vollbild entscheiden'))}">${icon('dupes')}<span>${esc(t('Schnell prüfen'))}</span></button>` : ''}<button class="btn dp-rescan" data-rescan aria-label="${esc(t('Neu prüfen'))}" title="${esc(t('Alles neu vergleichen'))}">${icon('refresh')}<span>${esc(t('Neu prüfen'))}</span></button></div></div>
       ${scanning ? `<div class="dp-scan">${SK.ring(st.todo ? st.done / st.todo : 0)}<span>${esc(t('Fotos werden verglichen'))} · ${num(st.done)} / ${num(st.todo)}</span></div>` : ''}
       <div class="dp-chips">${chip('all', 'Alle', total)}${chip('identisch', 'Identisch', c.identisch || 0)}${chip('gleich', 'Gleich', c.gleich || 0)}${chip('aehnlich', 'Ähnlich', c.aehnlich || 0)}</div>
       ${D.filter !== 'all' ? `<p class="dp-hint">${esc(t(CLASS_HINT[D.filter]))}</p>` : ''}
