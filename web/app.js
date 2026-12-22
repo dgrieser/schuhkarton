@@ -44,7 +44,7 @@
   // the loading animation: the logo in the colour the page shows, opening and closing
   const loader = (cls = '') => `<img class="loader ${cls}" alt="${esc(t('Wird geladen …'))}" src="${esc((document.querySelector('img.logo')?.getAttribute('src') || '/assets/logo/aqua.svg').replace(/\.svg$/, '-loading.svg'))}">`;
   const loading = () => `<div class="loading">${loader()}</div>`;
-  const nf = new Intl.NumberFormat(EN ? 'en-GB' : 'de-DE');
+  const nf = new Intl.NumberFormat(window.skLocale);
   const num = (n) => nf.format(n);
   // counted text: pl(3, '{n} Foto', '{n} Fotos') → "3 Fotos" / "3 photos"
   const pl = (n, one, many) => t(n === 1 ? one : many, { n: num(n) });
@@ -67,7 +67,7 @@
   };
   const fmtTime = (ts) => { const d = dt(ts); return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`; };
   const fmtDur = (s) => { s = Math.round(s || 0); const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`; };
-  const fmtSize = (b) => b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`;
+  const fmtSize = (b) => b > 1e9 ? `${window.skFixed(b / 1e9, 2)} GB` : b > 1e6 ? `${window.skFixed(b / 1e6, 1)} MB` : `${Math.round(b / 1e3)} KB`;
   const years = (a, b) => { const x = dt(a).getUTCFullYear(), y = dt(b).getUTCFullYear(); return x === y ? `${x}` : `${x}–${y}`; };
   const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
   const markSnip = (s) => esc(s).replace(/\x01/g, '<mark>').replace(/\x02/g, '</mark>');
@@ -1561,10 +1561,10 @@
       if (!this.showInfo || !this.detail) return;
       p.inert = false;
       const d = this.detail, it = this.it;
-      const exp = d.exposure ? (d.exposure >= 1 ? `${d.exposure} s` : `1/${Math.round(1 / d.exposure)} s`) : '';
+      const exp = d.exposure ? (d.exposure >= 1 ? `${num(d.exposure)} s` : `1/${Math.round(1 / d.exposure)} s`) : '';
       const camera = [d.make, d.model].filter(Boolean).join(' ');
-      const shot = [d.fnumber ? `f/${d.fnumber}` : '', exp, d.iso ? `ISO ${d.iso}` : '', d.focal ? `${Math.round(d.focal * 10) / 10} mm` : ''].filter(Boolean).join(' · ');
-      const mp = d.w && d.h ? `${d.w} × ${d.h}${d.kind === 1 ? ` · ${(d.w * d.h / 1e6).toFixed(1)} MP` : ''}` : '';
+      const shot = [d.fnumber ? `f/${num(d.fnumber)}` : '', exp, d.iso ? `ISO ${d.iso}` : '', d.focal ? `${num(Math.round(d.focal * 10) / 10)} mm` : ''].filter(Boolean).join(' · ');
+      const mp = d.w && d.h ? `${d.w} × ${d.h}${d.kind === 1 ? ` · ${window.skFixed(d.w * d.h / 1e6, 1)} MP` : ''}` : '';
       const q = currentQuery();
       const marked = (raw) => {
         let h = esc(raw || '');
@@ -1601,7 +1601,7 @@
         ${d.place || d.gps ? `<h3>${t('Ort')}${d.gps ? ` <button class="link ai-redo" data-maptoggle aria-expanded="${this.mapOpen ? 'true' : 'false'}">${icon('pin')}<span>${this.mapOpen ? t('Karte schließen') : t('Karte öffnen')}</span></button>` : ''}</h3>
           <div class="place">${d.place ? `<a class="link" href="#/ort/${encodeURIComponent(d.place)}">${esc(d.place)}</a>` : t('Ohne Ortsname')}
           ${d.geoPlace && d.geoPlace.toLowerCase() !== (d.place || '').toLowerCase() ? `<div class="muted">${t('Ort laut GPS')}: <a class="link" href="#/suche/${encodeURIComponent(`ort:"${d.geoPlace}"`)}">${esc(d.geoPlace)}</a></div>` : ''}
-          ${d.gps ? `<div class="muted">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}${d.alt ? ` · ${Math.round(d.alt)} m` : ''}</div>` : ''}</div>
+          ${d.gps ? `<div class="muted">${window.skFixed(d.lat, 5)}${EN ? ', ' : ' · '}${window.skFixed(d.lon, 5)}${d.alt ? ` · ${Math.round(d.alt)} m` : ''}</div>` : ''}</div>
           ${d.gps ? `<div class="minimap" id="vMap"${this.mapOpen ? '' : ' hidden'}></div>` : ''}` : ''}
         <div data-face-info></div>
         ${ai ? `<h3>${t('Beschreibung')} <span class="ai-badge" title="${t('Von einem KI-Modell geschrieben')}">${t('KI')}</span></h3>
@@ -1621,7 +1621,7 @@
           <div class="muted">${d.metaTaken ? `${t('Aufnahmezeit')} · ${fmtDay(d.metaTaken)} ${fmtTime(d.metaTaken)}` : t('Kein Aufnahmedatum in den Metadaten')}</div></div></div>
         <h3>${t('Datei')}</h3>
         <div class="kv">${icon('file')}<div>${esc(d.name)}<div class="muted">${[fmtSize(d.size), mp, d.duration ? fmtDur(d.duration) : '', d.codec].filter(Boolean).map(esc).join(' · ')}</div>
-          <div class="muted">${t('Geändert')} · ${d.mtime ? new Date(d.mtime * 1000).toLocaleString(EN ? 'en-GB' : 'de-DE') : t('Unbekannt')}</div></div></div>
+          <div class="muted">${t('Geändert')} · ${d.mtime ? new Date(d.mtime * 1000).toLocaleString(window.skLocale) : t('Unbekannt')}</div></div></div>
         <div class="kv">${icon('folder')}<div><a class="link" href="#/alben/${encodeURIComponent(d.album)}">${esc(d.album)}</a><div><code>${esc(d.path)}</code></div></div></div>
         <div class="kv">${icon('download')}<div><a class="link" href="/o/${it.id}?dl=1">${t('Original herunterladen')}</a>${d.mp4 ? ` · <a class="link" href="/v/${it.id}?h264=1&dl=1" title="${t('Für Geräte, die das Original nicht abspielen')}">${t('als MP4')}</a>` : ''} · <a class="link" href="/o/${it.id}" target="_blank" rel="noopener">${t('öffnen')}</a>${it.k === 2 ? '' : ` · <a class="link" href="/print/${it.id}?v=${it.v}" data-print>${t('drucken')}</a>`}</div></div>`;
       $('.view-controls', p).append(...controls);
@@ -3290,7 +3290,7 @@
   // a day of importiert: 2026-12-06 → 6. Dez. 2026 / 6 Dec 2026
   const addedDay = (v) => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
-    return m ? new Date(+m[1], m[2] - 1, +m[3]).toLocaleDateString(EN ? 'en-GB' : 'de-DE', { day: 'numeric', month: 'short', year: 'numeric' }) : v;
+    return m ? new Date(+m[1], m[2] - 1, +m[3]).toLocaleDateString(window.skLocale, { day: 'numeric', month: 'short', year: 'numeric' }) : v;
   };
   const addedLabel = (cv, val) => (ADDED_LABEL[cv] ? t(ADDED_LABEL[cv]) : addedDay(val));
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -3935,7 +3935,7 @@
     const dlg = window.SK.ui.dialog(t('Ereignis bearbeiten'), `<div class="event-form">
       <label>${t('Titel')}<input class="filter-in" required maxlength="120" data-title value="${esc(event.title)}"></label>
       <div class="chips"><button class="chip on" data-members>${t('Auswahl')}</button><button class="chip" data-library>${icon('plus')}${t('Fotos und Videos hinzufügen')}</button></div>
-      <input class="filter-in" type="search" data-find placeholder="${t('Suche oder Datum (JJJJ-MM-TT)')}" hidden>
+      <input class="filter-in" type="search" data-find placeholder="${t('Suche oder Datum ({format})', { format: t('TT.MM.JJJJ') })}" hidden>
       <div class="event-grid"></div><button data-more class="btn">${t('Mehr anzeigen')}</button></div>`, { wide: true });
     dlg.foot.innerHTML = `<button class="btn danger" data-delete>${t('Ereignis löschen')}</button><span class="grow"></span><button class="btn primary" data-save></button>`;
     const el = dlg.body, grid = $('.event-grid', el), search = $('[data-find]', el), save = $('[data-save]', dlg.foot);
@@ -3976,7 +3976,7 @@
     };
     search.oninput = () => {
       clearTimeout(timer);
-      const q = search.value.trim(), turn = ++request;
+      const q = window.skDates.parseDate(search.value) || search.value.trim(), turn = ++request;
       limit = 60;
       if (!q || /^\d{4}(-\d{0,2}){0,2}$/.test(q)) {
         hits = q ? nearby.filter((it) => dt(it.t).toISOString().startsWith(q)) : null;
@@ -4668,7 +4668,7 @@
   function jobNote(s, p) {
     const parts = [], paused = s[`${p}PausedUntil`], rate = s[`${p}Rate`], fail = s[`${p}Fail`];
     if (paused) {
-      const until = new Date(paused * 1000).toLocaleTimeString(LANG === 'en' ? 'en-GB' : 'de-DE', { hour: '2-digit', minute: '2-digit' });
+      const until = new Date(paused * 1000).toLocaleTimeString(window.skLocale, { hour: '2-digit', minute: '2-digit' });
       parts.push(`<span title="${esc(t(s[`${p}Error`] || ''))}">${t('Dienst ausgelastet, weiter um {t}', { t: until })}</span>`);
     } else if (rate > 0) {
       const left = (s[`${p}Todo`] - s[`${p}Done`]) / rate;
@@ -4730,7 +4730,7 @@
       // outside the background window nothing moves: no bar counts as stuck
       const waiting = !!s.windowNext;
       // a kind of work whose window is closed while others run (a window for some work only)
-      const loc0 = LANG === 'en' ? 'en-GB' : 'de-DE';
+      const loc0 = window.skLocale;
       const jobWait = (job) => {
         if (!job || !s.windowWait || !(job in s.windowWait)) return '';
         const at = s.windowWait[job];
@@ -4811,7 +4811,7 @@
       }
       let head = jobs ? esc(t('Hintergrundarbeit')) : '';
       if (waiting && rows.length) {
-        const when = new Date(s.windowNext * 1000), loc = LANG === 'en' ? 'en-GB' : 'de-DE';
+        const when = new Date(s.windowNext * 1000), loc = window.skLocale;
         // the next window may be on another day (weekly windows)
         const at = (when.toDateString() === new Date().toDateString() ? '' : when.toLocaleDateString(loc, { weekday: 'short' }) + ' ') +
           when.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' });

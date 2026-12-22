@@ -6,6 +6,7 @@
    after dupes.js; uses window.SK. */
 'use strict';
 (() => {
+  const dateUI = window.skDates;
   const SK = window.SK;
   if (!SK) return;
   const { t, S, $, $$, esc, icon, api, toast, num } = SK;
@@ -404,8 +405,6 @@
   const altWhy = (c) => (c.altFrom === 'gps' ? t('laut GPS') : t('laut Fotos derselben Zeit'));
   const dayTime = (ts) => `${SK.fmtDay(ts)} ${SK.fmtTime(ts)}`;
   const baseWhy = (c) => t(({ folder: 'Ordner', mtime: 'Änderungsdatum der Datei', name: 'Dateiname', exif: 'Kamera' })[c.baseSrc] || 'Bisheriges Datum');
-  // The native picker follows the browser locale. Spell out the selected
-  // month beside it and use the exact same wall clock for preview and save.
   function dateReview(c) {
     const now = new Date();
     const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -413,8 +412,8 @@
       ${c.base ? `<small>${esc(t('Bei „Verwerfen“'))} · ${esc(baseWhy(c))} · ${esc(dayTime(c.base))}</small>` : ''}
       <b>${icon('cal')}<span data-preview aria-live="polite"></span></b>
       <div class="stamp-fields">
-        <label><small data-day-source></small><input type="date" required min="1900-01-01" max="${today}" aria-label="${esc(t('Datum'))}"></label>
-        <label><small data-time-source></small><input type="time" required step="1" aria-label="${esc(t('Uhrzeit'))}"></label>
+        <div><small data-day-source></small>${dateUI.field('date', 'Datum', `required data-min="1900-01-01" data-max="${today}"`)}</div>
+        <div><small data-time-source></small>${dateUI.field('seconds', 'Uhrzeit', 'required')}</div>
       </div>
       <div class="date-more">${c.hints?.[0]?.refs?.slice(0, 2).map(picture).join('') || ''}
         <button type="button" class="btn" data-check-date ${itemOf(c)?.k === 2 ? 'disabled' : ''}>${icon('cal')}${esc(t('Vorschläge prüfen'))}${c.hints?.length > 1 ? ' · ' + num(c.hints.length) : ''}</button></div>
@@ -444,15 +443,15 @@
   // or save anything. Partial suggestions can be combined in either order.
   ui.dateChecks = async (id, value, initial, apply) => {
     const dlg = ui.dialog(t('Datum prüfen'), `<div class="date-check">
-      <div class="date-target">${picture(id)}<div><label>${esc(t('Datum und Uhrzeit'))}
-        <input type="datetime-local" step="1" required value="${esc(value)}"></label></div></div>
+      <div class="date-target">${picture(id)}<div>${esc(t('Datum und Uhrzeit'))}${dateUI.pair()}</div></div>
       <small>${esc(t('Jahr und Tageszeit lassen sich einzeln übernehmen. Die übrigen Werte bleiben erhalten.'))}</small>
       <small role="status">${esc(t('Wird geladen …'))}</small>
       <button type="button" class="btn" data-vision hidden>${icon('spark')}${esc(t('Bild prüfen (KI)'))}</button>
       <small data-explain hidden>${esc(t('Prüft Stempel, Tageszeit und ggf. dasselbe Ereignis mit den eingerichteten Bilddiensten.'))}</small>
       <div class="date-options"></div><small data-face-note hidden>${esc(t('Für eine Jahresschätzung müssen bestätigte Gesichter auf mehreren datierten Fotos übereinstimmen.'))}</small></div>`);
     dlg.foot.innerHTML = `<button class="btn" data-x>${esc(t('Abbrechen'))}</button><button class="btn primary" data-apply>${esc(t('Übernehmen'))}</button>`;
-    const draft = $('input', dlg.body), list = $('.date-options', dlg.body), status = $('[role=status]', dlg.body);
+    const draft = $('.dt-pair', dlg.body), list = $('.date-options', dlg.body), status = $('[role=status]', dlg.body);
+    dateUI.setPair(draft, value);
     const run = $('[data-vision]', dlg.body), url = '/api/admin/date-check/' + encodeURIComponent(id);
     const hints = [], controller = new AbortController();
     new MutationObserver((_, mo) => {
@@ -460,8 +459,9 @@
     }).observe(document.body, { childList: true });
     let dayHint, timeHint;
     $('[data-apply]', dlg.foot).onclick = () => {
-      if (!draft.reportValidity()) return;
-      apply(draft.value, dayHint, timeHint);
+      const result = dateUI.getPair(draft);
+      if (!result) return;
+      apply(result, dayHint, timeHint);
       dlg.close();
     };
     draft.oninput = () => {
@@ -488,19 +488,19 @@
         }
         if (h.event) showEvent(row, h.event);
         $('button', row).onclick = () => {
-          const [date, clock] = (draft.value || value).split('T');
+          const [date, clock] = (dateUI.getPair(draft, false) || value).split('T');
           if (h.year) {
             const month = h.month || Number(date.slice(5, 7));
             const last = new Date(Date.UTC(h.year, month, 0)).getUTCDate();
             const day = Math.min(Number(date.slice(8)), last);
-            draft.value = isoTime(Date.UTC(h.year, month - 1, day) / 1000).slice(0, 11) + clock;
+            dateUI.setPair(draft, isoTime(Date.UTC(h.year, month - 1, day) / 1000).slice(0, 11) + clock);
             dayHint = h;
           } else if (h.period) {
-            draft.value = date + 'T' + periods[h.period][1];
+            dateUI.setPair(draft, date + 'T' + periods[h.period][1]);
             timeHint = h;
           } else {
             const iso = isoTime(h.taken);
-            draft.value = h.clock ? iso : iso.slice(0, 11) + clock;
+            dateUI.setPair(draft, h.clock ? iso : iso.slice(0, 11) + clock);
             dayHint = h;
             if (h.clock) timeHint = h;
           }
@@ -538,34 +538,35 @@
   };
 
   function bindDateReview(el, c, fit) {
-    const fields = $('.stamp-fields', el), date = $('input[type=date]', fields), time = $('input[type=time]', fields);
+    const fields = $('.stamp-fields', el), date = $('[data-dt=date]', fields), time = $('[data-dt=seconds]', fields);
     const h = c.hints?.[0] || { source: c.stamp ? 'stamp' : 'near', taken: c.taken, clock: !c.stamp || c.clock };
     const iso = isoTime(h.taken);
-    date.value = iso.slice(0, 10);
-    const clockHint = h.clock ? h : c.hints?.find((other) => other.clock && isoTime(other.taken).slice(0, 10) === date.value);
+    dateUI.write(date, iso.slice(0, 10));
+    const clockHint = h.clock ? h : c.hints?.find((other) => other.clock && isoTime(other.taken).slice(0, 10) === iso.slice(0, 10));
     const period = c.hints?.find((other) => periods[other.period]);
-    time.value = clockHint ? isoTime(clockHint.taken).slice(11) : period ? periods[period.period][1] : c.modTime || '12:00';
-    let initialDay = date.value, initialTime = time.value, daySource = dateLabel(h);
+    dateUI.write(time, clockHint ? isoTime(clockHint.taken).slice(11) : period ? periods[period.period][1] : c.modTime || '12:00');
+    let initialDay = dateUI.read(date), initialTime = dateUI.read(time), daySource = dateLabel(h);
     const clockSource = (h) => h.source === 'stamp' ? t('Uhrzeit im Bild') : ['near', 'frame', 'scene'].includes(h.source) ? t('Geschätzte Uhrzeit') : dateLabel(h);
     let timeSource = clockHint ? clockSource(clockHint) : period ? dateLabel(period)
       : c.modTime ? t('Ersatzzeit aus Dateiänderung') : t('Standardzeit');
     if (c.agreed) $('[data-day-source]', fields).title = t('Beide Lesungen stimmen überein');
     fields.oninput = () => {
-      $('[data-day-source]', fields).textContent = date.value === initialDay ? daySource : t('Datum');
-      $('[data-time-source]', fields).textContent = time.value === initialTime ? timeSource : t('Uhrzeit');
-      $('[data-preview]', el).textContent = date.validity.valid && time.validity.valid
-        ? `${SK.fmtDay(date.valueAsNumber / 1000)} · ${time.value.replace(/^(..:..):00$/, '$1')}` : t('Datum und Uhrzeit prüfen');
+      const day = dateUI.read(date), clock = dateUI.read(time);
+      $('[data-day-source]', fields).textContent = day === initialDay ? daySource : t('Datum');
+      $('[data-time-source]', fields).textContent = clock === initialTime ? timeSource : t('Uhrzeit');
+      $('[data-preview]', el).textContent = day && clock
+        ? `${SK.fmtDay(Date.parse(day + 'T00:00:00Z') / 1000)} · ${clock}` : t('Datum und Uhrzeit prüfen');
       fit();
     };
     fields.oninput();
     $('[data-check-date]', el).onclick = () => {
-      if (!date.reportValidity() || !time.reportValidity()) return;
-      ui.dateChecks(c.id, date.value + 'T' + time.value, c.hints, (value, day, clock) => {
+      const current = dateUI.getPair(fields);
+      if (!current) return;
+      ui.dateChecks(c.id, current, c.hints, (value, day, clock) => {
         if (!fields.isConnected) return;
-        date.value = value.slice(0, 10);
-        time.value = value.slice(11);
-        if (day) { initialDay = date.value; daySource = dateLabel(day); }
-        if (clock) { initialTime = time.value; timeSource = clockSource(clock); }
+        dateUI.setPair(fields, value);
+        if (day) { initialDay = dateUI.read(date); daySource = dateLabel(day); }
+        if (clock) { initialTime = dateUI.read(time); timeSource = clockSource(clock); }
         fields.oninput();
       });
     };
@@ -819,7 +820,9 @@
   function speechFilters(items, saved) {
     const select = (name, title, opts) => `<label>${t(title)}<select class="filter-in" name="${name}"><option value="">${t('Alle')}</option>${opts.map(([key, label]) =>
       `<option value="${esc(key)}">${esc(label)}</option>`).join('')}</select></label>`;
-    const field = (name, title, type = 'date') => `<label>${t(title)}<input type="${type}" class="filter-in" name="${name}"${type === 'number' ? ' min="0" inputmode="numeric"' : ''}></label>`;
+    const field = (name, title, type = 'date') => type === 'date'
+      ? `<div class="dt-filter"><span>${t(title)}</span>${dateUI.field('date', title, `class="filter-in" name="${name}"`)}</div>`
+      : `<label>${t(title)}<input type="number" class="filter-in" name="${name}" min="0" inputmode="numeric"></label>`;
     const models = new Set(items.flatMap(speechModels));
     if (saved.model) models.add(saved.model);
     const places = [...new Set(items.map((c) => itemOf(c)?.p).filter(Boolean))].sort((a, b) => a.localeCompare(b, SK.LANG));
@@ -866,7 +869,7 @@
   function speechCard(c, checked) {
     const it = itemOf(c), queued = c.state === 'queued';
     if (!it) return ''; // removed since the list was loaded
-    const when = c.at && new Date(c.at * 1000).toLocaleString(SK.LANG, { dateStyle: 'medium', timeStyle: 'short' });
+    const when = c.at && new Date(c.at * 1000).toLocaleString(window.skLocale, { dateStyle: 'medium', timeStyle: 'short' });
     const details = [c.model, when].filter(Boolean).join(' · ');
     const stamp = [it.t && SK.fmtDay(it.t), it.p].filter(Boolean).join(' · ');
     return `<article class="cl-th sp-card">
@@ -905,7 +908,10 @@
       root.innerHTML = speechFilters(items, speechSaved) + '<div class="sp-grid"></div><button class="btn sp-more" type="button"></button>';
       const form = $('form', root), grid = $('.sp-grid', root), more = $('.sp-more', root);
       const all = $('[data-all]', form), retry = $('[data-retry]', form);
-      for (const field of form.elements) if (speechSaved[field.name]) field.value = speechSaved[field.name];
+      for (const field of form.elements) {
+        const saved = speechSaved[field.name];
+        if (saved) field.value = field.dataset.dt ? dateUI.dateText(saved) : saved;
+      }
       let shown, eligible, limit;
       function actions() {
         $('strong', form).textContent = t('{n} von {total}', { n: num(shown.length), total: num(items.length) });
@@ -923,7 +929,12 @@
       }
       function draw() {
         speechSaved = { ...Object.fromEntries(new FormData(form)), people };
-        shown = items.filter(speechMatch(speechSaved));
+        const filters = { ...speechSaved };
+        for (const field of $$('[data-dt]', form)) {
+          filters[field.name] = dateUI.read(field);
+          if (filters[field.name]) speechSaved[field.name] = filters[field.name];
+        }
+        shown = form.checkValidity() ? items.filter(speechMatch(filters)) : [];
         eligible = shown.filter((c) => c.state !== 'queued').map((c) => c.id);
         // Never submit a hidden selection after changing the filters.
         const allowed = new Set(eligible);
@@ -1480,11 +1491,8 @@
       if (kind === 'orient') { if (turn) decide('rotate', turn); else decide('keep'); }
       else if (kind === 'place') { const c = cur(); if (c?.from === 'near') decide('place', { place: c.place }); else decide('keep'); } // the folder's place: confirmed
       else if (kind === 'dates') {
-        const date = $('.stamp-fields input[type=date]', el), time = $('.stamp-fields input[type=time]', el);
-        if (date.reportValidity() && time.reportValidity()) {
-          const clock = time.value;
-          decide('date', `${date.value}T${clock}${clock.length === 5 ? ':00' : ''}`);
-        }
+        const value = dateUI.getPair($('.stamp-fields', el));
+        if (value) decide('date', value.length === 16 ? value + ':00' : value);
       }
       else decide(kind === 'small' ? 'trash' : 'move');
     };
@@ -1501,7 +1509,7 @@
     const onResize = () => fit();
     const onKey = (e) => {
       if (!el.isConnected) { removeEventListener('keydown', onKey, true); removeEventListener('resize', onResize); return; }
-      if (SK.Viewer.open_ || $('.adm-dlg') || $('.adm-menu') || SK.isTyping(e.target)) return;
+      if (SK.Viewer.open_ || $('.dt-picker[open]') || $('.adm-dlg') || $('.adm-menu') || SK.isTyping(e.target)) return;
       if (e.key === 'Escape') close();
       else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') stepBack();
       else if (ended) return;

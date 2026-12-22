@@ -4,6 +4,7 @@
    carries data-need="admin"; the server checks the role again. */
 'use strict';
 (() => {
+  const dateUI = window.skDates;
   const SK = window.SK;
   if (!SK) return;
   const { t, S, $, $$, esc, icon, api, post, toast, num } = SK;
@@ -206,10 +207,10 @@
     const geoOn = !!S.config.geo && S.config.geo !== 'off';
     const dlg = dialog(title, `<form class="adm-form" autocomplete="off">
       ${review ? '' : `<div class="adm-f"><span class="lbl">${esc(t('Datum und Uhrzeit'))}${badge('taken')}</span>
-        ${single ? `<input type="datetime-local" name="taken" value="${wall(d.taken)}" step="1">
+        ${single ? `${dateUI.pair()}
           ${d.kind === 1 ? `<button type="button" class="btn" data-check-date>${icon('cal')}${esc(t('Datum prüfen'))}</button>` : ''}`
           : `<div class="seg adm-seg"><button type="button" data-dm="keep" class="on">${esc(t('Unverändert'))}</button><button type="button" data-dm="set">${esc(t('Festlegen'))}</button><button type="button" data-dm="shift">${esc(t('Verschieben'))}</button></div>
-          <div class="adm-pane" data-pane="set" hidden><input type="datetime-local" name="taken" step="60"></div>
+          <div class="adm-pane" data-pane="set" hidden>${dateUI.pair(false)}</div>
           <div class="adm-pane adm-shift" data-pane="shift" hidden>
             <select name="sign" aria-label="${esc(t('Richtung'))}"><option value="1">${esc(t('später'))}</option><option value="-1">${esc(t('früher'))}</option></select>
             <label><input type="number" name="sd" min="0" inputmode="numeric" placeholder="0"> ${esc(t('Tage'))}</label>
@@ -239,9 +240,12 @@
     const f = $('form', dlg.body);
     dlg.foot.innerHTML = `<span class="grow"></span><button type="button" class="btn" data-x>${esc(t('Abbrechen'))}</button><button type="button" class="btn primary" data-save>${esc(t('Speichern'))}</button>`;
 
+    const taken = $('.dt-pair', f);
+    if (single && taken) dateUI.setPair(taken, wall(d.taken));
+    if (!single) for (const input of $$('input', taken)) input.disabled = true;
     $('[data-check-date]', f)?.addEventListener('click', () => {
-      SK.ui.dateChecks(ids[0], f.taken.value || wall(d.taken), [], (value) => {
-        if (f.isConnected) f.taken.value = value;
+      SK.ui.dateChecks(ids[0], dateUI.getPair(taken, false) || wall(d.taken), [], (value) => {
+        if (f.isConnected) dateUI.setPair(taken, value);
       });
     });
 
@@ -250,6 +254,7 @@
     for (const b of $$('[data-dm]', f)) {
       b.onclick = () => {
         dmode = b.dataset.dm;
+        for (const input of $$('input', taken)) input.disabled = dmode !== 'set';
         for (const x of $$('[data-dm]', f)) x.classList.toggle('on', x === b);
         for (const p of $$('[data-pane]', f)) p.hidden = p.dataset.pane !== dmode;
       };
@@ -421,16 +426,17 @@
         return;
       }
       body.ids = ids;
+      if (single ? $$('input', taken).some((field) => field.value) : dmode === 'set') {
+        const value = dateUI.getPair(taken);
+        if (!value) return;
+        if (!single || value !== wall(d.taken)) body.taken = value;
+      }
       if (single) {
-        if (f.taken.value && f.taken.value !== wall(d.taken)) body.taken = f.taken.value;
         if (f.place.value.trim() !== (d.place || '')) body.place = f.place.value.trim();
         if (f.category.value.trim() !== (d.category || '')) body.category = f.category.value.trim();
         if (f.desc.value !== (d.desc || '')) body.desc = f.desc.value;
       } else {
-        if (dmode === 'set') {
-          if (!f.taken.value) { f.taken.focus(); return; }
-          body.taken = f.taken.value;
-        } else if (dmode === 'shift') {
+        if (dmode === 'shift') {
           const n = (x) => Math.max(0, parseInt(x.value || '0', 10) || 0);
           const s = (+f.sign.value) * (n(f.sd) * 86400 + n(f.sh) * 3600 + n(f.sm) * 60);
           if (s) body.shift = s;
@@ -457,7 +463,7 @@
     f.onsubmit = (e) => { e.preventDefault(); save(); };
     // On touch devices leave room for the map until the user taps a field.
     if (!review || !matchMedia('(pointer: coarse)').matches) {
-      (review ? f.place : single ? f.taken : $('[data-dm="set"]', f))?.focus();
+      (review ? f.place : single ? $('input', taken) : $('[data-dm="set"]', f))?.focus();
     }
   }
 
@@ -1077,8 +1083,8 @@
         const parts = (i.fields || []).filter((f, k, a) => a.indexOf(f) === k).map((f) => {
           if (f === 'place' && i.place) return `${t('Ort')}: ${i.place}`;
           if (f === 'category' && i.category) return `${t('Kategorie')}: ${i.category}`;
-          if (f === 'taken' && i.taken) return `${t('Datum')}: ${i.taken.replace('T', ' ')}`;
-          if (f === 'taken' && i.shift) return t('Datum um {h} Std. verschoben', { h: Math.round(i.shift / 360) / 10 });
+          if (f === 'taken' && i.taken) return `${t('Datum')}: ${dateUI.dateText(i.taken)}`;
+          if (f === 'taken' && i.shift) return t('Datum um {h} Std. verschoben', { h: num(Math.round(i.shift / 360) / 10) });
           if (f === 'gps' && i.gpsClear) return t('Position entfernt');
           return t(FIELD[f] || f);
         });

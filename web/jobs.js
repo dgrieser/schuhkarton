@@ -6,14 +6,14 @@
 (() => {
   const SK = window.SK;
   if (!SK) return;
-  const { t, S, $, $$, esc, icon, api, post, toast, num, pl, LANG } = SK;
+  const { t, S, $, $$, esc, icon, api, post, toast, num, pl } = SK;
   const admin = () => SK.Account.can('admin');
-  const loc = () => (LANG === 'en' ? 'en-GB' : 'de-DE');
+  const loc = window.skLocale;
   const when = (ts) => {
     if (!ts) return '';
     const d = new Date(ts * 1000), today = d.toDateString() === new Date().toDateString();
-    return today ? d.toLocaleTimeString(loc(), { hour: '2-digit', minute: '2-digit' })
-      : d.toLocaleString(loc(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    return today ? d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleString(loc, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   };
 
   // the jobs with failures to look at: status prefix, label, shown when
@@ -121,7 +121,7 @@
     const ws = s.windows || [];
     const rows = ws.map((w) => {
       const when = w.once
-        ? `${t('einmalig')} ${new Date(w.start * 1000).toLocaleString(loc(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}–${new Date(w.end * 1000).toLocaleTimeString(loc(), { hour: '2-digit', minute: '2-digit' })}`
+        ? `${t('einmalig')} ${new Date(w.start * 1000).toLocaleString(loc, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}–${new Date(w.end * 1000).toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' })}`
         : `${daysText(w.days || 127)} ${w.from}–${w.to}`;
       const jobs = w.jobs?.length ? SK.WORK.filter(([k]) => w.jobs.includes(k)) : null;
       return `<div class="bg-win${w.open ? ' open' : ''}"><div class="bg-when">${w.open ? `<i class="dot" title="${esc(t('Jetzt offen'))}"></i>` : ''}<span>${esc(when)}</span></div>
