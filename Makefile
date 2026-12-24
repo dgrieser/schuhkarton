@@ -68,7 +68,7 @@ test: ## Run the tests
 check: ## gofmt, vet, node syntax check, tests
 	@test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
 	$(GO) vet ./...
-	@if command -v node >/dev/null; then for f in web/*.js; do node --check "$$f" || exit 1; done; fi
+	@if command -v node >/dev/null; then for f in web/*.js; do node --check "$$f" || exit 1; done; node web/test/datetime.js; fi
 	$(GO) test ./...
 
 .PHONY: vuln

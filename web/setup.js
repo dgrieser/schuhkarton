@@ -1,14 +1,16 @@
 /* Schuhkarton — setup wizard and settings page */
 'use strict';
 (() => {
+  const dateUI = window.skDates;
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const icon = (n, cls = '') => `<svg class="i ${cls}"><use href="#i-${n}"/></svg>`;
   // forms that only group fields (password managers): Enter submits nothing
   document.addEventListener('submit', (e) => { if (e.target.matches?.('form[data-nosubmit]')) e.preventDefault(); });
-  const num = (n) => new Intl.NumberFormat('de-DE').format(n || 0);
-  const bytes = (b) => (!b ? '?' : b > 1e12 ? `${(b / 1e12).toFixed(1)} TB` : b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
+  const nf = new Intl.NumberFormat(window.skLocale);
+  const num = (n) => nf.format(n || 0);
+  const bytes = (b) => (!b ? '?' : b > 1e12 ? `${window.skFixed(b / 1e12, 1)} TB` : b > 1e9 ? `${window.skFixed(b / 1e9, 1)} GB` : `${Math.round(b / 1e6)} MB`);
   const clone = (o) => JSON.parse(JSON.stringify(o));
   const LANG = window.skLang || 'de';
   const t = window.skT || ((s) => s);
@@ -124,15 +126,18 @@
     const days = (m) => m === 127 ? t('täglich') : [1, 2, 3, 4, 5, 6, 0].filter((d) => m & (1 << d)).map((d) => t(short[d])).join(', ');
     const parts = (B.windows || []).map((w) => `${days(parseDays(w.days))} ${w.from}–${w.to}${jobsText(w.jobs)}`);
     if (B.from && B.to) parts.unshift(`${t('täglich')} ${B.from}–${B.to}`);
-    for (const o of B.once || []) parts.push(`${t('einmalig')} ${(o.from || '').replace('T', ' ')}–${o.to}${jobsText(o.jobs)}`);
+    for (const o of B.once || []) parts.push(`${t('einmalig')} ${dateUI.dateText(o.from || '')}–${dateUI.dateText(o.to || '')}${jobsText(o.jobs)}`);
     return parts.length ? esc(parts.join(' · ')) : t('jederzeit');
   };
+  // The server also accepts imported schedules with seconds or an offset.
+  // Leave their precision intact when editing another field.
+  const scheduleTime = (value) => (value || '').trim().split(/[ T]/).pop().match(/^\d{1,2}:\d\d/)?.[0].padStart(5, '0') || '';
   const windowsOK = () => {
     const B = C.background || {};
     const pair = (a, b) => !!a && !!b && a !== b;
     if (!B.from !== !B.to || (B.from && !pair(B.from, B.to))) return false;
     return (B.windows || []).every((w) => parseDays(w.days) && pair(w.from, w.to)) &&
-      (B.once || []).every((o) => /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(o.from || '') && /\d{2}:\d{2}$/.test(o.to || ''));
+      (B.once || []).every((o) => /^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}/.test(o.from || '') && scheduleTime(o.to));
   };
   // cache.max_size like "4GB" needs cache.overflow_dir (see config.ParseSize)
   const cacheCapOK = () => {
@@ -279,9 +284,8 @@
     // tabs: the checks of the pages only advise (the server checks the
     // settings when saving and says what is wrong); saving needs changes
     const bad = tabs() ? (cur ? STEPS.find((x) => !x.ok()) : STEPS[step]) : null;
-    // except what only this page can check: the first admin's password, and
-    // that a folder is left (the gallery needs one to start)
-    const ok = tabs() ? dirty() && (!S.needAdmin || adminOK()) && C.library.folders.length > 0 : cur;
+    // Require complete schedules, the initial admin password and a library folder.
+    const ok = tabs() ? dirty() && windowsOK() && (!S.needAdmin || adminOK()) && C.library.folders.length > 0 : cur;
     $('#next').disabled = !ok;
     if (tabs() && saveErr) { $('#hint').innerHTML = `<span class="bad">${esc(t(saveErr))}</span>`; return; }
     if (tabs() && bad && bad !== STEPS[step]) { $('#hint').textContent = t('Bitte „{x}“ prüfen.', { x: bad.title }); return; }
@@ -613,11 +617,13 @@
       o.jobs = cur.size === all.length ? [] : all.filter((k) => cur.has(k));
       redraw(); validate();
     });
+    const hours = (from, to, dis) => `${dateUI.field('time', 'Von', `class="bgf" required value="${esc(scheduleTime(from))}" ${dis}`)}
+      <span>–</span>${dateUI.field('time', 'Bis', `class="bgt" required value="${esc(scheduleTime(to))}" ${dis}`)}`;
     const drawWin = () => {
       $('#bgwin', el).innerHTML = B.windows.map((w, i) => {
         const m = parseDays(w.days);
         return `<div class="bgrow" data-i="${i}"><div class="chips">${order.map((d) => `<button type="button" class="chip ${m & (1 << d) ? 'on' : ''}" data-d="${d}" ${wdis}>${t(short[d])}</button>`).join('')}</div>
-          <input type="time" class="bgf" value="${esc(w.from || '')}" ${wdis}><span>–</span><input type="time" class="bgt" value="${esc(w.to || '')}" ${wdis}>
+          ${hours(w.from, w.to, wdis)}
           <button class="btn" data-del="${i}" title="${t('Entfernen')}" ${wdis}>${icon('x')}</button>${jobChips(w, wdis)}</div>`;
       }).join('') || `<p class="muted small">${t('Keine Zeitfenster: Hintergrundarbeit läuft jederzeit.')}</p>`;
       $('#bgwin', el).querySelectorAll('.bgrow').forEach((row) => {
@@ -625,31 +631,32 @@
         row.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => {
           w.days = daysText(parseDays(w.days) ^ (1 << +b.dataset.d)); drawWin(); validate();
         });
-        $('.bgf', row).oninput = (e) => { w.from = e.target.value; validate(); };
-        $('.bgt', row).oninput = (e) => { w.to = e.target.value; validate(); };
+        $('.bgf', row).oninput = (e) => { w.from = dateUI.read(e.target); validate(); };
+        $('.bgt', row).oninput = (e) => { w.to = dateUI.read(e.target); validate(); };
         $('[data-del]', row).onclick = () => { B.windows.splice(+row.dataset.i, 1); drawWin(); validate(); };
         bindJobs(row, w, drawWin);
       });
     };
     const drawOnce = () => {
       $('#bgonce', el).innerHTML = B.once.map((o, i) => {
-        const [date, from] = (o.from || '').replace('T', ' ').split(' ');
-        return `<div class="bgrow" data-i="${i}"><input type="date" class="bgd" value="${esc(date || '')}" ${odis}>
-          <input type="time" class="bgf" value="${esc((from || '').slice(0, 5))}" ${odis}><span>–</span><input type="time" class="bgt" value="${esc((o.to || '').slice(-5))}" ${odis}>
+        const date = (o.from || '').split(/[ T]/)[0];
+        return `<div class="bgrow" data-i="${i}">${dateUI.field('date', 'Datum', `class="bgd" required value="${esc(dateUI.dateText(date))}" ${odis}`)}
+          ${hours(o.from, o.to, odis)}
           <button class="btn" data-del="${i}" title="${t('Entfernen')}" ${odis}>${icon('x')}</button>${jobChips(o, odis)}</div>`;
       }).join('');
       $('#bgonce', el).querySelectorAll('.bgrow').forEach((row) => {
         const o = B.once[+row.dataset.i];
         // an end with its own date (several days) keeps it; only the time is edited here
         const endDay = /^\d{4}-\d{2}-\d{2}/.exec(o.to || '')?.[0];
-        const set = () => {
-          o.from = `${$('.bgd', row).value} ${$('.bgf', row).value}`;
-          o.to = endDay ? `${endDay} ${$('.bgt', row).value}` : $('.bgt', row).value;
+        $('.bgd', row).oninput = $('.bgf', row).oninput = () => {
+          o.from = `${dateUI.read($('.bgd', row))} ${dateUI.read($('.bgf', row))}`;
           validate();
         };
-        $('.bgd', row).oninput = set;
-        $('.bgf', row).oninput = set;
-        $('.bgt', row).oninput = set;
+        $('.bgt', row).oninput = (e) => {
+          const time = dateUI.read(e.target);
+          o.to = endDay ? `${endDay} ${time}` : time;
+          validate();
+        };
         $('[data-del]', row).onclick = () => { B.once.splice(+row.dataset.i, 1); drawOnce(); validate(); };
         bindJobs(row, o, drawOnce);
       });
@@ -926,7 +933,7 @@
       if (res.answer) {
         const a = res.answer, txt = LANG === 'en' ? (a.en || a.de) : (a.de || a.en);
         const tags = (LANG === 'en' ? a.tagsEn : a.tagsDe) || a.tagsDe || a.tagsEn || [];
-        box.innerHTML = `<span class="good">${icon('check')}${t('Antwort in {s} s', { s: (res.ms / 1000).toFixed(1) })}${a.tokens ? ` · ${t('{n} Tokens', { n: num(a.tokens) })}` : ''}</span>
+        box.innerHTML = `<span class="good">${icon('check')}${t('Antwort in {s} s', { s: window.skFixed(res.ms / 1000, 1) })}${a.tokens ? ` · ${t('{n} Tokens', { n: num(a.tokens) })}` : ''}</span>
           <div class="muted">„${esc(txt)}“</div><div class="chips">${tags.slice(0, 10).map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</div>`;
       } else if (res.error) {
         box.innerHTML = `<span class="bad">${icon('warn')}${esc(t(res.error))}</span>${keyHint(r)}`;
@@ -939,7 +946,7 @@
       if (r.busy) { box.textContent = r.busy; return; }
       const o = r.ocr || {};
       box.innerHTML = o.error ? `<span class="bad">${icon('warn')}${esc(t(o.error))}</span>${keyHint(r)}`
-        : `<span class="good">${icon('check')}${t('Antwort in {s} s', { s: ((o.ms || 0) / 1000).toFixed(1) })}</span><div class="muted ocr-test">„${esc(o.text || '')}“</div>`;
+        : `<span class="good">${icon('check')}${t('Antwort in {s} s', { s: window.skFixed((o.ms || 0) / 1000, 1) })}</span><div class="muted ocr-test">„${esc(o.text || '')}“</div>`;
     };
     // speech recognition test: the model answered
     const showSpeech = () => {
@@ -948,7 +955,7 @@
       if (r.busy) { box.textContent = r.busy; return; }
       const o = r.speech || {};
       box.innerHTML = o.error ? `<span class="bad">${icon('warn')}${esc(t(o.error))}</span>${keyHint(r)}`
-        : `<span class="good">${icon('check')}${t('Antwort in {s} s', { s: ((o.ms || 0) / 1000).toFixed(1) })}</span>`;
+        : `<span class="good">${icon('check')}${t('Antwort in {s} s', { s: window.skFixed((o.ms || 0) / 1000, 1) })}</span>`;
     };
     showConn(); showRes(); showOCR(); showSpeech();
     const url = $('#aurl', el), key = $('#akey', el);
@@ -1045,13 +1052,13 @@
     const block = (p, done, stopped) => {
       const lines = [], todo = st[`${p}Todo`], n = st[`${p}Done`], rate = st[`${p}Rate`];
       if (st[`${p}PausedUntil`]) {
-        const until = new Date(st[`${p}PausedUntil`] * 1000).toLocaleTimeString(LANG === 'en' ? 'en-GB' : 'de-DE', { hour: '2-digit', minute: '2-digit' });
+        const until = new Date(st[`${p}PausedUntil`] * 1000).toLocaleTimeString(window.skLocale, { hour: '2-digit', minute: '2-digit' });
         lines.push(`<span title="${esc(t(st[`${p}Error`] || ''))}">${t('Dienst ausgelastet, weiter um {t}', { t: until })}</span>`);
       } else if (st[`${p}Error`]) {
         lines.push(`<span class="bad">${icon('warn')}${stopped}: ${esc(t(st[`${p}Error`]))}</span>`);
       } else if (p === 'date' && n < todo && (st.windowNext || 'dates' in (st.windowWait || {}))) {
         const at = st.windowWait?.dates ?? st.windowNext;
-        lines.push(at ? t('wartet bis {t}', { t: new Date(at * 1000).toLocaleString(LANG === 'en' ? 'en-GB' : 'de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) }) : t('wartet, kein Zeitfenster dafür'));
+        lines.push(at ? t('wartet bis {t}', { t: new Date(at * 1000).toLocaleString(window.skLocale, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) }) : t('wartet, kein Zeitfenster dafür'));
       } else if (rate > 0 && n < todo) {
         lines.push(`${rate >= 60 ? t('{n} pro Minute', { n: num(Math.round(rate / 60)) }) : t('{n} pro Stunde', { n: num(Math.round(rate)) })} · ${t('noch etwa {d}', { d: roughly((todo - n) / rate) })}`);
       }
@@ -1130,7 +1137,7 @@
       } else if (d.error) {
         stat.innerHTML = `<span class="bad">${icon('warn')}${esc(d.error)}</span>`;
       } else if (d.data) {
-        stat.innerHTML = `<span class="good">${icon('check')}${t('Vorhanden')} · ${bytes(d.size)} · ${new Date(d.time * 1000).toLocaleDateString()}</span>`;
+        stat.innerHTML = `<span class="good">${icon('check')}${t('Vorhanden')} · ${bytes(d.size)} · ${new Date(d.time * 1000).toLocaleDateString(window.skLocale)}</span>`;
       } else {
         stat.innerHTML = `<span class="bad">${icon('warn')}${t('Noch nicht geladen: ohne Ortsliste keine Ortsnamen.')}</span>`;
       }
@@ -1193,7 +1200,7 @@
     if (bnow) {
       const drawB = () => {
         const s = backupStatus;
-        const when = (d) => (d && !d.startsWith('0001') ? new Date(d).toLocaleString(LANG === 'de' ? 'de-DE' : 'en-GB') : '–');
+        const when = (d) => (d && !d.startsWith('0001') ? new Date(d).toLocaleString(window.skLocale) : '–');
         bnow.innerHTML = `<div class="grow">${s.running ? `<b>${t('Sicherung läuft')}</b> · ${esc(t(s.phase || ''))} · ${t('{n} kopiert', { n: num(s.copied) })}` :
           `<b>${t('Letzte Sicherung')}</b>: ${when(s.finished)} · ${t('{n} Dateien kopiert', { n: num(s.copied) })}${s.failed ? ` · ${t('{n} Fehler', { n: num(s.failed) })}` : ''}${s.error ? ` · ${esc(s.error)}` : ''}<br><span class="muted">${t('Nächste')}: ${when(s.next)}</span>`}</div>
           <button class="btn" id="brun" ${s.running ? 'disabled' : ''}>${t('Jetzt sichern')}</button>`;
@@ -1343,7 +1350,7 @@
     el.innerHTML = `<section class="card"><h2>${t('Benutzer')}</h2><div class="loading"><img class="loader" alt="${esc(t('wird geladen …'))}" src="${esc(($('img.logo')?.getAttribute('src') || '/assets/logo/aqua.svg').replace(/\.svg$/, '-loading.svg'))}"></div></section>`;
     let res;
     try { res = await api('/api/users'); } catch (e) { el.innerHTML = `<section class="card"><p class="bad">${esc(t(e.message))}</p></section>`; return; }
-    const when = (d) => (d && !d.startsWith('0001') ? new Date(d).toLocaleDateString(LANG === 'de' ? 'de-DE' : 'en-GB') : '–');
+    const when = (d) => (d && !d.startsWith('0001') ? new Date(d).toLocaleDateString(window.skLocale) : '–');
     const users = res.users || [];
     el.innerHTML = `
       <section class="card">

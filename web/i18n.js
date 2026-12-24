@@ -13,6 +13,10 @@
   const dict = () => (window.I18N && window.I18N[lang]) || {};
   // t('Hallo {name}', {name}) → translated text with parameters filled in
   window.skLang = lang;
+  window.skLocale = lang === 'de' ? 'de-DE' : 'en-GB';
+  window.skFixed = (value, digits) => value.toLocaleString(window.skLocale, {
+    minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false,
+  });
   // texts with a variable part (from the server) by pattern
   const byPattern = (k) => {
     for (const [re, to] of (window.I18N_RX && window.I18N_RX[lang]) || []) if (re.test(k)) return k.replace(re, to);
@@ -145,7 +149,7 @@ window.I18N.en = {
   "Titel": "Title",
   "Auswahl": "Selection",
   "Fotos und Videos hinzufügen": "Add photos and videos",
-  "Suche oder Datum (JJJJ-MM-TT)": "Search or date (YYYY-MM-DD)",
+  "Suche oder Datum ({format})": "Search or date ({format})",
   "Ereignis löschen": "Delete event",
   "Ereignis löschen?": "Delete event?",
   "Nur die Gruppierung wird für alle entfernt. Fotos und Videos bleiben erhalten.": "This removes the grouping for everyone. Photos and videos will be kept.",
@@ -820,6 +824,15 @@ window.I18N.en = {
   "Art": "Type",
   "Ordner": "Folder",
   "Datum": "Date",
+  "TT.MM.JJJJ": "DD/MM/YYYY",
+  "Datum wählen": "Choose date",
+  "Uhrzeit wählen": "Choose time",
+  "Uhrzeit prüfen": "Check time",
+  "Voriger Monat": "Previous month",
+  "Nächster Monat": "Next month",
+  "Stunde": "Hour",
+  "Minute": "Minute",
+  "Sekunde": "Second",
   "Live Photos": "Live Photos",
   "Selfies": "Selfies",
   "Screenshots": "Screenshots",
