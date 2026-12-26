@@ -354,7 +354,7 @@ func (l *Library) recropKey(it *Item, oldKey string) {
 	if newKey == oldKey || oldKey == "" {
 		return
 	}
-	l.removeDerivatives(oldKey, 0)
+	l.removeDerivatives(oldKey, 0, Photo)
 	move := func(from, to string) {
 		if !exists(from) {
 			return

@@ -271,7 +271,7 @@ func (l *Library) rotateVideo(it *Item, deg int) error {
 	it.key = l.keyOf(it)
 	l.mu.Unlock()
 	if it.key != oldKey {
-		l.removeDerivatives(oldKey, 0) // the poster and previews show the old turn
+		l.removeDerivatives(oldKey, 0, Video) // the poster and previews show the old turn
 	}
 	return nil
 }

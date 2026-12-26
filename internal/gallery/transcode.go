@@ -9,10 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/dgrieser/schuhkarton/internal/background"
+	"github.com/dgrieser/schuhkarton/internal/video"
 )
 
 // A cold compatible video has one encoder and a growing cache file. Each
@@ -49,16 +51,51 @@ var raspberryPi = sync.OnceValue(func() bool {
 	return strings.HasPrefix(string(model), "Raspberry Pi")
 })
 
-func playbackArgs(src, archive string) []string {
-	edge, preset, quality := 1920, "veryfast", "23"
-	if raspberryPi() {
-		edge, preset, quality = 960, "ultrafast", "26"
+// Use the original cache name for the unchanged platform defaults. Keep the
+// -h.mp4 suffix for backup exclusions and tier management on all profiles.
+func (l *Library) PlaybackKey(variant string) string {
+	p := l.playbackProfile(variant)
+	if p == (video.Profile{}).Resolve(true, raspberryPi()) {
+		return ""
 	}
-	return []string{"-v", "error", "-nostdin", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
-		"-vf", scaleLong(edge) + ":flags=fast_bilinear,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p", "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency", "-crf", quality,
-		"-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "aac", "-b:a", "128k",
-		"-flags", "+global_header", "-f", "tee",
-		"[f=mp4:movflags=+faststart]" + archive + "|[f=mp4:movflags=frag_keyframe+empty_moov+default_base_moof:frag_duration=500000]pipe:1"}
+	return fmt.Sprintf("%s.%d.%d.%s.%d", p.Codec, p.Edge, p.CRF, p.Speed, p.Kbps)
+}
+
+func (l *Library) PlaybackVariant() string {
+	if l.opt.Playback.Codec == "hevc" {
+		return VarHEVC
+	}
+	return VarH264
+}
+
+func (l *Library) playbackProfile(variant string) video.Profile {
+	p := l.opt.Playback.Resolve(true, raspberryPi())
+	if variant == VarH264 {
+		p.Codec = "h264"
+	} else {
+		p.Codec = "hevc"
+	}
+	return p
+}
+
+func softwareEncoder(p video.Profile) []string {
+	args := []string{"-c:v", "libx264"}
+	if p.Codec == "hevc" {
+		args = []string{"-c:v", "libx265", "-tag:v", "hvc1", "-x265-params", "pools=2:log-level=error"}
+	}
+	args = append(args, "-preset", p.Speed, "-crf", strconv.Itoa(p.CRF))
+	if p.Kbps > 0 {
+		args = append(args, "-maxrate", strconv.Itoa(p.Kbps)+"k", "-bufsize", strconv.Itoa(2*p.Kbps)+"k")
+	}
+	return args
+}
+
+// Also used by the settings speed test, with a bounded input and null output.
+func playbackArgs(src string, p video.Profile) []string {
+	args := []string{"-v", "error", "-nostdin", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+		"-vf", scaleLong(p.Edge) + ":flags=fast_bilinear,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p"}
+	args = append(args, softwareEncoder(p)...)
+	return append(args, "-tune", "zerolatency", "-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "aac", "-b:a", "128k", "-flags", "+global_header")
 }
 
 // Write publishes only bytes which can already be read from the cache file.
@@ -120,23 +157,47 @@ func (e *liveEncode) copy(ctx context.Context, w io.Writer) error {
 // StreamH264 writes the video from its start. The last departing viewer
 // stops an unfinished encode. Only complete files become seekable cache hits.
 func (l *Library) StreamH264(ctx context.Context, it *Item, w io.Writer) error {
-	return l.streamH264(ctx, it, w, false)
+	return l.streamVideo(ctx, it, w, false, VarH264)
+}
+
+// StreamHEVC is opt-in. Unsupported browsers can still request H.264.
+func (l *Library) StreamHEVC(ctx context.Context, it *Item, w io.Writer) error {
+	if l.PlaybackVariant() != VarHEVC {
+		return errors.New("HEVC playback disabled")
+	}
+	return l.streamVideo(ctx, it, w, false, VarHEVC)
+}
+
+// HEVC-capable browsers play HEVC originals directly unless copies are
+// preferred. Only browsers that need H.264 request a copy in that case.
+func (l *Library) prepareVariant(it *Item) string {
+	if l.opt.Adaptive > 0 && it.LivePhoto == "" {
+		return VarAdaptive
+	}
+	if !l.opt.PreferCopy && it.HEVC() {
+		return VarH264
+	}
+	return l.PlaybackVariant()
 }
 
 // prepareH264 shares its growing file with a visitor who opens this clip.
 // It uses a single background encoder outside the visitor slot budget.
 func (l *Library) prepareH264(ctx context.Context, it *Item) error {
-	if cached, err := l.cached(it, VarH264, true); cached != "" || err != nil {
+	variant := l.prepareVariant(it)
+	if cached, err := l.cached(it, variant, true); cached != "" || err != nil {
 		return err
 	}
-	return l.streamH264(ctx, it, nil, true)
+	if variant == VarAdaptive {
+		return l.prepareAdaptive(ctx, it)
+	}
+	return l.streamVideo(ctx, it, nil, true, variant)
 }
 
-func (l *Library) streamH264(ctx context.Context, it *Item, w io.Writer, prepare bool) error {
+func (l *Library) streamVideo(ctx context.Context, it *Item, w io.Writer, prepare bool, variant string) error {
 	if l.media.ffmpeg == "" || !l.opt.Transcode {
 		return errors.New("transcoding disabled or ffmpeg not found")
 	}
-	final := l.CachePath(it, VarH264)
+	final := l.CachePath(it, variant)
 	m := &l.media.encodes
 	for {
 		if err := ctx.Err(); err != nil {
@@ -164,7 +225,7 @@ func (l *Library) streamH264(ctx context.Context, it *Item, w io.Writer, prepare
 			return err
 		}
 		if prepare || m.active < min(2, max(1, runtime.GOMAXPROCS(0)/4)) {
-			e, err := l.startEncode(ctx, it, final, prepare)
+			e, err := l.startEncode(ctx, it, final, prepare, variant)
 			m.mu.Unlock()
 			if err != nil {
 				return err
@@ -183,7 +244,7 @@ func (l *Library) streamH264(ctx context.Context, it *Item, w io.Writer, prepare
 
 // startEncode runs with the encoder map locked. Wake queued viewers as soon
 // as CPU capacity is free, even if a slow client is still reading the file.
-func (l *Library) startEncode(ctx context.Context, it *Item, final string, prepare bool) (*liveEncode, error) {
+func (l *Library) startEncode(ctx context.Context, it *Item, final string, prepare bool, variant string) (*liveEncode, error) {
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return nil, err
 	}
@@ -216,7 +277,9 @@ func (l *Library) startEncode(ctx context.Context, it *Item, final string, prepa
 	}
 	// Use only the generated basename in the tee expression. Paths supplied
 	// by the user may contain tee separators or quoting characters.
-	cmd := exec.CommandContext(work, l.media.ffmpeg, playbackArgs(src, filepath.Base(e.archive))...)
+	args := append(playbackArgs(src, l.playbackProfile(variant)), "-f", "tee",
+		"[f=mp4:movflags=+faststart]"+filepath.Base(e.archive)+"|[f=mp4:movflags=frag_keyframe+empty_moov+default_base_moof:frag_duration=500000]pipe:1")
+	cmd := exec.CommandContext(work, l.media.ffmpeg, args...)
 	cmd.Dir = filepath.Dir(final)
 	cmd.Stdout = e
 	var stderr syncBuffer
@@ -313,3 +376,6 @@ func (l *Library) readEncode(ctx context.Context, final string, e *liveEncode, w
 		return err
 	}
 }
+
+// IsPi reports whether playback uses the Pi defaults.
+func IsPi() bool { return raspberryPi() }

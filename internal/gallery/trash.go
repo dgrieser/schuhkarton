@@ -493,7 +493,7 @@ func (l *Library) emptyTrash(entries []*TrashEntry) EditResult {
 			if m.Item != nil {
 				faces = len(m.Item.Faces)
 			}
-			l.removeDerivatives(m.Key, faces)
+			l.removeDerivatives(m.Key, faces, KindOf(m.Rel))
 			id := itemID(m.Root, m.Rel)
 			// a copy the import put here never was at Rel: what is kept for
 			// that path is another file's

@@ -257,6 +257,7 @@ func libOptions(cfg *config.Config) gallery.Options {
 		ExifTool: gallery.FindExifTool(cfg.Media.ExifTool), FFmpeg: gallery.FindFFmpeg(cfg.Media.FFmpeg),
 		ThumbSize: cfg.Media.ThumbSize, PreviewSize: cfg.Media.PreviewSize, Quality: cfg.Media.JPEGQuality,
 		Previews: cfg.Cache.Previews, VideoPreviews: cfg.Media.VideoPreviews, VideoPreviewSize: cfg.Media.VideoPreviewSize,
+		Adaptive: cfg.Media.Adaptive, Playback: cfg.Media.Playback, PreferCopy: cfg.Media.PreferCopy,
 		PrepareH264:   cfg.Media.PrepareH264,
 		Transcode:     cfg.Media.Transcode,
 		SlowDecodes:   cfg.Media.SlowDecodes,
@@ -303,7 +304,7 @@ func geoUserAgent() string {
 
 // importOptions: the import folder and the library folder it fills.
 func importOptions(cfg *config.Config) gallery.ImportOptions {
-	o := gallery.ImportOptions{Dir: cfg.Library.Import.Dir, Reencode: cfg.Library.Import.Dir != "" && cfg.Library.Import.Reencode,
+	o := gallery.ImportOptions{Encoding: cfg.Library.Import.Encoding, Dir: cfg.Library.Import.Dir, Reencode: cfg.Library.Import.Dir != "" && cfg.Library.Import.Reencode,
 		DeleteCopies: cfg.Library.Import.Duplicates == "delete"}
 	for i, f := range cfg.Library.Folders {
 		if f.Name == cfg.Library.Import.Folder {

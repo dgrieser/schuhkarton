@@ -29,7 +29,7 @@ import (
 
 // spillable tells which variants may move to tier 2.
 func spillable(variant string) bool {
-	return variant == VarLarge || variant == VarH264
+	return variant == VarLarge || variant == VarH264 || variant == VarHEVC || variant == VarAdaptive
 }
 
 // inTier2Variant tells which variants may be found in tier 2: the ones

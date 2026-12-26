@@ -22,6 +22,7 @@ import (
 
 	"github.com/dgrieser/schuhkarton/internal/pathtpl"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
+	"github.com/dgrieser/schuhkarton/internal/video"
 	"gopkg.in/yaml.v3"
 )
 
@@ -125,10 +126,11 @@ type Import struct {
 	// (empty: the first one).
 	Folder string `yaml:"folder" json:"folder"`
 	// Reencode: imported videos that store every frame on its own (Motion
-	// JPEG of older cameras, DV, raw) are made into H.264 MP4s, which take
+	// JPEG of older cameras, DV, raw) are made into MP4s, which take
 	// a fraction of the room; the file is replaced. Also for the videos
 	// imported before.
-	Reencode bool `yaml:"reencode" json:"reencode"`
+	Reencode bool          `yaml:"reencode" json:"reencode"`
+	Encoding video.Profile `yaml:"encoding" json:"encoding"`
 	// Duplicates: what happens to files already in the library or its trash
 	// (same content): "trash" (the default) puts them into the trash, with
 	// the equal file as reason; "delete" deletes them.
@@ -346,14 +348,17 @@ func ParseSize(s string) (int64, error) {
 
 // Media controls thumbnails, video previews and the external tools.
 type Media struct {
-	Workers          int  `yaml:"workers" json:"workers"`
-	ThumbSize        int  `yaml:"thumb_size" json:"thumb_size"`     // short edge of grid thumbnails
-	PreviewSize      int  `yaml:"preview_size" json:"preview_size"` // long edge of lightbox previews
-	JPEGQuality      int  `yaml:"jpeg_quality" json:"jpeg_quality"`
-	VideoPreviews    bool `yaml:"video_previews" json:"video_previews"`
-	VideoPreviewSize int  `yaml:"video_preview_size" json:"video_preview_size"` // short edge
-	PrepareH264      bool `yaml:"prepare_h264" json:"prepare_h264"`             // prepare playback copies (HEVC, WMV, AVI …) in the video window
-	Transcode        bool `yaml:"transcode" json:"transcode"`                   // H.264 for browsers without HEVC
+	Adaptive         int           `yaml:"adaptive" json:"adaptive"` // maximum HLS long edge, zero disables HLS
+	Playback         video.Profile `yaml:"playback" json:"playback"`
+	PreferCopy       bool          `yaml:"prefer_copy" json:"prefer_copy"`
+	Workers          int           `yaml:"workers" json:"workers"`
+	ThumbSize        int           `yaml:"thumb_size" json:"thumb_size"`     // short edge of grid thumbnails
+	PreviewSize      int           `yaml:"preview_size" json:"preview_size"` // long edge of lightbox previews
+	JPEGQuality      int           `yaml:"jpeg_quality" json:"jpeg_quality"`
+	VideoPreviews    bool          `yaml:"video_previews" json:"video_previews"`
+	VideoPreviewSize int           `yaml:"video_preview_size" json:"video_preview_size"` // short edge
+	PrepareH264      bool          `yaml:"prepare_h264" json:"prepare_h264"`             // prepare playback copies (HEVC, WMV, AVI …) in the video window
+	Transcode        bool          `yaml:"transcode" json:"transcode"`                   // H.264 for browsers without HEVC
 	// SlowDecodes is how many HEIC/AVIF photos are decoded at the same time
 	// where the built-in decoder is slow (32-bit ARM, minutes and some
 	// hundred MB per photo; with heif-dec only for the files it cannot read).
@@ -848,6 +853,17 @@ func (c *Config) Validate() error {
 		if r.v != 0 && (r.v < r.min || r.v > r.max) { // 0: the default
 			errs = append(errs, fmt.Sprintf("%s %d: zwischen %d und %d", r.key, r.v, r.min, r.max))
 		}
+	}
+	switch c.Media.Adaptive {
+	case 0, 640, 960, 1280, 1920:
+	default:
+		errs = append(errs, "media.adaptive: 0 / 640 / 960 / 1280 / 1920")
+	}
+	if err := c.Media.Playback.Validate(); err != nil {
+		errs = append(errs, "media.playback."+err.Error())
+	}
+	if err := c.Library.Import.Encoding.Validate(); err != nil {
+		errs = append(errs, "library.import.encoding."+err.Error())
 	}
 	if v := c.Cleanup.DocSure; v != 0 && (v < 0.05 || v > 1) {
 		errs = append(errs, fmt.Sprintf("cleanup.doc_sure %g: zwischen 0.05 und 1", v))

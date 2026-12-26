@@ -25,6 +25,7 @@ import (
 
 	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/schedule"
+	"github.com/dgrieser/schuhkarton/internal/video"
 )
 
 // ImportOptions configure the import folder.
@@ -34,8 +35,9 @@ type ImportOptions struct {
 	Every  time.Duration // how often to look (default 15s)
 	Settle time.Duration // a file must be at least this old (default 5s)
 	// Reencode: imported videos that store every frame on their own (Motion
-	// JPEG, DV, raw) become H.264 MP4s (reencode.go)
+	// JPEG, DV, raw) become MP4s (reencode.go)
 	Reencode bool
+	Encoding video.Profile
 	// DeleteCopies: files already in the library are deleted instead of put
 	// into the trash (importdupes.go)
 	DeleteCopies bool

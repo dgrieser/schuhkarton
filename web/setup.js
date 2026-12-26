@@ -212,6 +212,7 @@
         return !c || c.exists || (tabs() && (S.config.library.folders || []).some((x) => x.path === f.path));
       }) },
       { id: 'speicher', title: t('Speicher'), render: renderStorage, ok: () => !!C.cache.dir && windowsOK() && cacheCapOK() },
+      { id: 'videos', title: t('Videos'), render: (el) => window.skVideoSettings(el, C, S, { dis, lockNote, validate }), ok: () => true },
       { id: 'gesichter', title: t('Gesichter'), render: renderFaces, ok: () => C.faces.mode !== 'remote' || !!C.faces.url },
       { id: 'ki', title: t('KI'), render: renderAI, ok: () => !aiUsed() || (/^https?:\/\//.test(C.ai.url || '') && (C.ai.mode !== 'on' || !!C.ai.model) && (!ocrOn() || !!C.ai.ocr_model) && (!speechOn() || !!C.ai.speech_model)) },
       { id: 'orte', title: t('Orte'), render: renderGeo, ok: () => C.geo.mode !== 'online' || /^https?:\/\//.test(C.geo.url || '') },
@@ -262,6 +263,8 @@
     $('#steps').innerHTML = tabs()
       ? STEPS.map((s, i) => `<button data-i="${i}" class="${i === step ? 'on' : ''}">${s.title}</button>`).join('')
       : STEPS.map((s, i) => `<button data-i="${i}" class="${i === step ? 'on' : ''} ${i < step ? 'done' : ''}"><span>${i + 1}</span>${s.title}</button>`).join('');
+    const nav = $('#steps'), active = $('button.on', nav);
+    nav.scrollLeft = active.offsetLeft - nav.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2;
     for (const b of $$('#steps button')) b.onclick = () => go(+b.dataset.i);
   }
 
@@ -332,9 +335,7 @@
             <button class="btn" id="fimpb" ${dis('library.import.dir')}>${icon('folder')}<span>${t('Durchsuchen')}</span></button>
           </div>${lockNote('library.import.dir')}
           <label class="field"><span>${t('In diesen Fotoordner')}</span><select id="fimpf" ${dis('library.import.folder')}></select>${lockNote('library.import.folder')}</label>
-          <label class="check"><input type="checkbox" id="fimpre" ${C.library.import?.reencode ? 'checked' : ''} ${dis('library.import.reencode')}>
-            <span><b>${t('Videos platzsparend neu kodieren')}</b><br><span class="muted">${t('Videos älterer Kameras und Handys, die jedes Bild einzeln speichern (Motion JPEG, oft .AVI), brauchen ein Vielfaches des Platzes. Sie werden im Hintergrund zu H.264-MP4 und ersetzen die Datei; Bearbeitetes, Gesichter und Beschreibungen bleiben. Gilt auch für schon importierte Videos.')}</span></span></label>
-          ${lockNote('library.import.reencode')}
+          ${tabs() ? `<button type="button" class="btn" data-video-settings>${t('Videos beim Import')}${icon('right')}</button>` : ''}
           <label class="field"><span>${t('Schon vorhandene Dateien')}</span><select id="fimpdup" ${dis('library.import.duplicates')}>
             <option value="trash" ${C.library.import?.duplicates !== 'delete' ? 'selected' : ''}>${t('in den Papierkorb legen')}</option>
             <option value="delete" ${C.library.import?.duplicates === 'delete' ? 'selected' : ''}>${t('löschen')}</option></select></label>
@@ -431,7 +432,6 @@
     }
     $('#fimp', el).oninput = (e) => { C.library.import.dir = e.target.value.trim(); };
     $('#fimpb', el).onclick = () => pick($('#fimp', el).value, (p) => { C.library.import.dir = p; $('#fimp', el).value = p; });
-    $('#fimpre', el).onchange = (e) => { C.library.import.reencode = e.target.checked; };
     $('#fimpdup', el).onchange = (e) => { C.library.import.duplicates = e.target.value; };
     $('#fimpf', el).onchange = (e) => { impTarget = C.library.folders[+e.target.value] || null; drawImport(); };
     const ex = $('#fexcl', el);
@@ -485,10 +485,7 @@
           <span><b>${t('Große Vorschauen vorab erzeugen')}</b><br><span class="muted">${t('Empfohlen, wenn die Fotos auf einem langsamen Netzlaufwerk liegen. Braucht mehr Platz.')}</span></span></label>
         <label class="check"><input type="checkbox" id="vprev" ${C.media.video_previews ? 'checked' : ''} ${dis('media.video_previews')}>
           <span><b>${t('Animierte Video-Vorschauen')}</b><br><span class="muted">${t('Ein paar kurze Ausschnitte je Video, abgespielt beim Darüberfahren.')}</span></span></label>
-        <label class="check"><input type="checkbox" id="trans" ${C.media.transcode ? 'checked' : ''} ${dis('media.transcode')}>
-          <span><b>${t('Videos für jeden Browser umwandeln')}</b><br><span class="muted">${t('iPhone-Videos (HEVC), WMV, AVI und andere laufen nicht überall; sie werden beim Abspielen umgewandelt.')}</span></span></label>
-        <label class="check"><input type="checkbox" id="prepareH264" ${C.media.prepare_h264 ? 'checked' : ''} ${C.media.transcode ? dis('media.prepare_h264') : 'disabled'}>
-          <span><b>${t('H.264-Kopien vorab erzeugen')}</b><br><span class="muted">${t('Wandelt Videos, die nicht überall laufen (HEVC, WMV, AVI, MPEG …), im Zeitfenster für Medien um. Das erste Abspielen wird schneller, und sie lassen sich gleich als MP4 herunterladen. Die Kopien brauchen zusätzlichen Cache-Speicher.')}</span></span></label>
+        ${tabs() ? `<button type="button" class="btn" data-video-settings>${t('Videowiedergabe')}${icon('right')}</button>` : ''}
         <div class="row2">
           <label class="field"><span>${t('Ordner neu einlesen')}</span><select id="rescan" ${dis('library.rescan')}>
             ${[['', t('nur beim Start')], ['1h', t('stündlich')], ['6h', t('alle 6 Stunden')], ['24h', t('täglich')]].map(([v, l]) => `<option value="${v}" ${(C.library.rescan || '') === v ? 'selected' : ''}>${l}</option>`).join('')}
@@ -581,11 +578,6 @@
     $('#ibrowse', el).onclick = () => pick(ip.value, (p) => { ip.value = p; checkI(); });
     $('#cprev', el).onchange = (e) => { C.cache.previews = e.target.checked; };
     $('#vprev', el).onchange = (e) => { C.media.video_previews = e.target.checked; };
-    $('#prepareH264', el).onchange = (e) => { C.media.prepare_h264 = e.target.checked; };
-    $('#trans', el).onchange = (e) => {
-      C.media.transcode = e.target.checked;
-      $('#prepareH264', el).disabled = !C.media.transcode || !!locked('media.prepare_h264');
-    };
     $('#rescan', el).onchange = (e) => { C.library.rescan = e.target.value; };
     $('#workers', el).oninput = (e) => { C.media.workers = Math.max(1, +e.target.value || 1); };
     const slowdec = $('#slowdec', el);
@@ -1441,7 +1433,7 @@
   // --- step 6: summary ------------------------------------------------------------------
   function renderSummary(el) {
     const f = C.library.folders;
-    const goto = { [t('Fotos')]: 'fotos', [t('Cache')]: 'speicher', [t('Vorschauen')]: 'speicher', [t('Hintergrundarbeit')]: 'speicher', [t('Obergrenze')]: 'speicher',
+    const goto = { [t('Fotos')]: 'fotos', [t('Cache')]: 'speicher', [t('Videos')]: 'videos', [t('Vorschauen')]: 'speicher', [t('Hintergrundarbeit')]: 'speicher', [t('Obergrenze')]: 'speicher',
       [t('Gesichter')]: 'gesichter', [t('KI')]: 'ki', [t('Sicherung')]: 'sicherung', [t('Adresse')]: 'zugriff', [t('Konten')]: S.needAdmin ? 'konto' : 'benutzer' };
     const row = (k, v) => tabs() && goto[k]
       ? `<a class="sumrow link" href="#${goto[k]}"><span>${k}</span><b>${v}</b></a>`
@@ -1452,7 +1444,10 @@
         <div class="summary">
           ${row(t('Fotos'), f.map((x) => `${esc(x.name)} <span class="muted">${esc(x.path)}</span>`).join('<br>'))}
           ${row(t('Cache'), esc(C.cache.dir) + (importPath ? `<br><span class="muted">${t('übernimmt {x}', { x: esc(importPath) })}</span>` : ''))}
-          ${row(t('Vorschauen'), [C.cache.previews ? t('große vorab') : t('große bei Bedarf'), C.media.video_previews ? t('animierte Videos') : t('Videos ohne Animation'), C.media.transcode ? t('HEVC umwandeln') : ''].filter(Boolean).join(' · '))}
+          ${row(t('Vorschauen'), [C.cache.previews ? t('große vorab') : t('große bei Bedarf'), C.media.video_previews ? t('animierte Videos') : t('Videos ohne Animation')].join(' · '))}
+          ${row(t('Videos'), [C.media.transcode ? (C.media.adaptive ? t('Adaptiv') + ' · ' + C.media.adaptive + ' px' : C.media.playback.codec === 'hevc' ? 'HEVC' : 'H.264') : t('aus'),
+            C.media.transcode && !C.media.adaptive && C.media.prefer_copy && t('Kopien bevorzugen'), C.media.transcode && !C.media.adaptive && C.media.prepare_h264 && t('Kopien vorab erzeugen'),
+            C.library.import.reencode && C.library.import.dir && t('Videos platzsparend neu kodieren')].filter(Boolean).join(' · '))}
           ${row(t('Hintergrundarbeit'), bgSummary())}
           ${C.cache.max_size ? row(t('Obergrenze'), `${esc(C.cache.max_size)} → ${esc(C.cache.overflow_dir || '')}`) : ''}
           ${row(t('Gesichter'), C.faces.mode === 'off' ? t('aus') : C.faces.mode === 'remote' ? `${t('Container')} ${esc(C.faces.url)}` : t('Python auf diesem Rechner'))}
@@ -1586,6 +1581,12 @@
     C.ai ||= { mode: 'off', url: MITTWALD, model: 'Qwen3.8-27B-NVFP4', workers: 2, languages: ['de', 'en'] };
   }
   window.skTranslate?.();
+  $('#step').addEventListener('click', (e) => {
+    if (e.target.closest('[data-video-settings]')) {
+      go(STEPS.findIndex((s) => s.id === 'videos'));
+      if (e.target.closest('.import')) $('#video-import').scrollIntoView();
+    }
+  });
   $('#prev').onclick = () => go(step - 1);
   $('#next').onclick = () => (tabs() || step === STEPS.length - 1 ? save() : go(step + 1));
   (async () => {

@@ -274,7 +274,7 @@ func (r *Runner) backup(ctx context.Context) error {
 		for _, sub := range []string{"thumbs", "faces"} {
 			err := r.mirror(ctx, filepath.Join(r.opt.CacheDir, sub), filepath.Join(r.opt.Dir, "cache", sub), func(name string) bool {
 				// browser transcodes are big and can be made again
-				return strings.HasSuffix(name, "-h.mp4") || strings.Contains(name, ".tmp")
+				return strings.HasSuffix(name, "-h.mp4") || strings.HasSuffix(name, "-a.zip") || strings.Contains(name, ".tmp")
 			})
 			if err != nil {
 				return err
