@@ -602,6 +602,16 @@ func (l *Library) afterWrite(it *Item, rot int) {
 
 func (l *Library) cacheFile(key, variant string) string {
 	ext := ".jpg"
+	if variant == VarAdaptive {
+		key += fmt.Sprintf(".hls1.%d", l.opt.Adaptive)
+		ext = ".zip"
+	}
+	if variant == VarH264 || variant == VarHEVC {
+		if tag := l.PlaybackKey(variant); tag != "" {
+			key += "." + tag
+		}
+		variant = VarH264
+	}
 	if variant == VarPreview || variant == VarH264 {
 		ext = ".mp4"
 	}
@@ -644,7 +654,7 @@ func (l *Library) rekey(it *Item, oldKey string, rot int) {
 			os.Remove(from)
 		}
 	}
-	variants := []string{VarSmall, VarLarge, VarPreview, VarH264}
+	variants := []string{VarSmall, VarLarge, VarPreview, VarH264, VarHEVC, VarAdaptive}
 	if it.Kind == Photo {
 		variants = variants[:2]
 		if rot != 0 && l.deferTurn(it) {
@@ -668,6 +678,9 @@ func (l *Library) rekey(it *Item, oldKey string, rot int) {
 				os.Remove(l.cacheFile(newKey, v))
 			}
 		}
+	}
+	if it.Kind == Video {
+		l.removePlaybackCopies(oldKey)
 	}
 	if len(variants) > 1 {
 		l.tiers.mu.Unlock()
@@ -694,13 +707,35 @@ func (l *Library) rekey(it *Item, oldKey string, rot int) {
 	l.carryDupeMember(it, oldKey, newKey)
 }
 
+// A previous profile can leave other full videos on either cache tier.
+// Forget those too when the original moves, rotates or leaves the trash.
+// Called with tiers.mu held. Only videos need to list the shard.
+func (l *Library) removePlaybackCopies(key string) {
+	for _, root := range []string{l.opt.CacheDir, l.opt.OverflowDir} {
+		if root == "" {
+			continue
+		}
+		dir := filepath.Join(root, "thumbs", key[:2])
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			name := e.Name()
+			if !e.IsDir() && (name == key+"-h.mp4" || strings.HasPrefix(name, key+".") && (strings.HasSuffix(name, "-h.mp4") || strings.HasSuffix(name, "-a.zip"))) {
+				os.Remove(filepath.Join(dir, name))
+			}
+		}
+	}
+}
+
 // removeDerivatives deletes everything cached for a key.
-func (l *Library) removeDerivatives(key string, faces int) {
+func (l *Library) removeDerivatives(key string, faces int, kind Kind) {
 	if len(key) < 2 {
 		return
 	}
 	l.tiers.mu.Lock()
-	for _, v := range []string{VarSmall, VarLarge, VarPreview, VarH264} {
+	if kind == Video {
+		l.removePlaybackCopies(key)
+	}
+	for _, v := range []string{VarSmall, VarLarge, VarPreview} {
 		os.Remove(l.cacheFile(key, v))
 		if p := l.overflowFile(key, v); p != "" {
 			os.Remove(p)

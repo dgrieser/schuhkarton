@@ -25,6 +25,7 @@ import (
 	"github.com/dgrieser/schuhkarton/internal/background"
 	"github.com/dgrieser/schuhkarton/internal/helper"
 	"github.com/dgrieser/schuhkarton/internal/nasretry"
+	"github.com/dgrieser/schuhkarton/internal/video"
 
 	"github.com/dgrieser/schuhkarton/internal/schedule"
 )
@@ -45,8 +46,11 @@ type Root struct {
 
 // Options configure a Library.
 type Options struct {
-	Roots    []Root
-	CacheDir string
+	Adaptive   int
+	Playback   video.Profile
+	PreferCopy bool
+	Roots      []Root
+	CacheDir   string
 	// AsyncRegroup: faces are grouped again in the background after names
 	// change (the server; tools and tests wait for it)
 	AsyncRegroup bool
@@ -67,7 +71,7 @@ type Options struct {
 	VideoPreviews    bool // animated video previews
 	VideoPreviewSize int  // their short edge
 	PrepareH264      bool // build compatible copies of HEVC videos during the video window
-	Transcode        bool // H.264 for browsers that cannot play the original
+	Transcode        bool // allow browser playback copies
 	SlowDecodes      int  // HEIC/AVIF decoded at once where that is slow (see heiftool.go)
 	// MaxCache caps the cache folder in bytes (-1: no cap); above it large
 	// files move to OverflowDir (see cachetier.go).

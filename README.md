@@ -1123,6 +1123,8 @@ library:
   import:                     # import folder (see "Import folder")
     dir: ""                   # e.g. /home/me/Import; empty: none
     folder: ""                # library folder to import into; empty: the first
+    reencode: false           # replace eligible imports with smaller MP4s
+    encoding: {}              # import profile, original resolution by default
     duplicates: trash         # files already in the library: trash (with the reason) or delete
   rules:                      # filing rules (see "Filing rules"); no list: nothing moves
     locale: de                # language of month and weekday names
@@ -1144,7 +1146,10 @@ media:
   video_previews: true
   video_preview_size: 240
   prepare_h264: false         # with transcode enabled, prepare HEVC playback copies during the video window
-  transcode: true             # H.264 for browsers without HEVC
+  transcode: true             # allow browser playback copies
+  adaptive: 0                 # HLS maximum long edge (640, 960, 1280, 1920), 0 for fixed profiles
+  prefer_copy: false          # also convert directly playable videos
+  playback: {}                # e.g. {codec: h264, edge: 960, crf: 26, speed: ultrafast, kbps: 1600}
   ffmpeg: ""                  # paths, if not on the PATH (the settings page only takes whole paths
   exiftool: ""                # to programs called ffmpeg… and exiftool…; here anything goes)
 faces:
@@ -1217,7 +1222,28 @@ Thumbnail sizes apply to new thumbnails; to rebuild all of them, delete
 
 Scans, backup reads, cache copies and media workers yield between files or blocks while the gallery serves visitors. Interaction in a visible tab and video playback extend the pause by 35 seconds, renewed at most every 15 seconds. An idle tab can stay open. Queued user edits can still proceed between requests. Linux also runs bulk workers at nice 10 and idle I/O priority, including work requested by hand. In-flight filesystem calls can still take time to finish.
 
-Browsers play supported videos directly. When a browser needs H.264, viewers of the same video share one conversion. Raspberry Pi uses a 960-pixel long edge for these playback copies. Completed copies support seeking. For HEVC originals too costly to decode in real time, enable `media.prepare_h264` alongside `media.transcode` to build copies ahead of time during the video window. This uses cache space for each prepared video, including Live Photo clips. During conversion, allow local space for both the live stream and the finished MP4. Only the finished MP4 stays in the cache and it can move to the configured overflow folder.
+### Video playback and imports
+
+Open **Settings → Videos** on the device and Wi-Fi network you use to watch videos. **Run test** downloads 2 MiB to the browser. The server samples up to 8 MiB from a library video and encodes three seconds using the selected playback settings. The test discards the output. It does not change settings or send media to another service. The recommendation reserves half the measured throughput for fluctuations. Cached reads can be much faster than the underlying drive. A speed below 1× means the server could not encode the sample in real time.
+
+For limited Wi-Fi, try **Wi-Fi** and enable **Prefer copies**. Otherwise supported videos play directly at their original bitrate. For a slow server, enable **Prepare copies in advance** to run during the video window. With both options enabled, budget cache space for every video, including Live Photo clips. Viewers share a conversion. During conversion, allow local space for both the live stream and the finished MP4. Only the finished MP4 stays in the cache. It supports seeking and can move to the configured overflow folder. Changing profiles can leave older copies in the cache.
+
+Choose **Adaptive** next to the fixed presets to let the player change quality as throughput varies. The default ceiling when selected is 960 pixels on the long edge. The video optimization window prepares H.264 levels up to the ceiling and the original size, including for directly playable videos. Two-second segments share one continuous AAC track when audio is present. Preparation needs FFmpeg with libx264 and HLS support. Budget about 1.2 GB per hour at the 960 setting, plus temporary working space. Actual usage varies with content. Selecting another ceiling builds a separate cache.
+
+The regular viewer starts at low quality and adapts automatically. Where the embedded player is supported, its quality menu can also lock playback to one resolution. Native HLS players handle quality themselves. Until preparation finishes, or if HLS fails, playback uses the existing settings. Live Photo clips and still-frame previews retain the regular playback path.
+
+The independent `media.playback` and `library.import.encoding` profiles accept these settings. Omitted values keep the platform defaults.
+
+| Setting | Meaning |
+| --- | --- |
+| `codec` | MP4 with `h264` (default) or `hevc` (requires libx265). Browsers without HEVC support request H.264 playback copies on demand. |
+| `edge` | Maximum long edge in pixels, even values from 320 to 4096. Playback defaults to 960 on Raspberry Pi and 1920 elsewhere. Imports keep the source resolution by default. |
+| `crf` | 14–35. Lower values retain more detail. Default 23, or 26 for Pi playback. |
+| `speed` | `ultrafast`, `superfast`, `veryfast`, `faster`, `fast` or `medium`. Default `veryfast`, or `ultrafast` for Pi playback. |
+| `kbps` | Video bitrate limit in kbit/s, 250–50000. The default has no limit. Allow extra bandwidth for audio and brief bursts. |
+
+**Import conversion is permanent.** When `library.import.reencode` is enabled, a verified smaller MP4 replaces eligible imports such as Motion JPEG and DV, including earlier imports. Previously converted files remain unchanged. The default import profile tries Pi hardware encoding where available. Custom size, compression, speed or HEVC settings use software encoding.
+
 
 **Background work at night:** `background.windows` (on the settings page
 under *Storage*) keep the work Schuhkarton does on its own inside weekly time

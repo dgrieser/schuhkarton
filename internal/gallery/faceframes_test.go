@@ -56,7 +56,7 @@ func TestKeptFrames(t *testing.T) {
 		t.Fatalf("moved frame: %q", b)
 	}
 
-	l.removeDerivatives(newKey, 0)
+	l.removeDerivatives(newKey, 0, it.Kind)
 	if fs := l.frameFiles(newKey); len(fs) != 0 {
 		t.Fatalf("after removal: %v", fs)
 	}

@@ -1237,7 +1237,61 @@
     truncated: 'Die Aufnahme wurde abgebrochen: das Ende der Datei fehlt und mit ihm das Inhaltsverzeichnis, das jeder Player braucht. Mit dem Werkzeug „untrunc“ und einem heilen Video vom selben Gerät lässt sie sich oft retten.',
     noindex: 'Der Datei fehlt das Inhaltsverzeichnis, das jeder Player braucht. Mit dem Werkzeug „untrunc“ und einem heilen Video vom selben Gerät lässt sie sich oft retten.',
   };
+  // Safari supports HLS directly. Other browsers load the local player only
+  // on demand. A viewer can close while the player is still downloading.
+  const streams = new WeakMap();
+  function adaptiveSource(v, url, fallback) {
+    if (!window.MediaSource && v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.onerror = () => fallback(v.currentTime);
+      v.src = url;
+      return;
+    }
+    let hls, menu;
+    const stop = () => {
+      streams.delete(v);
+      menu?.remove();
+      hls?.destroy();
+    };
+    streams.set(v, stop);
+    const failed = () => {
+      if (!streams.has(v)) return;
+      const time = v.currentTime;
+      stop();
+      fallback(time);
+    };
+    import('/assets/vendor/hls/hls.min.mjs').then(({ default: Hls }) => {
+      if (!streams.has(v)) return;
+      if (!Hls.isSupported()) {
+        if (!v.canPlayType('application/vnd.apple.mpegurl')) return failed();
+        stop();
+        v.onerror = () => fallback(v.currentTime);
+        v.src = url;
+        return;
+      }
+      hls = new Hls({ enableWorker: false, startLevel: 0, capLevelToPlayerSize: true, maxBufferLength: 20 });
+      hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) failed(); });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (hls.levels.length < 2 || !v.parentElement?.classList.contains('v-media')) return;
+        menu = document.createElement('select');
+        menu.className = 'v-quality';
+        menu.setAttribute('aria-label', t('Videoqualität'));
+        menu.add(new Option(t('Auto'), '-1'));
+        hls.levels.forEach((level, i) => menu.add(new Option(`${level.width} × ${level.height}`, String(i))));
+        menu.onchange = () => { hls.nextLevel = Number(menu.value); };
+        menu.onpointerdown = menu.onclick = (event) => event.stopPropagation();
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_, { level }) => {
+          const active = hls.levels[level];
+          if (active) menu.options[0].text = `${t('Auto')} · ${Math.min(active.width, active.height)}p`;
+        });
+        v.parentElement.append(menu);
+      });
+      hls.loadSource(url);
+      hls.attachMedia(v);
+    }).catch(failed);
+  }
+
   function releaseVideo(v) {
+    streams.get(v)?.();
     v.onerror = null;
     v.pause();
     v.removeAttribute('src');
@@ -1249,14 +1303,32 @@
   // play: false for a video that only stands (shows one moment)
   function videoSource(v, id, f, play = true) {
     const key = (f?.lv === id ? f.lk : f?.v);
-    const original = `/v/${id}?v=${encodeURIComponent(key || '')}`, compatible = original + '&h264=1';
-    const convert = S.config?.transcode && (f?.cv || (f?.hevc && !canHevc));
-    v.onerror = () => {
-      if (!S.config?.transcode || v.src.endsWith(compatible) || ![3, 4].includes(v.error?.code)) return;
-      v.src = compatible;
-      if (play) v.play().catch(() => {});
+    const original = `/v/${id}?v=${encodeURIComponent(key || '')}`;
+    const cfg = S.config;
+    const convert = cfg?.transcode && (cfg.preferCopy || f?.cv || (f?.hevc && !canHevc));
+    const sources = [];
+    if (!convert) sources.push(original);
+    if (cfg?.transcode) {
+      const tag = cfg.playbackKey ? '&profile=' + encodeURIComponent(cfg.playbackKey) : '';
+      if (canHevc && cfg.playbackHEVC) sources.push(original + '&hevc=1' + tag);
+      sources.push(original + '&h264=1' + tag);
+      if (convert && cfg.preferCopy && !f?.cv && (!f?.hevc || canHevc)) sources.push(original);
+    }
+    const regular = (time = 0) => {
+      v.onerror = () => {
+        if (!sources.length || ![2, 3, 4].includes(v.error?.code)) return;
+        regular(v.currentTime);
+        if (play) v.play().catch(() => {});
+      };
+      v.src = sources.shift();
+      if (time > 0) v.currentTime = time;
     };
-    v.src = convert ? compatible : original;
+    if (cfg?.transcode && cfg.adaptive && key && f?.lv !== id && play && v.autoplay) {
+      adaptiveSource(v, `/v/${id}/hls/${key}-${cfg.adaptive}/master.m3u8`, (time) => {
+        regular(time);
+        v.play().catch(() => {});
+      });
+    } else regular();
   }
 
   function updateGridPreviews() {

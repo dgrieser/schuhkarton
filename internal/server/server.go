@@ -118,6 +118,7 @@ func New(ctx context.Context, o Options) http.Handler {
 	mux.HandleFunc("GET /o/{id}", s.original)
 	mux.HandleFunc("GET /print/{id}", s.print)
 	mux.HandleFunc("GET /v/{id}", s.video)
+	mux.HandleFunc("GET /v/{id}/hls/{version}/{file}", s.adaptiveVideo)
 	s.accountRoutes(mux)
 	s.socialRoutes(mux)
 	s.trashRoutes(mux)
@@ -214,6 +215,7 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, map[string]any{
 		"title": c.UI.Title, "theme": c.UI.Theme, "mapTiles": c.UI.MapTiles, "mapAttribution": c.UI.MapAttribution,
 		"faces": c.Faces.Mode, "videoPreviews": c.Media.VideoPreviews, "transcode": c.Media.Transcode, "ai": c.AI.Mode, "ocr": c.AI.OCR, "speech": c.AI.Speech, "geo": c.Geo.Mode,
+		"adaptive": c.Media.Adaptive, "preferCopy": c.Media.PreferCopy, "playbackHEVC": c.Media.Playback.Codec == "hevc", "playbackKey": s.lib.PlaybackKey(s.lib.PlaybackVariant()),
 		"version": version.String(), "folders": len(c.Library.Folders),
 		"writeFiles": c.Library.WriteFiles, "writeMetadata": c.Library.WriteMetadata, "trashDays": c.Library.TrashDays,
 		"docs": s.lib.DocsOn(), "check": s.lib.CheckOn(),
@@ -1337,7 +1339,10 @@ func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if r.URL.Query().Get("h264") == "" {
+	variant := gallery.VarH264
+	if r.URL.Query().Get("hevc") == "1" && s.lib.PlaybackVariant() == gallery.VarHEVC {
+		variant = gallery.VarHEVC
+	} else if r.URL.Query().Get("h264") == "" {
 		s.serveOriginal(w, r, it)
 		return
 	}
@@ -1349,7 +1354,7 @@ func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimSuffix(path.Base(it.Rel), path.Ext(it.Rel)) + ".mp4"
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	}
-	cached, err := s.lib.CachedPath(it, gallery.VarH264)
+	cached, err := s.lib.CachedPath(it, variant)
 	if errors.Is(err, gallery.ErrTier2Away) {
 		// it may be converted already: not again while the share hangs
 		w.Header().Set("Retry-After", "30")
@@ -1374,7 +1379,11 @@ func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 	// The cold stream has no known length. After encoding, ServeFile above
 	// answers seeks against the complete file.
 	stream := &videoWriter{ResponseWriter: w}
-	err = s.lib.StreamH264(r.Context(), it, stream)
+	encode := s.lib.StreamH264
+	if variant == gallery.VarHEVC {
+		encode = s.lib.StreamHEVC
+	}
+	err = encode(r.Context(), it, stream)
 	if err == nil || r.Context().Err() != nil {
 		return
 	}

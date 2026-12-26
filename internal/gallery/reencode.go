@@ -23,7 +23,7 @@ import (
 // Videos that came in by the import folder in a format that stores every
 // frame on its own (Motion JPEG of older cameras and phones, DV, raw) take
 // ten times the room of H.264. With ImportOptions.Reencode they are made
-// into an H.264 MP4 in the background, in the import's time window: the MP4
+// into an MP4 in the background, in the import's time window: the MP4
 // takes the place of the file, which is deleted, and the item keeps what
 // it had (edits, faces, descriptions, favorites), as on a move.
 
@@ -181,6 +181,7 @@ func (l *Library) reencodeAll(ctx context.Context) {
 
 var (
 	ffStreamRe = regexp.MustCompile(`(?m)^\s*Stream #\d+:\d+[^:]*: (\w+): (\w+)(.*)$`)
+	ffSizeRe   = regexp.MustCompile(`Video: [^\n]*?, (\d+)x(\d+)\b`)
 	ffFPSRe    = regexp.MustCompile(`, (\d+(?:\.\d+)?) fps`)
 )
 
@@ -209,7 +210,7 @@ func reencodable(head string) bool {
 	return video == 1 && audio <= 1
 }
 
-// reencodeItem makes the file of an item into an H.264 MP4 when its format
+// reencodeItem makes the file of an item into an MP4 when its format
 // is one of reencodeCodecs, and puts it in place of the file.
 func (l *Library) reencodeItem(ctx context.Context, it *Item) error {
 	l.mu.RLock()
@@ -248,7 +249,7 @@ func (l *Library) reencodeItem(ctx context.Context, it *Item) error {
 	tmp := f.Name()
 	f.Close()
 	defer os.Remove(tmp)
-	if err := l.encodeH264(ctx, src, tmp, w, h, fps, dur, taken); err != nil {
+	if err := l.encodeImport(ctx, src, tmp, w, h, fps, dur, taken); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -265,7 +266,8 @@ func (l *Library) reencodeItem(ctx context.Context, it *Item) error {
 		return ctx.Err() // stopped: tried again next time
 	}
 	ndur := parseFFDuration(nhead)
-	if !ok || !strings.Contains(nhead, "Video: h264") || (dur > 0 && (ndur <= 0 || ndur < dur-max(1, dur*0.02))) {
+	codec := l.opt.Import.Encoding.Resolve(false, raspberryPi()).Codec
+	if !ok || !strings.Contains(nhead, "Video: "+codec) || (dur > 0 && (ndur <= 0 || ndur < dur-max(1, dur*0.02))) {
 		l.failReenc(it, rel, src, size, mtime)
 		return fmt.Errorf("MP4 unvollständig (%.1f s statt %.1f s)", ndur, dur)
 	}
@@ -277,6 +279,12 @@ func (l *Library) reencodeItem(ctx context.Context, it *Item) error {
 	if err := l.copyVideoMeta(src, tmp); err != nil {
 		l.failReenc(it, rel, src, size, mtime)
 		return err
+	}
+	if st, err := os.Stat(tmp); err != nil {
+		return err
+	} else if st.Size() >= size {
+		l.setReenc(it, rel, reencDone) // metadata consumed the savings
+		return nil
 	}
 	if sst, err := os.Stat(src); err != nil {
 		return err
@@ -297,7 +305,14 @@ func (l *Library) reencodeItem(ctx context.Context, it *Item) error {
 		}
 	}
 	defer l.scanning.Store(false)
-	return l.replaceFile(it, rel, size, mtime, tmp, ndur)
+	if match := ffSizeRe.FindStringSubmatch(nhead); match != nil {
+		w, _ = strconv.Atoi(match[1])
+		h, _ = strconv.Atoi(match[2])
+	} else if l.opt.Import.Encoding.Edge > 0 {
+		l.failReenc(it, rel, src, size, mtime)
+		return errors.New("MP4: Bildgröße fehlt")
+	}
+	return l.replaceFile(it, rel, size, mtime, tmp, ndur, w, h)
 }
 
 // copyVideoMeta copies the tags of src into the MP4 dst with exiftool and
@@ -373,13 +388,17 @@ func (l *Library) probeHeader(ctx context.Context, p string) (string, bool) {
 	return string(out), true
 }
 
-// encodeH264 writes src as an H.264/AAC MP4 to dst: on a Raspberry Pi with
-// its hardware encoder (at a bit rate for the size), else, or when that
-// fails, with libx264. A date taken (wall clock, as Item.MetaTaken) goes
-// into the MP4 as UTC, as cameras write it.
-func (l *Library) encodeH264(ctx context.Context, src, dst string, w, h int, fps, dur float64, taken int64) error {
+// encodeImport uses Pi hardware for the default H.264 profile. Explicit
+// quality, speed or size settings require software encoding. Store camera
+// wall time as UTC, as cameras do.
+func (l *Library) encodeImport(ctx context.Context, src, dst string, w, h int, fps, dur float64, taken int64) error {
+	profile := l.opt.Import.Encoding.Resolve(false, raspberryPi())
+	scale := "scale=out_range=tv"
+	if profile.Edge > 0 {
+		scale = scaleLong(profile.Edge) + ":out_range=tv"
+	}
 	common := []string{"-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "0",
-		"-vf", "scale=out_range=tv,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p", "-color_range", "tv"}
+		"-vf", scale + ",pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p", "-color_range", "tv"}
 	tail := []string{"-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"}
 	if taken != 0 {
 		wall := time.Unix(taken, 0).UTC()
@@ -404,7 +423,7 @@ func (l *Library) encodeH264(ctx context.Context, src, dst string, w, h int, fps
 		}
 		return nil
 	}
-	if raspberryPi() {
+	if raw := l.opt.Import.Encoding; raspberryPi() && profile.Codec == "h264" && raw.CRF == 0 && raw.Speed == "" && raw.Edge == 0 && raw.Kbps == 0 {
 		if w <= 0 || h <= 0 {
 			w, h = 1280, 720
 		}
@@ -413,7 +432,7 @@ func (l *Library) encodeH264(ctx context.Context, src, dst string, w, h int, fps
 			return err
 		}
 	}
-	return run([]string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "23"})
+	return run(softwareEncoder(profile))
 }
 
 // failReenc marks the file of an item as failed, when it is still there as
@@ -447,7 +466,7 @@ func (l *Library) setReenc(it *Item, rel string, v int8) {
 // same name with the extension .MP4 (.mp4 when it was lower case), and
 // carries everything of the item along to its new id. The caller keeps
 // scans out (Library.scanning).
-func (l *Library) replaceFile(it *Item, rel string, size, mtime int64, tmp string, dur float64) error {
+func (l *Library) replaceFile(it *Item, rel string, size, mtime int64, tmp string, dur float64, w, h int) error {
 	l.opMu.Lock()
 	defer l.opMu.Unlock()
 	if l.Get(it.ID) != it || it.Rel != rel || it.Size != size || it.MTime != mtime {
@@ -484,7 +503,11 @@ func (l *Library) replaceFile(it *Item, rel string, size, mtime int64, tmp strin
 		return err // gone right away: the next scan finds what is there
 	}
 	l.mu.Lock()
+	it.W, it.H = w, h
 	it.Size, it.MTime, it.Codec, it.Reenc = st.Size(), st.ModTime().Unix(), "avc1", reencDone
+	if l.opt.Import.Encoding.Codec == "hevc" {
+		it.Codec = "hvc1"
+	}
 	if dur > 0 {
 		it.Duration = dur
 	}

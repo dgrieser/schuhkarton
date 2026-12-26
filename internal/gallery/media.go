@@ -31,10 +31,12 @@ import (
 
 // Variants of cached derivatives.
 const (
-	VarSmall   = "s" // grid thumbnail (jpg)
-	VarLarge   = "m" // lightbox preview (jpg)
-	VarPreview = "p" // animated video preview (mp4)
-	VarH264    = "h" // browser-compatible video (mp4)
+	VarSmall    = "s" // grid thumbnail (jpg)
+	VarLarge    = "m" // lightbox preview (jpg)
+	VarPreview  = "p" // animated video preview (mp4)
+	VarAdaptive = "a" // byte-range HLS renditions in a single cache bundle
+	VarHEVC     = "x" // optional HEVC playback (mp4)
+	VarH264     = "h" // browser-compatible video (mp4)
 )
 
 // HEVC reports the video codec recorded by the scanner (including QuickTime tags).
@@ -56,7 +58,7 @@ func (it *Item) PlaysEverywhere() bool {
 	return strings.Contains(codec, "avc") || strings.Contains(codec, "h264") || strings.Contains(codec, "h.264")
 }
 
-// NeedsPlayableCopy reports whether a video gets the H.264 copy made in
+// NeedsPlayableCopy reports whether a video normally gets a playback copy made in
 // the background: HEVC, a container browsers do not play (WMV, AVI, MPEG,
 // 3GP, MKV …), or a codec they do not play (Motion JPEG, MPEG-4 Part 2 …)
 // in an MP4 or QuickTime file. A codec not known keeps an MP4 as it is.
@@ -136,11 +138,7 @@ func needsOrient(ext string) bool {
 
 // CachePath returns where a derivative of an item is stored.
 func (l *Library) CachePath(it *Item, variant string) string {
-	ext := ".jpg"
-	if variant == VarPreview || variant == VarH264 {
-		ext = ".mp4"
-	}
-	return filepath.Join(l.opt.CacheDir, "thumbs", it.key[:2], it.key+"-"+variant+ext)
+	return l.cacheFile(it.key, variant)
 }
 
 // FacePath returns the cached crop of one face.

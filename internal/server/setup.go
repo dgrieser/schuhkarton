@@ -25,6 +25,7 @@ import (
 	"github.com/dgrieser/schuhkarton/internal/gallery"
 	"github.com/dgrieser/schuhkarton/internal/setup"
 	"github.com/dgrieser/schuhkarton/internal/version"
+	"github.com/dgrieser/schuhkarton/internal/video"
 )
 
 // Plan is what the wizard or the settings page sends.
@@ -93,10 +94,11 @@ type SetupOptions struct {
 
 // Setup serves /setup and /api/setup/*.
 type Setup struct {
-	o     SetupOptions
-	files fs.FS
-	prog  *ProgressBox
-	geoDL geoDownload
+	testingVideo sync.Mutex
+	o            SetupOptions
+	files        fs.FS
+	prog         *ProgressBox
+	geoDL        geoDownload
 }
 
 // NewSetup creates the wizard or settings handler.
@@ -118,6 +120,8 @@ func (s *Setup) Handler() http.Handler {
 	mux.HandleFunc("GET /api/setup/browse", s.guard(s.browse))
 	mux.HandleFunc("POST /api/setup/folder", s.guard(s.folder))
 	mux.HandleFunc("POST /api/setup/cache", s.guard(s.cache))
+	mux.HandleFunc("POST /api/setup/video/network", s.guard(s.videoNetwork))
+	mux.HandleFunc("POST /api/setup/video/test", s.guard(s.videoTest))
 	mux.HandleFunc("POST /api/setup/faces", s.guard(s.faces))
 	mux.HandleFunc("POST /api/setup/ai", s.guard(s.aiTest))
 	mux.HandleFunc("POST /api/setup/save", s.guard(s.save))
@@ -272,6 +276,7 @@ func (s *Setup) state(w http.ResponseWriter, r *http.Request) {
 		"listen":     s.o.Listen(),
 		"tools":      setup.Tools(c.Media.ExifTool, c.Media.FFmpeg),
 		"slowHEIF":   gallery.SlowHEIF(),
+		"pi":         gallery.IsPi(),
 		"caches":     caches,
 		"cache":      setup.CheckCache(c.Cache.Dir),
 		"version":    version.String(),
@@ -563,6 +568,17 @@ func merge(cur, in *config.Config) *config.Config {
 	set("library.trash_days", func() { n.Library.TrashDays = in.Library.TrashDays })
 	set("library.import.dir", func() { n.Library.Import.Dir = config.ExpandHome(strings.TrimSpace(in.Library.Import.Dir)) })
 	set("library.import.folder", func() { n.Library.Import.Folder = strings.TrimSpace(in.Library.Import.Folder) }) // name or path, see config
+	profile := func(key string, dst *video.Profile, src video.Profile) {
+		set(key+".codec", func() { dst.Codec = src.Codec })
+		set(key+".edge", func() { dst.Edge = src.Edge })
+		set(key+".speed", func() { dst.Speed = src.Speed })
+		set(key+".crf", func() { dst.CRF = src.CRF })
+		set(key+".kbps", func() { dst.Kbps = src.Kbps })
+	}
+	profile("library.import.encoding", &n.Library.Import.Encoding, in.Library.Import.Encoding)
+	profile("media.playback", &n.Media.Playback, in.Media.Playback)
+	set("media.adaptive", func() { n.Media.Adaptive = in.Media.Adaptive })
+	set("media.prefer_copy", func() { n.Media.PreferCopy = in.Media.PreferCopy })
 	set("library.import.reencode", func() { n.Library.Import.Reencode = in.Library.Import.Reencode })
 	set("library.import.duplicates", func() { n.Library.Import.Duplicates = strings.TrimSpace(in.Library.Import.Duplicates) })
 	set("library.documents", func() {

@@ -286,7 +286,7 @@ func (l *Library) generate(ctx context.Context, jobs ...string) {
 					}
 					l.cnt.prepareFailed.Add(1)
 					l.logf("prepare video %s: %v", it.Rel, err)
-				} else if l.hasCached(it, VarH264, true) {
+				} else if l.hasCached(it, l.prepareVariant(it), true) {
 					l.cnt.preparedVideos.Add(1)
 				}
 			}
@@ -388,13 +388,13 @@ func (l *Library) mediaTodo(ctx context.Context, jobs ...string) (thumbs, previe
 				nPoster++
 			}
 		}
-		// a playable copy for every video browsers and most devices do not
-		// play (HEVC, WMV, AVI …), but not for one the re-encoding of
-		// imports is about to turn into an MP4 anyway
-		if checkVideo && l.opt.PrepareH264 && l.opt.Transcode && it.Kind == Video && it.NeedsPlayableCopy() && l.media.ffmpeg != "" &&
+		// Adaptive playback includes directly playable videos. Live Photo
+		// companions keep the existing single-copy policy.
+		if checkVideo && l.opt.Transcode && it.Kind == Video && l.media.ffmpeg != "" &&
+			(l.opt.Adaptive > 0 && it.LivePhoto == "" || l.opt.PrepareH264 && (l.opt.PreferCopy || it.NeedsPlayableCopy())) &&
 			!l.reencodeComing(it) {
 			switch {
-			case has(it, VarH264):
+			case has(it, l.prepareVariant(it)):
 				prepared++
 			case off:
 				prepareFailed++

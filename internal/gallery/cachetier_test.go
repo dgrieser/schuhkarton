@@ -101,7 +101,7 @@ func TestCacheTiers(t *testing.T) {
 	if it2.key == old2 || exists(l.CachePath(it2, VarLarge)) || !exists(l.overflowFile(it2.key, VarLarge)) {
 		t.Error("copy in tier 1 left under the new key")
 	}
-	l.removeDerivatives(it.key, 0)
+	l.removeDerivatives(it.key, 0, it.Kind)
 	if exists(l.overflowFile(it.key, VarLarge)) {
 		t.Error("tier 2 preview not removed")
 	}

@@ -449,7 +449,7 @@ func (l *Library) checkFormats(ctx context.Context, items []*Item) (refresh []st
 		}
 		l.mu.Unlock()
 		if turned {
-			l.removeDerivatives(it.key, faces)
+			l.removeDerivatives(it.key, faces, it.Kind)
 			l.people.renameLabelItems(map[string]string{it.ID: ""})
 			refresh = append(refresh, it.ID)
 		}

@@ -6,6 +6,7 @@ packages:
 
 | Folder | Package | License |
 |---|---|---|
+| `hls/` | `hls.js@1.7.5` (`dist/hls.min.mjs`) | Apache-2.0, see `hls/LICENSE` and `hls/Apache-2.0.txt` |
 | `leaflet/` | `leaflet@1.9.4` (`dist/leaflet.js`, `dist/leaflet.css`, `dist/images/`) | BSD-2-Clause, see `leaflet/LICENSE` |
 | `markercluster/` | `leaflet.markercluster@1.5.3` (`dist/leaflet.markercluster.js`, `dist/MarkerCluster.css`) | MIT, see `markercluster/MIT-LICENCE.txt` |
 
