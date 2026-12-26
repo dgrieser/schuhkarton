@@ -2388,7 +2388,8 @@ a.bg-n { color: var(--accent); text-decoration: none; }
 .v-preset { left: 12px; right: auto; }
 .v-media:has(.v-preset) .v-quality { max-width: calc(50% - 16px); text-overflow: ellipsis; }
 .vp [data-choice] { margin: 14px 0; }
-.vp [data-default] { width: auto; max-width: 100%; }
+.vp [data-fallback-row] { margin: 14px 0; }
+.vp [data-fallback-row] p { margin: 0 0 4px; }
 @container (min-width: 611px) {
   .vp-presets:has([data-custom]:not([hidden])) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -2396,6 +2397,6 @@ a.bg-n { color: var(--accent); text-decoration: none; }
   .vp-presets:has([data-custom][hidden]) [data-adaptive] { grid-column: 1 / -1; }
 }
 .viewer.idle .v-quality:not(:focus), .viewer.marking .v-quality { opacity: 0; pointer-events: none; }
-.vp :is([data-ceiling], [data-default]) { width: auto; color: var(--text); background: var(--bg2); font-size: 16px; border: 1px solid var(--line); padding: 8px; border-radius: 9px; }
+.vp :is([data-ceiling], [data-default], [data-fallback]) { width: auto; max-width: 100%; color: var(--text); background: var(--bg2); font-size: 16px; border: 1px solid var(--line); padding: 8px; border-radius: 9px; }
 .vp [data-levels] { font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 600; }
 .vp [data-ladder] p { margin: 8px 0 4px; }

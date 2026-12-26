@@ -1343,12 +1343,15 @@
     }
 
     function regularSources(choice) {
+      // A single Adaptive preset has no menu selection. Resolve its fallback
+      // here so the seek check and the actual stream use the same source.
+      if (viewer && cfg.adaptive && (!choice || choice === 'adaptive')) choice = cfg.adaptiveFallback;
       const direct = !f?.cv && (!f?.hevc || canHevc);
-      const automatic = choice === 'auto' || choice === 'adaptive' || !choice;
+      const automatic = choice === 'auto' || !choice;
       const preferOriginal = !cfg?.transcode || (automatic && direct && !cfg.preferCopy);
       const sources = preferOriginal ? [original] : [];
       if (cfg?.transcode) {
-        if (choice && choice !== 'adaptive' && choice !== 'custom') {
+        if (choice && choice !== 'custom') {
           sources.push(original + '&preset=' + encodeURIComponent(choice));
         }
         const tag = cfg.playbackKey ? '&profile=' + encodeURIComponent(cfg.playbackKey) : '';

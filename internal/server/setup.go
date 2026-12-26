@@ -581,6 +581,7 @@ func merge(cur, in *config.Config) *config.Config {
 	profile("media.playback", &n.Media.Playback, in.Media.Playback)
 	set("media.presets", func() { n.Media.Presets = append([]string(nil), in.Media.Presets...) })
 	set("media.adaptive", func() { n.Media.Adaptive = in.Media.Adaptive })
+	set("media.adaptive_fallback", func() { n.Media.AdaptiveFallback = in.Media.AdaptiveFallback })
 	set("media.prefer_copy", func() { n.Media.PreferCopy = in.Media.PreferCopy })
 	set("library.import.reencode", func() { n.Library.Import.Reencode = in.Library.Import.Reencode })
 	set("library.import.duplicates", func() { n.Library.Import.Duplicates = strings.TrimSpace(in.Library.Import.Duplicates) })

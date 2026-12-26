@@ -348,8 +348,9 @@ func ParseSize(s string) (int64, error) {
 
 // Media controls thumbnails, video previews and the external tools.
 type Media struct {
-	Presets          []string      `yaml:"presets,omitempty" json:"presets"` // viewer choices, default first
-	Adaptive         int           `yaml:"adaptive" json:"adaptive"`         // maximum HLS long edge, zero disables HLS
+	Presets          []string      `yaml:"presets,omitempty" json:"presets"`                     // viewer choices, default first
+	Adaptive         int           `yaml:"adaptive" json:"adaptive"`                             // maximum HLS long edge, zero disables HLS
+	AdaptiveFallback string        `yaml:"adaptive_fallback,omitempty" json:"adaptive_fallback"` // empty keeps the existing automatic fallback
 	Playback         video.Profile `yaml:"playback" json:"playback"`
 	PreferCopy       bool          `yaml:"prefer_copy" json:"prefer_copy"`
 	Workers          int           `yaml:"workers" json:"workers"`
@@ -868,6 +869,11 @@ func (c *Config) Validate() error {
 	case 0, 640, 960, 1280, 1920:
 	default:
 		errs = append(errs, "media.adaptive: 0 / 640 / 960 / 1280 / 1920")
+	}
+	if id := c.Media.AdaptiveFallback; id != "" && id != "custom" {
+		if _, ok := video.Presets[id]; !ok {
+			errs = append(errs, "media.adaptive_fallback: auto / saver / wifi / hd / custom")
+		}
 	}
 	if err := c.Media.Playback.Validate(); err != nil {
 		errs = append(errs, "media.playback."+err.Error())

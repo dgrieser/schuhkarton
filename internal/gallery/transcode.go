@@ -171,7 +171,7 @@ func fixedPreset(id string) bool {
 
 // PresetEnabled restricts request parameters to configured MP4 variants.
 func (l *Library) PresetEnabled(id string) bool {
-	return fixedPreset(id) && slices.Contains(l.opt.Presets, id)
+	return fixedPreset(id) && (slices.Contains(l.opt.Presets, id) || l.opt.Adaptive > 0 && id == l.opt.AdaptiveFallback)
 }
 
 func (l *Library) StreamPreset(ctx context.Context, it *Item, w io.Writer, id string) error {

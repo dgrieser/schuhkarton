@@ -215,7 +215,8 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, map[string]any{
 		"title": c.UI.Title, "theme": c.UI.Theme, "mapTiles": c.UI.MapTiles, "mapAttribution": c.UI.MapAttribution,
 		"faces": c.Faces.Mode, "videoPreviews": c.Media.VideoPreviews, "transcode": c.Media.Transcode, "ai": c.AI.Mode, "ocr": c.AI.OCR, "speech": c.AI.Speech, "geo": c.Geo.Mode,
-		"presets": c.Media.Presets, "adaptive": c.Media.Adaptive, "preferCopy": c.Media.PreferCopy, "playbackHEVC": c.Media.Playback.Codec == "hevc", "playbackKey": s.lib.PlaybackKey(s.lib.PlaybackVariant()),
+		"presets": c.Media.Presets, "adaptive": c.Media.Adaptive, "adaptiveFallback": c.Media.AdaptiveFallback,
+		"preferCopy": c.Media.PreferCopy, "playbackHEVC": c.Media.Playback.Codec == "hevc", "playbackKey": s.lib.PlaybackKey(s.lib.PlaybackVariant()),
 		"version": version.String(), "folders": len(c.Library.Folders),
 		"writeFiles": c.Library.WriteFiles, "writeMetadata": c.Library.WriteMetadata, "trashDays": c.Library.TrashDays,
 		"docs": s.lib.DocsOn(), "check": s.lib.CheckOn(),
