@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -116,4 +117,32 @@ func TestVideoEncodeAndMeasurement(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestViewerPresets(t *testing.T) {
+	l := &Library{opt: Options{Presets: []string{"wifi", "adaptive", "saver", "auto", "custom"}, Adaptive: 960, Playback: video.Profile{Codec: "hevc"}}}
+	it := &Item{Kind: Video, Rel: "test.mp4", Codec: "avc1", key: "abcd"}
+	check := func(want ...string) {
+		t.Helper()
+		if got := l.prepareVariants(it); !slices.Equal(got, want) {
+			t.Fatalf("variants %v, want %v", got, want)
+		}
+	}
+	check(VarAdaptive)
+	l.opt.PrepareH264 = true
+	check("wifi", VarAdaptive, "saver", VarHEVC)
+	l.opt.PreferCopy = true
+	check("wifi", VarAdaptive, "saver", "auto", VarHEVC)
+	if !l.PresetEnabled("wifi") || l.PresetEnabled("hd") || l.PresetEnabled("custom") || l.PresetEnabled("adaptive") || l.PresetEnabled(VarLarge) {
+		t.Fatal("unexpected MP4 allowlist")
+	}
+	if l.CachePath(it, "wifi") == l.CachePath(it, "saver") || !spillable("wifi") {
+		t.Fatal("cache separation")
+	}
+	l.opt.Playback = video.Presets["wifi"]
+	if l.CachePath(it, "wifi") != l.CachePath(it, VarH264) {
+		t.Fatal("same encodings should share cache")
+	}
+	it.LivePhoto = "still"
+	check(VarH264)
 }

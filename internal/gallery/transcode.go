@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,6 +70,9 @@ func (l *Library) PlaybackVariant() string {
 }
 
 func (l *Library) playbackProfile(variant string) video.Profile {
+	if p, ok := video.Presets[variant]; ok {
+		return p.Resolve(true, raspberryPi())
+	}
 	p := l.opt.Playback.Resolve(true, raspberryPi())
 	if variant == VarH264 {
 		p.Codec = "h264"
@@ -160,6 +164,23 @@ func (l *Library) StreamH264(ctx context.Context, it *Item, w io.Writer) error {
 	return l.streamVideo(ctx, it, w, false, VarH264)
 }
 
+func fixedPreset(id string) bool {
+	_, ok := video.Presets[id]
+	return ok
+}
+
+// PresetEnabled restricts request parameters to configured MP4 variants.
+func (l *Library) PresetEnabled(id string) bool {
+	return fixedPreset(id) && slices.Contains(l.opt.Presets, id)
+}
+
+func (l *Library) StreamPreset(ctx context.Context, it *Item, w io.Writer, id string) error {
+	if !l.PresetEnabled(id) {
+		return errors.New("unknown playback preset")
+	}
+	return l.streamVideo(ctx, it, w, false, id)
+}
+
 // StreamHEVC is opt-in. Unsupported browsers can still request H.264.
 func (l *Library) StreamHEVC(ctx context.Context, it *Item, w io.Writer) error {
 	if l.PlaybackVariant() != VarHEVC {
@@ -180,10 +201,44 @@ func (l *Library) prepareVariant(it *Item) string {
 	return l.PlaybackVariant()
 }
 
-// prepareH264 shares its growing file with a visitor who opens this clip.
+// One job per video, regardless of how many copies it needs. Explicit
+// quality choices must work even when the browser can play the original.
+func (l *Library) prepareVariants(it *Item) []string {
+	normal := l.opt.PreferCopy || it.NeedsPlayableCopy()
+	if len(l.opt.Presets) == 0 || it.LivePhoto != "" {
+		if l.opt.Adaptive > 0 && it.LivePhoto == "" || l.opt.PrepareH264 && normal {
+			return []string{l.prepareVariant(it)}
+		}
+		return nil
+	}
+	var variants []string
+	for _, id := range l.opt.Presets {
+		switch {
+		case id == "adaptive":
+			variants = append(variants, VarAdaptive)
+		case !l.opt.PrepareH264:
+			continue
+		case id == "custom":
+			variants = append(variants, l.PlaybackVariant())
+		case id != "auto" || normal:
+			variants = append(variants, id)
+		}
+	}
+	return variants
+}
+
+func allPrepared(it *Item, variants []string, has func(*Item, string) bool) bool {
+	for _, v := range variants {
+		if !has(it, v) {
+			return false
+		}
+	}
+	return true
+}
+
+// prepareCopy shares its growing file with a visitor who opens this clip.
 // It uses a single background encoder outside the visitor slot budget.
-func (l *Library) prepareH264(ctx context.Context, it *Item) error {
-	variant := l.prepareVariant(it)
+func (l *Library) prepareCopy(ctx context.Context, it *Item, variant string) error {
 	if cached, err := l.cached(it, variant, true); cached != "" || err != nil {
 		return err
 	}

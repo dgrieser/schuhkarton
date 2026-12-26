@@ -1240,12 +1240,13 @@
   // Safari supports HLS directly. Other browsers load the local player only
   // on demand. A viewer can close while the player is still downloading.
   const streams = new WeakMap();
-  function adaptiveSource(v, url, fallback) {
-    if (!window.MediaSource && v.canPlayType('application/vnd.apple.mpegurl')) {
-      v.onerror = () => fallback(v.currentTime);
+  function adaptiveSource(v, url, start, fallback) {
+    const native = () => {
+      v.onerror = () => fallback(v.currentTime || start);
       v.src = url;
-      return;
-    }
+      if (start) v.currentTime = start;
+    };
+    if (!window.MediaSource && v.canPlayType('application/vnd.apple.mpegurl')) return native();
     let hls, menu;
     const stop = () => {
       streams.delete(v);
@@ -1254,21 +1255,19 @@
     };
     streams.set(v, stop);
     const failed = () => {
-      if (!streams.has(v)) return;
+      if (streams.get(v) !== stop) return;
       const time = v.currentTime;
       stop();
-      fallback(time);
+      fallback(time || start);
     };
     import('/assets/vendor/hls/hls.min.mjs').then(({ default: Hls }) => {
-      if (!streams.has(v)) return;
+      if (streams.get(v) !== stop) return;
       if (!Hls.isSupported()) {
         if (!v.canPlayType('application/vnd.apple.mpegurl')) return failed();
         stop();
-        v.onerror = () => fallback(v.currentTime);
-        v.src = url;
-        return;
+        return native();
       }
-      hls = new Hls({ enableWorker: false, startLevel: 0, capLevelToPlayerSize: true, maxBufferLength: 20 });
+      hls = new Hls({ startPosition: start, enableWorker: false, startLevel: 0, capLevelToPlayerSize: true, maxBufferLength: 20 });
       hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) failed(); });
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (hls.levels.length < 2 || !v.parentElement?.classList.contains('v-media')) return;
@@ -1305,30 +1304,98 @@
     const key = (f?.lv === id ? f.lk : f?.v);
     const original = `/v/${id}?v=${encodeURIComponent(key || '')}`;
     const cfg = S.config;
-    const convert = cfg?.transcode && (cfg.preferCopy || f?.cv || (f?.hevc && !canHevc));
-    const sources = [];
-    if (!convert) sources.push(original);
-    if (cfg?.transcode) {
-      const tag = cfg.playbackKey ? '&profile=' + encodeURIComponent(cfg.playbackKey) : '';
-      if (canHevc && cfg.playbackHEVC) sources.push(original + '&hevc=1' + tag);
-      sources.push(original + '&h264=1' + tag);
-      if (convert && cfg.preferCopy && !f?.cv && (!f?.hevc || canHevc)) sources.push(original);
-    }
-    const regular = (time = 0) => {
-      v.onerror = () => {
-        if (!sources.length || ![2, 3, 4].includes(v.error?.code)) return;
-        regular(v.currentTime);
-        if (play) v.play().catch(() => {});
+    const viewer = cfg?.transcode && play && v.autoplay && f?.lv !== id;
+    const choices = viewer && cfg.presets || [];
+    const storageKey = 'video-presets-' + (S.me?.name || '');
+    const saved = choices.length > 1 && store.get(storageKey, {})?.[id];
+    const manifest = `/v/${id}/hls/${key}-${cfg?.adaptive}/master.m3u8`;
+    let preset = choices.includes(saved) ? saved : choices[0];
+    let menu;
+    if (choices.length > 1) {
+      menu = document.createElement('select');
+      menu.className = 'v-quality v-preset';
+      menu.setAttribute('aria-label', t('Videoprofil'));
+      for (const key of choices) menu.add(new Option(window.skPresetName(key), key));
+      menu.onpointerdown = menu.onclick = (event) => event.stopPropagation();
+      menu.onchange = async () => {
+        const next = menu.value;
+        menu.disabled = true;
+        const restart = v.currentTime >= 1 && !await seekable(next);
+        if (!menu.isConnected) return;
+        if (restart && !await window.SK.ui.confirmDlg(t('Profil wechseln?'),
+          t('Diese Kopie ist noch nicht zum Spulen bereit. Beim Wechsel startet das Video von vorn.'), t('Von vorn starten'))) {
+          menu.value = preset;
+          menu.disabled = false;
+          return;
+        }
+        if (!menu.isConnected) return;
+        menu.disabled = false;
+        preset = next;
+        const previous = Object.entries(store.get(storageKey, {}) || {}).filter(([k]) => k !== id);
+        store.set(storageKey, Object.fromEntries([...previous.slice(-199), [id, preset]]));
+        const time = v.currentTime;
+        const resume = !v.paused || (!v.readyState && v.autoplay);
+        releaseVideo(v);
+        v.autoplay = resume;
+        load(restart ? 0 : time, resume);
       };
-      v.src = sources.shift();
-      if (time > 0) v.currentTime = time;
-    };
-    if (cfg?.transcode && cfg.adaptive && key && f?.lv !== id && play && v.autoplay) {
-      adaptiveSource(v, `/v/${id}/hls/${key}-${cfg.adaptive}/master.m3u8`, (time) => {
-        regular(time);
-        v.play().catch(() => {});
-      });
-    } else regular();
+      v.parentElement.append(menu);
+    }
+
+    function regularSources(choice) {
+      const direct = !f?.cv && (!f?.hevc || canHevc);
+      const automatic = choice === 'auto' || choice === 'adaptive' || !choice;
+      const preferOriginal = !cfg?.transcode || (automatic && direct && !cfg.preferCopy);
+      const sources = preferOriginal ? [original] : [];
+      if (cfg?.transcode) {
+        if (choice && choice !== 'adaptive' && choice !== 'custom') {
+          sources.push(original + '&preset=' + encodeURIComponent(choice));
+        }
+        const tag = cfg.playbackKey ? '&profile=' + encodeURIComponent(cfg.playbackKey) : '';
+        if (canHevc && cfg.playbackHEVC) sources.push(original + '&hevc=1' + tag);
+        sources.push(original + '&h264=1' + tag);
+        if (!preferOriginal && direct) sources.push(original);
+      }
+      return sources;
+    }
+
+    // A growing MP4 has no range support. Ask before leaving the current
+    // stream, and let the viewer cancel without interrupting playback.
+    async function seekable(next) {
+      const probe = (url) => fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(6000) });
+      try {
+        if (next === 'adaptive' && (await probe(manifest)).ok) return true;
+        const url = regularSources(next)[0];
+        return url === original || (await probe(url)).headers.get('Accept-Ranges') === 'bytes';
+      } catch {
+        return false;
+      }
+    }
+
+    function load(start, resume) {
+      if (menu) {
+        for (const o of menu.options) o.text = window.skPresetName(o.value);
+        menu.value = preset;
+      }
+      const sources = regularSources(preset);
+      const regular = (time) => {
+        v.onerror = () => {
+          if (!sources.length || ![2, 3, 4].includes(v.error?.code)) return;
+          regular(v.currentTime || time);
+          if (resume) v.play().catch(() => {});
+        };
+        v.src = sources.shift();
+        if (time > 0) v.currentTime = time;
+      };
+      if (viewer && cfg.adaptive && key && (!preset || preset === 'adaptive')) {
+        adaptiveSource(v, manifest, start, (time) => {
+          if (menu) menu.querySelector('option[value="adaptive"]').text = t('Adaptiv · Ersatz');
+          regular(time);
+          if (resume) v.play().catch(() => {});
+        });
+      } else regular(start);
+    }
+    load(0, play);
   }
 
   function updateGridPreviews() {
@@ -1471,9 +1538,9 @@
         // its aspect ratio sizes it to the stage (app.css); the file's own once it is known
         if (it.a > 0) v.style.setProperty('--ar', it.a);
         v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) v.style.setProperty('--ar', v.videoWidth / v.videoHeight); });
+        m.appendChild(v);
         videoSource(v, it.id, it);
         for (const ev of ['pause', 'play', 'seeked']) v.addEventListener(ev, () => { if (this.it === it) this.drawFaces(); });
-        m.appendChild(v);
         // a video made playable while it plays (no copy for the browser yet) grows as it comes: its
         // player knows only that much of it; the length known from the file is said meanwhile
         if (it.d > 0) {

@@ -1147,6 +1147,7 @@ media:
   video_preview_size: 240
   prepare_h264: false         # with transcode enabled, prepare HEVC playback copies during the video window
   transcode: true             # allow browser playback copies
+  presets: []                 # optional player choices, default first, e.g. [wifi, saver, hd, adaptive] with adaptive: 960
   adaptive: 0                 # HLS maximum long edge (640, 960, 1280, 1920), 0 for fixed profiles
   prefer_copy: false          # also convert directly playable videos
   playback: {}                # e.g. {codec: h264, edge: 960, crf: 26, speed: ultrafast, kbps: 1600}
@@ -1227,6 +1228,10 @@ Scans, backup reads, cache copies and media workers yield between files or block
 Open **Settings → Videos** on the device and Wi-Fi network you use to watch videos. **Run test** downloads 2 MiB to the browser. The server samples up to 8 MiB from a library video and encodes three seconds using the selected playback settings. The test discards the output. It does not change settings or send media to another service. The recommendation reserves half the measured throughput for fluctuations. Cached reads can be much faster than the underlying drive. A speed below 1× means the server could not encode the sample in real time.
 
 For limited Wi-Fi, try **Wi-Fi** and enable **Prefer copies**. Otherwise supported videos play directly at their original bitrate. For a slow server, enable **Prepare copies in advance** to run during the video window. With both options enabled, budget cache space for every video, including Live Photo clips. Viewers share a conversion. During conversion, allow local space for both the live stream and the finished MP4. Only the finished MP4 stays in the cache. It supports seeking and can move to the configured overflow folder. Changing profiles can leave older copies in the cache.
+
+Enable **Offer multiple presets** to choose the profiles available in the regular player. Select at least two cards and choose a default. The profile menu remembers the last 200 video choices per account in this browser. Removing a preset makes the player use the default for videos that had selected it. A single preset plays without a profile menu.
+
+In YAML, `media.presets` lists the choices with the default first. An empty list keeps single-profile behavior. `auto` uses the original where possible and the platform H.264 defaults for copies. `saver`, `wifi`, `hd` and `custom` always request a copy, even for supported videos. `custom` uses `media.playback`. With advance preparation enabled, each selected fixed quality can add a copy per video. Identical encodings share the same file. Otherwise copies are made on demand. The player asks before switching mid-video to a copy that must restart from the beginning. Seeking becomes available when encoding finishes. To offer `adaptive`, also set `media.adaptive` to a supported ceiling.
 
 Choose **Adaptive** next to the fixed presets to let the player change quality as throughput varies. The default ceiling when selected is 960 pixels on the long edge. The video optimization window prepares H.264 levels up to the ceiling and the original size, including for directly playable videos. Two-second segments share one continuous AAC track when audio is present. Preparation needs FFmpeg with libx264 and HLS support. Budget about 1.2 GB per hour at the 960 setting, plus temporary working space. Actual usage varies with content. Selecting another ceiling builds a separate cache.
 

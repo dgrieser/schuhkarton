@@ -286,6 +286,8 @@ func (s *Setup) state(w http.ResponseWriter, r *http.Request) {
 		"home":       homePath(c.Server.PublicURL, r),
 		"proxied":    forwarded(r), // HTTPS on or off changes the browser's address only without a proxy
 		"needAdmin":  s.needAdmin(),
+
+		"videoPresets": video.Presets,
 		// whether a key is there (never the key), and well-known variables that hold one
 		"aiKey": map[string]any{"set": c.AI.Key() != "", "env": c.AI.APIKeyEnv,
 			"mittwaldEnv": os.Getenv("MITTWALD_LLM_API_KEY") != ""},
@@ -577,6 +579,7 @@ func merge(cur, in *config.Config) *config.Config {
 	}
 	profile("library.import.encoding", &n.Library.Import.Encoding, in.Library.Import.Encoding)
 	profile("media.playback", &n.Media.Playback, in.Media.Playback)
+	set("media.presets", func() { n.Media.Presets = append([]string(nil), in.Media.Presets...) })
 	set("media.adaptive", func() { n.Media.Adaptive = in.Media.Adaptive })
 	set("media.prefer_copy", func() { n.Media.PreferCopy = in.Media.PreferCopy })
 	set("library.import.reencode", func() { n.Library.Import.Reencode = in.Library.Import.Reencode })

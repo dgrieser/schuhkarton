@@ -606,7 +606,7 @@ func (l *Library) cacheFile(key, variant string) string {
 		key += fmt.Sprintf(".hls1.%d", l.opt.Adaptive)
 		ext = ".zip"
 	}
-	if variant == VarH264 || variant == VarHEVC {
+	if variant == VarH264 || variant == VarHEVC || fixedPreset(variant) {
 		if tag := l.PlaybackKey(variant); tag != "" {
 			key += "." + tag
 		}
@@ -655,6 +655,13 @@ func (l *Library) rekey(it *Item, oldKey string, rot int) {
 		}
 	}
 	variants := []string{VarSmall, VarLarge, VarPreview, VarH264, VarHEVC, VarAdaptive}
+	if it.Kind == Video {
+		for _, id := range l.opt.Presets {
+			if fixedPreset(id) {
+				variants = append(variants, id)
+			}
+		}
+	}
 	if it.Kind == Photo {
 		variants = variants[:2]
 		if rot != 0 && l.deferTurn(it) {
