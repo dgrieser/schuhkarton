@@ -12,6 +12,8 @@
   document.documentElement.lang = lang;
   const dict = () => (window.I18N && window.I18N[lang]) || {};
   // t('Hallo {name}', {name}) → translated text with parameters filled in
+  const presetNames = { auto: 'Automatisch', saver: 'Datensparend', wifi: 'WLAN', hd: 'HD', adaptive: 'Adaptiv', custom: 'Eigenes Profil' };
+  window.skPresetName = (id) => window.skT(presetNames[id]);
   window.skLang = lang;
   window.skLocale = lang === 'de' ? 'de-DE' : 'en-GB';
   window.skFixed = (value, digits) => value.toLocaleString(window.skLocale, {
@@ -83,6 +85,17 @@ window.I18N_RX.en = [
   [/^Antwort ist kein gültiges JSON: ([\s\S]*)$/, 'The answer is not valid JSON: $1'],
 ];
 window.I18N.en = {
+  "Profil wechseln?": "Switch preset?",
+  "Diese Kopie ist noch nicht zum Spulen bereit. Beim Wechsel startet das Video von vorn.": "This copy is not ready for seeking yet. Switching will restart the video from the beginning.",
+  "Von vorn starten": "Start over",
+  "Videoprofil": "Playback preset",
+  "Eigenes Profil": "Custom",
+  "Standardprofil": "Default preset",
+  "Mehrere Profile anbieten": "Offer multiple presets",
+  "Mindestens zwei Profile wählen. Die Auswahl im Player wird für jedes Video auf diesem Gerät gespeichert.": "Select two or more presets. The player remembers your choice for each video on this device.",
+  "Für jedes gewählte Profil werden Kopien vorab erstellt. Das braucht mehr Speicher und Rechenzeit.": "Preparing each selected preset requires more storage and encoding time.",
+  "Feste Profile verwenden immer eine Kopie. „Automatisch“ bevorzugt das Original, sofern „Kopien bevorzugen“ aus ist.": "Fixed presets always use a copy. Automatic prefers the original unless Prefer copies is on.",
+  "Adaptiv · Ersatz": "Adaptive · fallback",
   "Videoqualität": "Video quality",
   "Adaptiv": "Adaptive",
   "Je nach Verbindung": "Follows your connection",

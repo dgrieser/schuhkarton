@@ -46,6 +46,7 @@ type Root struct {
 
 // Options configure a Library.
 type Options struct {
+	Presets    []string
 	Adaptive   int
 	Playback   video.Profile
 	PreferCopy bool

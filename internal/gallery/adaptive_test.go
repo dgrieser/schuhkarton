@@ -43,7 +43,7 @@ func TestAdaptivePlayback(t *testing.T) {
 			if l.prepareVariant(it) != VarAdaptive {
 				t.Fatal("directly playable video skipped")
 			}
-			if err := l.prepareH264(ctx, it); err != nil {
+			if err := l.prepareCopy(ctx, it, l.prepareVariant(it)); err != nil {
 				t.Fatal(err)
 			}
 			path := l.CachePath(it, VarAdaptive)

@@ -277,16 +277,23 @@ func (l *Library) generate(ctx context.Context, jobs ...string) {
 			background.LowerThread()
 			defer release()
 			for _, it := range compatible {
-				if l.waitTurn(ctx, rankVideo) != nil {
-					return
-				}
-				if err := l.prepareH264(ctx, it); err != nil {
-					if ctx.Err() != nil {
+				variants := l.prepareVariants(it)
+				failed := false
+				for _, v := range variants {
+					if l.waitTurn(ctx, rankVideo) != nil {
 						return
 					}
+					if err := l.prepareCopy(ctx, it, v); err != nil {
+						if ctx.Err() != nil {
+							return
+						}
+						failed = true
+						l.logf("prepare video %s (%s): %v", it.Rel, v, err)
+					}
+				}
+				if failed {
 					l.cnt.prepareFailed.Add(1)
-					l.logf("prepare video %s: %v", it.Rel, err)
-				} else if l.hasCached(it, l.prepareVariant(it), true) {
+				} else if allPrepared(it, variants, func(it *Item, v string) bool { return l.hasCached(it, v, true) }) {
 					l.cnt.preparedVideos.Add(1)
 				}
 			}
@@ -391,10 +398,11 @@ func (l *Library) mediaTodo(ctx context.Context, jobs ...string) (thumbs, previe
 		// Adaptive playback includes directly playable videos. Live Photo
 		// companions keep the existing single-copy policy.
 		if checkVideo && l.opt.Transcode && it.Kind == Video && l.media.ffmpeg != "" &&
-			(l.opt.Adaptive > 0 && it.LivePhoto == "" || l.opt.PrepareH264 && (l.opt.PreferCopy || it.NeedsPlayableCopy())) &&
 			!l.reencodeComing(it) {
+			variants := l.prepareVariants(it)
 			switch {
-			case has(it, l.prepareVariant(it)):
+			case len(variants) == 0:
+			case allPrepared(it, variants, has):
 				prepared++
 			case off:
 				prepareFailed++

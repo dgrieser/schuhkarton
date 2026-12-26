@@ -348,7 +348,8 @@ func ParseSize(s string) (int64, error) {
 
 // Media controls thumbnails, video previews and the external tools.
 type Media struct {
-	Adaptive         int           `yaml:"adaptive" json:"adaptive"` // maximum HLS long edge, zero disables HLS
+	Presets          []string      `yaml:"presets,omitempty" json:"presets"` // viewer choices, default first
+	Adaptive         int           `yaml:"adaptive" json:"adaptive"`         // maximum HLS long edge, zero disables HLS
 	Playback         video.Profile `yaml:"playback" json:"playback"`
 	PreferCopy       bool          `yaml:"prefer_copy" json:"prefer_copy"`
 	Workers          int           `yaml:"workers" json:"workers"`
@@ -854,6 +855,15 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Sprintf("%s %d: zwischen %d und %d", r.key, r.v, r.min, r.max))
 		}
 	}
+	for i, id := range c.Media.Presets {
+		if _, fixed := video.Presets[id]; !fixed && id != "adaptive" && id != "custom" || slices.Contains(c.Media.Presets[:i], id) {
+			errs = append(errs, "media.presets: auto / saver / wifi / hd / adaptive / custom")
+			break
+		}
+	}
+	if len(c.Media.Presets) > 0 && slices.Contains(c.Media.Presets, "adaptive") != (c.Media.Adaptive > 0) {
+		errs = append(errs, "media.presets: adaptive benötigt media.adaptive und umgekehrt")
+	}
 	switch c.Media.Adaptive {
 	case 0, 640, 960, 1280, 1920:
 	default:
@@ -1060,6 +1070,7 @@ func (c *Config) LockedKeys() map[string]string {
 // Clone returns a deep copy that keeps the path and locks.
 func (c *Config) Clone() *Config {
 	n := *c
+	n.Media.Presets = slices.Clone(c.Media.Presets)
 	n.Library.Folders = append([]Folder(nil), c.Library.Folders...)
 	n.Library.Exclude = append([]string(nil), c.Library.Exclude...)
 	n.Library.Documents = append([]string(nil), c.Library.Documents...)

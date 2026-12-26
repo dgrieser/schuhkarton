@@ -5,12 +5,7 @@
   const t = window.skT;
   const rate = (mbps) => mbps >= 1000 ? window.skFixed(mbps / 1000, 1) + ' Gbit/s' : mbps ? window.skFixed(mbps, mbps < 1 ? 2 : 1) + ' Mbit/s' : '–';
   const defaults = { codec: '', edge: 0, crf: 0, speed: '', kbps: 0 };
-  const presets = [
-    ['Automatisch', defaults],
-    ['Datensparend', { codec: 'h264', edge: 640, crf: 29, speed: 'ultrafast', kbps: 650 }],
-    ['WLAN', { codec: 'h264', edge: 960, crf: 26, speed: 'ultrafast', kbps: 1600 }],
-    ['HD', { codec: 'h264', edge: 1280, crf: 23, speed: 'veryfast', kbps: 3200 }],
-  ];
+  const ids = ['auto', 'saver', 'wifi', 'hd'];
   const imports = [
     ['Automatisch', defaults],
     ['Hohe Qualität', { ...defaults, crf: 18, speed: 'fast' }],
@@ -42,11 +37,16 @@
 
   window.skVideoSettings = (el, C, S, { dis, lockNote, validate }) => {
     const media = C.media, imp = C.library.import;
+    const presets = ids.map((id) => [window.skPresetName(id), S.videoPresets[id]]);
+    const multi = () => !!media.presets?.length;
+    const multiLock = dis('media.presets') || dis('media.adaptive') || (!media.transcode && dis('media.transcode'));
     const check = (key, on, title, note) => `<label class="check"><input type="checkbox" data-toggle="${key}" ${on ? 'checked' : ''} ${dis(key)}>
       <span><b>${t(title)}</b><br><span class="muted">${t(note)}</span></span></label>${lockNote(key)}`;
     el.innerHTML = `<section class="card vp" id="video-play">
       <h2>${t('Videowiedergabe')}</h2>
       ${check('media.transcode', media.transcode, 'Kopien für den Browser', 'Für nicht unterstützte Videos. Originale bleiben unverändert.')}
+      <label class="check"><input type="checkbox" data-multi ${multi() ? 'checked' : ''} ${multiLock}>
+        <span><b>${t('Mehrere Profile anbieten')}</b><br><span class="muted">${t('Mindestens zwei Profile wählen. Die Auswahl im Player wird für jedes Video auf diesem Gerät gespeichert.')}</span></span></label>${lockNote('media.presets')}
       <div data-editor></div>
       <div class="vp-test">
         <div class="vp-line"><b>${gauge}${t('Verbindung und Leistung')}</b><button type="button" class="btn" data-run>${t('Jetzt testen')}</button></div>
@@ -71,12 +71,14 @@
     const toggles = [...el.querySelectorAll('[data-toggle]')];
     const presetLock = (key) => Object.keys(defaults).some((k) => dis(key + '.' + k)) ? 'disabled' : '';
     const sync = () => {
+      $('[data-multi]').disabled = !!(multiLock || presetLock('media.playback'));
       for (const box of toggles) {
         const key = box.dataset.toggle;
         if (key === 'media.prepare_h264' || key === 'media.prefer_copy') box.disabled = !media.transcode || !!dis(key);
       }
-      $('[data-fixed]').hidden = !!media.adaptive;
-      $('[data-space]').hidden = !(media.transcode && media.prefer_copy && media.prepare_h264);
+      $('[data-fixed]').hidden = !!media.adaptive && !multi();
+      $('[data-space]').textContent = t(multi() ? 'Für jedes gewählte Profil werden Kopien vorab erstellt. Das braucht mehr Speicher und Rechenzeit.' : 'Beide Optionen zusammen erzeugen Kopien aller Videos. Zusätzlichen Cache-Speicher einplanen.');
+      $('[data-space]').hidden = !(media.transcode && (multi() || media.prefer_copy) && media.prepare_h264);
     };
     for (const box of toggles) box.onchange = () => {
       const key = box.dataset.toggle;
@@ -91,7 +93,9 @@
       const key = play ? 'media.playback' : 'library.import.encoding';
       const profile = play ? media.playback : imp.encoding;
       const choices = play ? presets : imports;
-      const adaptive = play ? `<button type="button" data-adaptive ${dis('media.adaptive') || (!media.transcode && dis('media.transcode'))}>
+      const adaptive = play ? `<button type="button" data-custom hidden>
+          <b>${t('Eigenes Profil')}${tick}</b><small></small><small></small></button>
+        <button type="button" data-adaptive ${dis('media.adaptive') || (!media.transcode && dis('media.transcode'))}>
           <b>${t('Adaptiv')}${tick}</b><small>${t('Je nach Verbindung')}</small><small>HLS · H.264</small></button>` : '';
       const autoEdge = play ? S.pi ? 960 : 1920 : 0;
       const edge = (n) => n ? n + ' px' : t('Original');
@@ -105,7 +109,10 @@
       };
       root.innerHTML = `<div class="vp-presets">${choices.map(([label, p], i) => `<button type="button" data-preset="${i}" ${presetLock(key) || (play && media.adaptive && dis('media.adaptive'))}>
         <b>${t(label)}${tick}</b><small>${edge(p.edge || autoEdge)}</small><small>${p.kbps ? bitrate(p.kbps) : i ? 'CRF ' + p.crf : t('Gerätestandard')}</small></button>`).join('')}${adaptive}</div>
-        ${play ? `<div data-ladder class="vp-notice">
+        ${play ? `<div data-choice hidden>
+          <label class="vp-line"><b>${t('Standardprofil')}</b><select data-default></select></label>
+          <p class="muted small">${t('Feste Profile verwenden immer eine Kopie. „Automatisch“ bevorzugt das Original, sofern „Kopien bevorzugen“ aus ist.')}</p>
+        </div><div data-ladder class="vp-notice">
           <label class="vp-line"><b>${t('Maximale Auflösung')}</b>
             <select data-ceiling ${dis('media.adaptive')}>${[640, 960, 1280, 1920].map((n) => `<option value="${n}">${edge(n)}</option>`).join('')}</select>
           </label>
@@ -123,19 +130,38 @@
         </div><small class="muted">${t('Kleinere CRF-Werte verbessern die Qualität. Die Bitrate begrenzt den Datenbedarf. Schnelleres Kodieren entlastet den Server, braucht aber meist mehr Platz.')}</small>
         </details><div class="vp-notice" data-hevc>${t('HEVC benötigt libx265 und viel Rechenzeit. Browser ohne HEVC erhalten eine separate H.264-Kopie.')}</div>${lockNote(key)}`;
       const update = () => {
-        const active = play && !!media.adaptive;
         if (play) {
-          root.querySelector('[data-adaptive]').setAttribute('aria-pressed', active);
+          const active = !!media.adaptive;
+          const selected = media.presets || [];
+          const custom = root.querySelector('[data-custom]');
+          custom.hidden = !multi();
+          custom.querySelector('small').textContent = edge(profile.edge || autoEdge);
+          custom.lastElementChild.textContent = profile.codec === 'hevc' ? 'MP4 · HEVC' : 'MP4 · H.264';
+          root.querySelector('[data-choice]').hidden = !multi();
+          const primary = root.querySelector('[data-default]');
+          primary.replaceChildren(...selected.map((id) => new Option(window.skPresetName(id), id)));
+          primary.disabled = !!multiLock || selected.length < 2;
+          const current = active ? 'adaptive' : ids.find((id) => same(profile, S.videoPresets[id]));
+          for (const b of root.querySelectorAll('.vp-presets button')) {
+            const id = b.hasAttribute('data-adaptive') ? 'adaptive' : b.hasAttribute('data-custom') ? 'custom' : ids[b.dataset.preset];
+            const on = multi() ? selected.includes(id) : id === current;
+            b.setAttribute('aria-pressed', on);
+            if (multi()) b.disabled = !!multiLock || (on && selected.length === 1);
+            else b.disabled = id === 'adaptive' ? !!(dis('media.adaptive') || (!media.transcode && dis('media.transcode'))) : !!(presetLock(key) || active && dis('media.adaptive'));
+          }
           root.querySelector('[data-ladder]').hidden = !active;
           root.querySelector('[data-ceiling]').value = media.adaptive || 960;
           const levels = [[426, 300], [640, 650], [960, 1600], [1280, 3200], [1920, 6000]].filter(([n]) => n <= media.adaptive);
           const mb = (96 + levels.reduce((total, [, k]) => total + k, 0)) * 0.45;
           root.querySelector('[data-levels]').textContent = levels.map(([n]) => n).join(' / ') + ' px · ~' + window.skFixed(mb / 1000, 1) + ' GB/h';
-          root.querySelector('summary span').textContent = t(active ? 'Ersatzprofil' : 'Anpassen');
+          root.querySelector('summary span').textContent = t(multi() && selected.includes('custom') ? 'Eigenes Profil' : active ? 'Ersatzprofil' : 'Anpassen');
+          root.querySelector('details').hidden = multi() && !active && !selected.includes('custom');
         }
-        for (const b of root.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed', !active && same(profile, choices[b.dataset.preset][1]));
+        if (!play) {
+          for (const b of root.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed', same(profile, choices[b.dataset.preset][1]));
+        }
         for (const field of root.querySelectorAll('[data-opt]')) field.value = value(profile, field.dataset.opt);
-        root.querySelector('[data-hevc]').hidden = profile.codec !== 'hevc';
+        root.querySelector('[data-hevc]').hidden = profile.codec !== 'hevc' || root.querySelector('details').hidden;
         const hardware = !play && S.pi && profile.codec !== 'hevc' && !profile.edge && !profile.kbps && !profile.speed && !profile.crf;
         root.querySelector('summary small').textContent = [profile.codec === 'hevc' ? 'HEVC' : 'H.264', edge(profile.edge || autoEdge),
           hardware ? t('Pi-Hardware bevorzugt') : 'CRF ' + (profile.crf || crf), profile.kbps ? bitrate(profile.kbps) : ''].filter(Boolean).join(' · ');
@@ -145,6 +171,13 @@
         if (play) { controller?.abort(); results.replaceChildren(); }
         update();
         validate();
+      };
+      const togglePreset = (id) => {
+        const list = media.presets;
+        media.presets = list.includes(id) ? list.filter((v) => v !== id) : [...list, id];
+        media.adaptive = media.presets.includes('adaptive') ? media.adaptive || 960 : 0;
+        sync();
+        change({});
       };
       if (play) {
         const enable = (ceiling) => {
@@ -156,10 +189,29 @@
           sync();
           change({});
         };
-        root.querySelector('[data-adaptive]').onclick = () => enable(media.adaptive || 960);
+        $('[data-multi]').onchange = (e) => {
+          if (e.target.checked) {
+            const current = ids.find((id) => same(profile, S.videoPresets[id])) || 'custom';
+            media.presets = [media.adaptive ? 'adaptive' : current];
+            enable(media.adaptive);
+          } else {
+            const [id] = media.presets;
+            media.presets = [];
+            if (id !== 'adaptive') media.adaptive = 0;
+            sync();
+            change(S.videoPresets[id] || {});
+          }
+        };
+        root.querySelector('[data-default]').onchange = ({ target }) => {
+          media.presets = [target.value, ...media.presets.filter((id) => id !== target.value)];
+          change({});
+        };
+        root.querySelector('[data-custom]').onclick = () => togglePreset('custom');
+        root.querySelector('[data-adaptive]').onclick = () => multi() ? togglePreset('adaptive') : enable(media.adaptive || 960);
         root.querySelector('[data-ceiling]').onchange = (e) => enable(Number(e.target.value));
       }
       for (const b of root.querySelectorAll('[data-preset]')) b.onclick = () => {
+        if (play && multi()) return togglePreset(ids[b.dataset.preset]);
         if (play) { media.adaptive = 0; sync(); }
         change(choices[b.dataset.preset][1]);
       };
@@ -179,13 +231,14 @@
       const metrics = [['Verbindung', rate(r.network)], ['Lesen', rate(r.read)], ['Kodierung', r.speed ? window.skFixed(r.speed, 2) + '×' : '–']];
       results.innerHTML = `<div class="vp-metrics">${metrics.map(([label, value]) => `<div><small>${t(label)}</small><b>${value}</b></div>`).join('')}</div>
         ${r.width ? `<p class="muted small">${r.width} × ${r.height} · ${t('Original')} ${rate(r.source)} · ${t('Kopie')} ${rate(r.encoded)}<br>${t('1× entspricht Echtzeit. Kurztest mit einem Video, Lesewerte können durch den Cache höher ausfallen.')}</p>` : ''}
-        <div class="vp-line"><b>${t(media.adaptive ? 'Ersatzprofil' : 'Empfehlung')} · ${t(name)}</b>
-          ${same(profile, media.playback) ? `<span class="good">${tick}${t('Ausgewählt')}</span>` :
-            `<button type="button" class="btn primary" data-apply ${presetLock('media.playback')}>${t('Profil wählen')}</button>`}</div>
+        <div class="vp-line"><b>${t(media.adaptive && !multi() ? 'Ersatzprofil' : 'Empfehlung')} · ${t(name)}</b>
+          ${(multi() ? media.presets.includes(ids[preset]) : same(profile, media.playback)) ? `<span class="good">${tick}${t('Ausgewählt')}</span>` :
+            `<button type="button" class="btn primary" data-apply ${multi() ? multiLock : presetLock('media.playback')}>${t('Profil wählen')}</button>`}</div>
         <div class="small">${message}</div>`;
       const apply = $('[data-apply]');
       if (apply) apply.onclick = () => {
-        changePlayback(profile);
+        if (multi()) media.presets.push(ids[preset]);
+        changePlayback(multi() ? {} : profile);
         results.textContent = media.transcode ? t('Profil ausgewählt. Zum Aktivieren speichern.') : t('Profil ausgewählt. Browser-Kopien einschalten und speichern.');
       };
     };
@@ -208,7 +261,7 @@
         const network = bytes * 8 / 1000 / Math.max(1, performance.now() - start);
         results.textContent = rate(network) + ' · ' + t('Lesen und Kodieren werden getestet …');
         const test = await fetch('/api/setup/video/test', { method: 'POST', signal,
-          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(media.playback) });
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(S.videoPresets[media.presets?.[0]] || media.playback) });
         if (test.status === 409) { results.textContent = t('Ein Test läuft bereits.'); return; }
         if (!test.ok) throw Error();
         const data = await test.json();

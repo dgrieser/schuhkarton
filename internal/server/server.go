@@ -215,7 +215,7 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, map[string]any{
 		"title": c.UI.Title, "theme": c.UI.Theme, "mapTiles": c.UI.MapTiles, "mapAttribution": c.UI.MapAttribution,
 		"faces": c.Faces.Mode, "videoPreviews": c.Media.VideoPreviews, "transcode": c.Media.Transcode, "ai": c.AI.Mode, "ocr": c.AI.OCR, "speech": c.AI.Speech, "geo": c.Geo.Mode,
-		"adaptive": c.Media.Adaptive, "preferCopy": c.Media.PreferCopy, "playbackHEVC": c.Media.Playback.Codec == "hevc", "playbackKey": s.lib.PlaybackKey(s.lib.PlaybackVariant()),
+		"presets": c.Media.Presets, "adaptive": c.Media.Adaptive, "preferCopy": c.Media.PreferCopy, "playbackHEVC": c.Media.Playback.Codec == "hevc", "playbackKey": s.lib.PlaybackKey(s.lib.PlaybackVariant()),
 		"version": version.String(), "folders": len(c.Library.Folders),
 		"writeFiles": c.Library.WriteFiles, "writeMetadata": c.Library.WriteMetadata, "trashDays": c.Library.TrashDays,
 		"docs": s.lib.DocsOn(), "check": s.lib.CheckOn(),
@@ -1340,7 +1340,13 @@ func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	variant := gallery.VarH264
-	if r.URL.Query().Get("hevc") == "1" && s.lib.PlaybackVariant() == gallery.VarHEVC {
+	if preset := r.URL.Query().Get("preset"); preset != "" {
+		if !s.lib.PresetEnabled(preset) {
+			http.NotFound(w, r)
+			return
+		}
+		variant = preset
+	} else if r.URL.Query().Get("hevc") == "1" && s.lib.PlaybackVariant() == gallery.VarHEVC {
 		variant = gallery.VarHEVC
 	} else if r.URL.Query().Get("h264") == "" {
 		s.serveOriginal(w, r, it)
@@ -1379,11 +1385,14 @@ func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 	// The cold stream has no known length. After encoding, ServeFile above
 	// answers seeks against the complete file.
 	stream := &videoWriter{ResponseWriter: w}
-	encode := s.lib.StreamH264
-	if variant == gallery.VarHEVC {
-		encode = s.lib.StreamHEVC
+	switch variant {
+	case gallery.VarHEVC:
+		err = s.lib.StreamHEVC(r.Context(), it, stream)
+	case gallery.VarH264:
+		err = s.lib.StreamH264(r.Context(), it, stream)
+	default:
+		err = s.lib.StreamPreset(r.Context(), it, stream, variant)
 	}
-	err = encode(r.Context(), it, stream)
 	if err == nil || r.Context().Err() != nil {
 		return
 	}

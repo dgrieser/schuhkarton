@@ -16,6 +16,15 @@ type Profile struct {
 	Kbps  int    `yaml:"kbps" json:"kbps"`
 }
 
+// Presets is the fixed MP4 allowlist shared by setup and the player.
+// Adaptive uses an HLS bundle, custom uses the administrator's profile.
+var Presets = map[string]Profile{
+	"auto":  {},
+	"saver": {Codec: "h264", Edge: 640, CRF: 29, Speed: "ultrafast", Kbps: 650},
+	"wifi":  {Codec: "h264", Edge: 960, CRF: 26, Speed: "ultrafast", Kbps: 1600},
+	"hd":    {Codec: "h264", Edge: 1280, CRF: 23, Speed: "veryfast", Kbps: 3200},
+}
+
 var Speeds = []string{"ultrafast", "superfast", "veryfast", "faster", "fast", "medium"}
 
 func (p Profile) Validate() error {

@@ -106,7 +106,7 @@ printf indexed > "$archive"
 	finish := l.Visitors.Begin()
 	defer finish()
 	prepared := make(chan error, 1)
-	go func() { prepared <- l.prepareH264(l.Visitors.Background(ctx), it) }()
+	go func() { prepared <- l.prepareCopy(l.Visitors.Background(ctx), it, l.prepareVariant(it)) }()
 	for {
 		calls, _ = os.ReadFile(filepath.Join(dir, "calls"))
 		if bytes.Count(calls, []byte("start")) == 3 {

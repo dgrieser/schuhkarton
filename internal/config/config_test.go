@@ -533,3 +533,23 @@ background:
 		t.Fatalf("changed after restart: %+v", w)
 	}
 }
+
+func TestViewerPresets(t *testing.T) {
+	c := Defaults()
+	c.Media.Adaptive = 960
+	c.Media.Presets = []string{"wifi", "adaptive", "auto", "saver", "hd", "custom"}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	clone := c.Clone()
+	clone.Media.Presets[0] = "auto"
+	if c.Media.Presets[0] != "wifi" {
+		t.Fatal("shared preset slice")
+	}
+	for _, bad := range [][]string{{"custom", "custom", "adaptive"}, {"../path", "adaptive"}, {"wifi"}} {
+		c.Media.Presets = bad
+		if c.Validate() == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+}

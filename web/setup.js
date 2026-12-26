@@ -1445,8 +1445,8 @@
           ${row(t('Fotos'), f.map((x) => `${esc(x.name)} <span class="muted">${esc(x.path)}</span>`).join('<br>'))}
           ${row(t('Cache'), esc(C.cache.dir) + (importPath ? `<br><span class="muted">${t('übernimmt {x}', { x: esc(importPath) })}</span>` : ''))}
           ${row(t('Vorschauen'), [C.cache.previews ? t('große vorab') : t('große bei Bedarf'), C.media.video_previews ? t('animierte Videos') : t('Videos ohne Animation')].join(' · '))}
-          ${row(t('Videos'), [C.media.transcode ? (C.media.adaptive ? t('Adaptiv') + ' · ' + C.media.adaptive + ' px' : C.media.playback.codec === 'hevc' ? 'HEVC' : 'H.264') : t('aus'),
-            C.media.transcode && !C.media.adaptive && C.media.prefer_copy && t('Kopien bevorzugen'), C.media.transcode && !C.media.adaptive && C.media.prepare_h264 && t('Kopien vorab erzeugen'),
+          ${row(t('Videos'), [C.media.transcode ? (C.media.presets?.length ? C.media.presets.map(window.skPresetName).join(', ') : C.media.adaptive ? t('Adaptiv') + ' · ' + C.media.adaptive + ' px' : C.media.playback.codec === 'hevc' ? 'HEVC' : 'H.264') : t('aus'),
+            C.media.transcode && (!C.media.adaptive || C.media.presets?.length) && C.media.prefer_copy && t('Kopien bevorzugen'), C.media.transcode && (!C.media.adaptive || C.media.presets?.length) && C.media.prepare_h264 && t('Kopien vorab erzeugen'),
             C.library.import.reencode && C.library.import.dir && t('Videos platzsparend neu kodieren')].filter(Boolean).join(' · '))}
           ${row(t('Hintergrundarbeit'), bgSummary())}
           ${C.cache.max_size ? row(t('Obergrenze'), `${esc(C.cache.max_size)} → ${esc(C.cache.overflow_dir || '')}`) : ''}
