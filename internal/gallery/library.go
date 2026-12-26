@@ -46,12 +46,13 @@ type Root struct {
 
 // Options configure a Library.
 type Options struct {
-	Presets    []string
-	Adaptive   int
-	Playback   video.Profile
-	PreferCopy bool
-	Roots      []Root
-	CacheDir   string
+	Presets          []string
+	Adaptive         int
+	AdaptiveFallback string
+	Playback         video.Profile
+	PreferCopy       bool
+	Roots            []Root
+	CacheDir         string
 	// AsyncRegroup: faces are grouped again in the background after names
 	// change (the server; tools and tests wait for it)
 	AsyncRegroup bool

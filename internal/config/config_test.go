@@ -541,6 +541,17 @@ func TestViewerPresets(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	for _, id := range []string{"auto", "saver", "wifi", "hd", "custom"} {
+		c.Media.AdaptiveFallback = id
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	c.Media.AdaptiveFallback = "adaptive"
+	if c.Validate() == nil {
+		t.Fatal("recursive fallback accepted")
+	}
+	c.Media.AdaptiveFallback = ""
 	clone := c.Clone()
 	clone.Media.Presets[0] = "auto"
 	if c.Media.Presets[0] != "wifi" {

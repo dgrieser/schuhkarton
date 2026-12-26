@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dgrieser/schuhkarton/internal/background"
+	"github.com/dgrieser/schuhkarton/internal/video"
 )
 
 // Override is what an admin changed on one file. Overrides live in
@@ -656,8 +657,8 @@ func (l *Library) rekey(it *Item, oldKey string, rot int) {
 	}
 	variants := []string{VarSmall, VarLarge, VarPreview, VarH264, VarHEVC, VarAdaptive}
 	if it.Kind == Video {
-		for _, id := range l.opt.Presets {
-			if fixedPreset(id) {
+		for id := range video.Presets {
+			if l.PresetEnabled(id) {
 				variants = append(variants, id)
 			}
 		}

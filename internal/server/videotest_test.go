@@ -18,17 +18,22 @@ func TestVideoSettings(t *testing.T) {
 	in.Media.Playback = video.Profile{Edge: 960, Kbps: 1600, CRF: 26, Speed: "ultrafast"}
 	in.Media.PreferCopy = true
 	in.Media.Adaptive = 960
+	in.Media.AdaptiveFallback = "saver"
 	in.Media.Presets = []string{"wifi", "adaptive"}
 	in.Library.Import.Encoding = video.Profile{Codec: "hevc", CRF: 20}
 	got := merge(config.Defaults(), in)
+	if got.Media.AdaptiveFallback != "saver" {
+		t.Fatal("fallback lost")
+	}
 	if !slices.Equal(got.Media.Presets, in.Media.Presets) || got.Media.Adaptive != 960 || got.Media.Playback != in.Media.Playback || !got.Media.PreferCopy || got.Library.Import.Encoding != in.Library.Import.Encoding {
 		t.Fatal("video settings lost")
 	}
 	cur := config.Defaults()
+	cur.Lock("media.adaptive_fallback", "env")
 	cur.Lock("media.playback.edge", "env")
 	cur.Lock("library.import.encoding.codec", "env")
 	got = merge(cur, in)
-	if got.Media.Playback.Edge != 0 || got.Media.Playback.Kbps != 1600 || got.Library.Import.Encoding.Codec != "" || got.Library.Import.Encoding.CRF != 20 {
+	if got.Media.AdaptiveFallback != "" || got.Media.Playback.Edge != 0 || got.Media.Playback.Kbps != 1600 || got.Library.Import.Encoding.Codec != "" || got.Library.Import.Encoding.CRF != 20 {
 		t.Fatal("video profile field locks ignored")
 	}
 	h := NewSetup(SetupOptions{Install: true, Token: "secret"}).Handler()
@@ -58,8 +63,10 @@ func TestVideoPresetRanges(t *testing.T) {
 	}
 	c := config.Defaults()
 	c.Media.Transcode = true
-	c.Media.Presets = []string{"wifi", "saver"}
-	lib, err := gallery.Open(gallery.Options{Roots: []gallery.Root{{Name: "Test", Path: dir}}, CacheDir: t.TempDir(), Transcode: true, Presets: c.Media.Presets})
+	c.Media.Presets = []string{"wifi", "adaptive"}
+	c.Media.Adaptive = 960
+	c.Media.AdaptiveFallback = "saver"
+	lib, err := gallery.Open(gallery.Options{Roots: []gallery.Root{{Name: "Test", Path: dir}}, CacheDir: t.TempDir(), Transcode: true, Presets: c.Media.Presets, Adaptive: c.Media.Adaptive, AdaptiveFallback: c.Media.AdaptiveFallback})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +94,7 @@ func TestVideoPresetRanges(t *testing.T) {
 	if w := request("HEAD", "wifi"); w.Code != 200 || w.Header().Get("Accept-Ranges") != "" {
 		t.Fatalf("cold: %v", w)
 	}
-	for _, id := range c.Media.Presets {
+	for _, id := range []string{"wifi", "saver"} {
 		path := lib.CachePath(it, id)
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			t.Fatal(err)
@@ -96,7 +103,7 @@ func TestVideoPresetRanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range c.Media.Presets {
+	for _, id := range []string{"wifi", "saver"} {
 		if w := request("HEAD", id); w.Header().Get("Accept-Ranges") != "bytes" {
 			t.Fatal("prepared copy does not allow seeking")
 		}

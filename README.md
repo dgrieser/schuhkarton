@@ -1148,6 +1148,7 @@ media:
   prepare_h264: false         # with transcode enabled, prepare HEVC playback copies during the video window
   transcode: true             # allow browser playback copies
   presets: []                 # optional player choices, default first, e.g. [wifi, saver, hd, adaptive] with adaptive: 960
+  adaptive_fallback: ""       # optional auto, saver, wifi, hd or custom for unavailable HLS
   adaptive: 0                 # HLS maximum long edge (640, 960, 1280, 1920), 0 for fixed profiles
   prefer_copy: false          # also convert directly playable videos
   playback: {}                # e.g. {codec: h264, edge: 960, crf: 26, speed: ultrafast, kbps: 1600}
@@ -1235,7 +1236,7 @@ In YAML, `media.presets` lists the choices with the default first. An empty list
 
 Choose **Adaptive** next to the fixed presets to let the player change quality as throughput varies. The default ceiling when selected is 960 pixels on the long edge. The video optimization window prepares H.264 levels up to the ceiling and the original size, including for directly playable videos. Two-second segments share one continuous AAC track when audio is present. Preparation needs FFmpeg with libx264 and HLS support. Budget about 1.2 GB per hour at the 960 setting, plus temporary working space. Actual usage varies with content. Selecting another ceiling builds a separate cache.
 
-The regular viewer starts at low quality and adapts automatically. Where the embedded player is supported, its quality menu can also lock playback to one resolution. Native HLS players handle quality themselves. Until preparation finishes, or if HLS fails, playback uses the existing settings. Live Photo clips and still-frame previews retain the regular playback path.
+The regular viewer starts at low quality and adapts automatically. Where the embedded player is supported, its quality menu can also lock playback to one resolution. Native HLS players handle quality themselves. Use **Fallback profile** to choose what plays while Adaptive is being prepared or if HLS fails. **Wi-Fi**, **Data saver**, **HD** and **Custom** request a copy even for directly playable originals. **Automatic** uses platform defaults for copies. **Original / custom** keeps the previous behavior, using your custom settings for copies. Both automatic modes prefer supported originals unless **Prefer copies** is on. The fallback can be independent of the player menu. A fallback-only copy is created on demand. Live Photo clips and still-frame previews retain the regular playback path.
 
 The independent `media.playback` and `library.import.encoding` profiles accept these settings. Omitted values keep the platform defaults.
 

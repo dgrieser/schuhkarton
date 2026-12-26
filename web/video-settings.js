@@ -39,6 +39,8 @@
     const media = C.media, imp = C.library.import;
     const presets = ids.map((id) => [window.skPresetName(id), S.videoPresets[id]]);
     const multi = () => !!media.presets?.length;
+    const fallbackOnly = () => !!media.adaptive && !multi();
+    const fallbackLock = dis('media.adaptive_fallback');
     const multiLock = dis('media.presets') || dis('media.adaptive') || (!media.transcode && dis('media.transcode'));
     const check = (key, on, title, note) => `<label class="check"><input type="checkbox" data-toggle="${key}" ${on ? 'checked' : ''} ${dis(key)}>
       <span><b>${t(title)}</b><br><span class="muted">${t(note)}</span></span></label>${lockNote(key)}`;
@@ -53,8 +55,8 @@
         <div class="muted small">${t('Lädt 2 MiB auf dieses Gerät. Der Server liest ein Video und kodiert 3 Sekunden zur Probe. Keine Änderungen an Dateien.')}</div>
         <div data-results role="status"></div>
       </div>
-      <div data-fixed>${check('media.prefer_copy', media.prefer_copy, 'Kopien bevorzugen', 'Auch direkt spielbare Videos über das gewählte Profil streamen. Hilft bei schwachem WLAN.')}
-      ${check('media.prepare_h264', media.prepare_h264, 'Kopien vorab erzeugen', 'Im Zeitfenster „Videos optimieren“. Spart Wartezeit und ermöglicht sofortiges Spulen.')}
+      <div data-prefer>${check('media.prefer_copy', media.prefer_copy, 'Kopien bevorzugen', 'Auch direkt spielbare Videos über das gewählte Profil streamen. Hilft bei schwachem WLAN.')}</div>
+      <div data-fixed>${check('media.prepare_h264', media.prepare_h264, 'Kopien vorab erzeugen', 'Im Zeitfenster „Videos optimieren“. Spart Wartezeit und ermöglicht sofortiges Spulen.')}
       <div data-space class="vp-notice">${t('Beide Optionen zusammen erzeugen Kopien aller Videos. Zusätzlichen Cache-Speicher einplanen.')}</div>
       <small class="muted">${t('Nach einem Profilwechsel werden neue Kopien erstellt. Alte können weiter Platz belegen.')}</small></div>
     </section>
@@ -76,7 +78,8 @@
         const key = box.dataset.toggle;
         if (key === 'media.prepare_h264' || key === 'media.prefer_copy') box.disabled = !media.transcode || !!dis(key);
       }
-      $('[data-fixed]').hidden = !!media.adaptive && !multi();
+      $('[data-prefer]').hidden = fallbackOnly() && !['', 'auto'].includes(media.adaptive_fallback || '');
+      $('[data-fixed]').hidden = fallbackOnly();
       $('[data-space]').textContent = t(multi() ? 'Für jedes gewählte Profil werden Kopien vorab erstellt. Das braucht mehr Speicher und Rechenzeit.' : 'Beide Optionen zusammen erzeugen Kopien aller Videos. Zusätzlichen Cache-Speicher einplanen.');
       $('[data-space]').hidden = !(media.transcode && (multi() || media.prefer_copy) && media.prepare_h264);
     };
@@ -117,9 +120,19 @@
             <select data-ceiling ${dis('media.adaptive')}>${[640, 960, 1280, 1920].map((n) => `<option value="${n}">${edge(n)}</option>`).join('')}</select>
           </label>
           <div data-levels></div>
-          <p>${t('Bereitet mehrere Qualitätsstufen im Zeitfenster „Videos optimieren“ vor. Die Wiedergabe passt sich automatisch an. Bis dahin gilt das bisherige Profil.')}</p>
+          <p>${t('Bereitet mehrere Qualitätsstufen im Zeitfenster „Videos optimieren“ vor. Die Wiedergabe passt sich automatisch an.')}</p>
           <small>${t('Zusätzlicher Cache pro Stunde, abhängig vom Video. Live Photos behalten ihr bisheriges Profil.')}</small>
-        </div>${lockNote('media.adaptive')}` : ''}
+        </div>${lockNote('media.adaptive')}
+        <div data-fallback-row>
+          <label class="vp-line"><b>${t('Ersatzprofil')}</b>
+            <select data-fallback ${fallbackLock}>
+              <option value="">${t('Original / eigenes Profil')}</option>
+              ${[...ids, 'custom'].map((id) => `<option value="${id}">${window.skPresetName(id)}</option>`).join('')}
+            </select>
+          </label>
+          <p class="muted small">${t('Wird verwendet, solange die adaptive Wiedergabe nicht bereit ist oder ausfällt.')}</p>
+          <div class="small" data-fallback-info></div>${lockNote('media.adaptive_fallback')}
+        </div>` : ''}
         <details><summary><span>${t('Anpassen')}</span><small></small></summary>
         <div class="vp-options">
           ${option('codec', 'Format', ['', 'hevc'], (v) => v === 'hevc' ? 'MP4 · HEVC' : 'MP4 · H.264')}
@@ -150,12 +163,22 @@
             else b.disabled = id === 'adaptive' ? !!(dis('media.adaptive') || (!media.transcode && dis('media.transcode'))) : !!(presetLock(key) || active && dis('media.adaptive'));
           }
           root.querySelector('[data-ladder]').hidden = !active;
+          const fallback = media.adaptive_fallback || '';
+          root.querySelector('[data-fallback-row]').hidden = !active;
+          root.querySelector('[data-fallback]').value = fallback;
+          const fixed = S.videoPresets[fallback];
+          const info = root.querySelector('[data-fallback-info]');
+          if (fixed?.kbps) info.textContent = `H.264 · ${edge(fixed.edge)} · ${bitrate(fixed.kbps)}`;
+          else if (fallback === 'custom') info.textContent = '';
+          else if (fallback === 'auto') info.textContent = media.prefer_copy ? t('Gerätestandard') : t('Wenn möglich das Original, sonst Gerätestandard.');
+          else info.textContent = media.prefer_copy ? t('Eigenes Profil') : t('Wenn möglich das Original, sonst das eigene Profil.');
           root.querySelector('[data-ceiling]').value = media.adaptive || 960;
           const levels = [[426, 300], [640, 650], [960, 1600], [1280, 3200], [1920, 6000]].filter(([n]) => n <= media.adaptive);
           const mb = (96 + levels.reduce((total, [, k]) => total + k, 0)) * 0.45;
           root.querySelector('[data-levels]').textContent = levels.map(([n]) => n).join(' / ') + ' px · ~' + window.skFixed(mb / 1000, 1) + ' GB/h';
-          root.querySelector('summary span').textContent = t(multi() && selected.includes('custom') ? 'Eigenes Profil' : active ? 'Ersatzprofil' : 'Anpassen');
-          root.querySelector('details').hidden = multi() && !active && !selected.includes('custom');
+          const useCustom = selected.includes('custom') || (active && (!fallback || fallback === 'custom'));
+          root.querySelector('summary span').textContent = t(useCustom ? 'Eigenes Profil' : 'Anpassen');
+          root.querySelector('details').hidden = (multi() || active) && !useCustom;
         }
         if (!play) {
           for (const b of root.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed', same(profile, choices[b.dataset.preset][1]));
@@ -168,7 +191,7 @@
       };
       const change = (newValues) => {
         Object.assign(profile, newValues);
-        if (play) { controller?.abort(); results.replaceChildren(); }
+        if (play) { controller?.abort(); results.replaceChildren(); sync(); }
         update();
         validate();
       };
@@ -176,17 +199,16 @@
         const list = media.presets;
         media.presets = list.includes(id) ? list.filter((v) => v !== id) : [...list, id];
         media.adaptive = media.presets.includes('adaptive') ? media.adaptive || 960 : 0;
-        sync();
         change({});
       };
       if (play) {
+        $('[data-toggle="media.prefer_copy"]').addEventListener('change', update);
         const enable = (ceiling) => {
           media.adaptive = ceiling;
           if (!media.transcode && !dis('media.transcode')) {
             media.transcode = true;
             $('[data-toggle="media.transcode"]').checked = true;
           }
-          sync();
           change({});
         };
         $('[data-multi]').onchange = (e) => {
@@ -198,12 +220,15 @@
             const [id] = media.presets;
             media.presets = [];
             if (id !== 'adaptive') media.adaptive = 0;
-            sync();
             change(S.videoPresets[id] || {});
           }
         };
         root.querySelector('[data-default]').onchange = ({ target }) => {
           media.presets = [target.value, ...media.presets.filter((id) => id !== target.value)];
+          change({});
+        };
+        root.querySelector('[data-fallback]').onchange = ({ target }) => {
+          media.adaptive_fallback = target.value;
           change({});
         };
         root.querySelector('[data-custom]').onclick = () => togglePreset('custom');
@@ -212,7 +237,7 @@
       }
       for (const b of root.querySelectorAll('[data-preset]')) b.onclick = () => {
         if (play && multi()) return togglePreset(ids[b.dataset.preset]);
-        if (play) { media.adaptive = 0; sync(); }
+        if (play) media.adaptive = 0;
         change(choices[b.dataset.preset][1]);
       };
       for (const field of root.querySelectorAll('[data-opt]')) field.onchange = () => {
@@ -228,17 +253,21 @@
     const display = (r) => {
       const { preset, message } = recommend(r);
       const [name, profile] = presets[preset];
+      const selected = multi() ? media.presets.includes(ids[preset]) :
+        fallbackOnly() ? media.adaptive_fallback === ids[preset] : same(profile, media.playback);
+      const locked = multi() ? multiLock : fallbackOnly() ? fallbackLock : presetLock('media.playback');
       const metrics = [['Verbindung', rate(r.network)], ['Lesen', rate(r.read)], ['Kodierung', r.speed ? window.skFixed(r.speed, 2) + '×' : '–']];
       results.innerHTML = `<div class="vp-metrics">${metrics.map(([label, value]) => `<div><small>${t(label)}</small><b>${value}</b></div>`).join('')}</div>
         ${r.width ? `<p class="muted small">${r.width} × ${r.height} · ${t('Original')} ${rate(r.source)} · ${t('Kopie')} ${rate(r.encoded)}<br>${t('1× entspricht Echtzeit. Kurztest mit einem Video, Lesewerte können durch den Cache höher ausfallen.')}</p>` : ''}
-        <div class="vp-line"><b>${t(media.adaptive && !multi() ? 'Ersatzprofil' : 'Empfehlung')} · ${t(name)}</b>
-          ${(multi() ? media.presets.includes(ids[preset]) : same(profile, media.playback)) ? `<span class="good">${tick}${t('Ausgewählt')}</span>` :
-            `<button type="button" class="btn primary" data-apply ${multi() ? multiLock : presetLock('media.playback')}>${t('Profil wählen')}</button>`}</div>
+        <div class="vp-line"><b>${t(fallbackOnly() ? 'Ersatzprofil' : 'Empfehlung')} · ${t(name)}</b>
+          ${selected ? `<span class="good">${tick}${t('Ausgewählt')}</span>` :
+            `<button type="button" class="btn primary" data-apply ${locked}>${t('Profil wählen')}</button>`}</div>
         <div class="small">${message}</div>`;
       const apply = $('[data-apply]');
       if (apply) apply.onclick = () => {
         if (multi()) media.presets.push(ids[preset]);
-        changePlayback(multi() ? {} : profile);
+        else if (fallbackOnly()) media.adaptive_fallback = ids[preset];
+        changePlayback(multi() || media.adaptive ? {} : profile);
         results.textContent = media.transcode ? t('Profil ausgewählt. Zum Aktivieren speichern.') : t('Profil ausgewählt. Browser-Kopien einschalten und speichern.');
       };
     };
@@ -260,8 +289,10 @@
         if (bytes !== 2 * 1024 * 1024) throw Error();
         const network = bytes * 8 / 1000 / Math.max(1, performance.now() - start);
         results.textContent = rate(network) + ' · ' + t('Lesen und Kodieren werden getestet …');
+        const primary = media.presets?.[0];
+        const sample = media.adaptive && (!primary || primary === 'adaptive') ? media.adaptive_fallback : primary;
         const test = await fetch('/api/setup/video/test', { method: 'POST', signal,
-          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(S.videoPresets[media.presets?.[0]] || media.playback) });
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(S.videoPresets[sample] || media.playback) });
         if (test.status === 409) { results.textContent = t('Ein Test läuft bereits.'); return; }
         if (!test.ok) throw Error();
         const data = await test.json();
