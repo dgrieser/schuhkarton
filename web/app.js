@@ -316,14 +316,25 @@
   }
   // menu: a small list of actions next to a button (a phone: a sheet at the bottom). entries:
   // { icon, label, run, danger }, or { head, sub } for a line on top that is not an action
-  function menu(anchor, entries) {
+  // Pass form controls instead of actions for a compact settings dialog.
+  function menu(anchor, entries, controls) {
     if (anchor && Date.now() - (anchor.menuShut || 0) < 400) return; // its button pressed again: closed, stays closed
-    $('.adm-menu')?.remove();
+    $('.adm-menu')?.skClose();
     const m = document.createElement('div');
     m.className = anchor?.classList?.contains('scope') ? 'adm-menu scope-menu' : 'adm-menu';
-    m.setAttribute('role', 'menu');
-    m.innerHTML = entries.map((e, i) => (e.head !== undefined ? `<div class="mh"><b>${esc(e.head)}</b>${e.sub ? `<small>${esc(e.sub)}</small>` : ''}</div>`
-      : `<button type="button" role="menuitem" data-i="${i}" class="${e.danger ? 'danger' : ''}">${icon(e.icon)}<span>${esc(e.label)}</span></button>`)).join('');
+    m.setAttribute('role', controls ? 'dialog' : 'menu');
+    if (controls) {
+      m.setAttribute('aria-label', anchor.title);
+      for (const control of controls) {
+        const label = document.createElement('label');
+        label.textContent = control.getAttribute('aria-label');
+        label.append(control);
+        m.append(label);
+      }
+    } else {
+      m.innerHTML = entries.map((e, i) => (e.head !== undefined ? `<div class="mh"><b>${esc(e.head)}</b>${e.sub ? `<small>${esc(e.sub)}</small>` : ''}</div>`
+        : `<button type="button" role="menuitem" data-i="${i}" class="${e.danger ? 'danger' : ''}">${icon(e.icon)}<span>${esc(e.label)}</span></button>`)).join('');
+    }
     document.body.appendChild(m);
     layer(m, () => { m.remove(); removeEventListener('pointerdown', off, true); });
     const off = (e) => {
@@ -341,7 +352,7 @@
       m.style.left = `${clamp(left, 8, innerWidth - w - 8)}px`;
       m.style.top = `${r.bottom + 6 + h > innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6}px`;
     }
-    setTimeout(() => addEventListener('pointerdown', off, true));
+    setTimeout(() => { if (m.isConnected) addEventListener('pointerdown', off, true); });
     m.onclick = (e) => {
       const b = e.target.closest('[data-i]');
       if (!b) return;
@@ -353,12 +364,13 @@
     m.onkeydown = (e) => {
       e.stopPropagation();
       if (e.key === 'Escape') { m.remove(); removeEventListener('pointerdown', off, true); anchor.focus?.(); return; }
-      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (controls || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
       e.preventDefault();
       const bs = $$('[data-i]', m), i = bs.indexOf(document.activeElement);
       bs[(i + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length]?.focus();
     };
-    $('[data-i]', m)?.focus({ preventScroll: true });
+    $('select, [data-i]', m)?.focus({ preventScroll: true });
+    return m;
   }
 
   const thumbURL = (it) => `/t/${it.id}/s.jpg?v=${it.v}`;
@@ -1240,7 +1252,7 @@
   // Safari supports HLS directly. Other browsers load the local player only
   // on demand. A viewer can close while the player is still downloading.
   const streams = new WeakMap();
-  function adaptiveSource(v, url, start, fallback) {
+  function adaptiveSource(v, url, start, fallback, setQuality) {
     const native = () => {
       v.onerror = () => fallback(v.currentTime || start);
       v.src = url;
@@ -1250,7 +1262,7 @@
     let hls, menu;
     const stop = () => {
       streams.delete(v);
-      menu?.remove();
+      setQuality(null);
       hls?.destroy();
     };
     streams.set(v, stop);
@@ -1277,12 +1289,11 @@
         menu.add(new Option(t('Auto'), '-1'));
         hls.levels.forEach((level, i) => menu.add(new Option(`${level.width} × ${level.height}`, String(i))));
         menu.onchange = () => { hls.nextLevel = Number(menu.value); };
-        menu.onpointerdown = menu.onclick = (event) => event.stopPropagation();
         hls.on(Hls.Events.LEVEL_SWITCHED, (_, { level }) => {
           const active = hls.levels[level];
           if (active) menu.options[0].text = `${t('Auto')} · ${Math.min(active.width, active.height)}p`;
         });
-        v.parentElement.append(menu);
+        setQuality(menu);
       });
       hls.loadSource(url);
       hls.attachMedia(v);
@@ -1310,26 +1321,26 @@
     const saved = choices.length > 1 && store.get(storageKey, {})?.[id];
     const manifest = `/v/${id}/hls/${key}-${cfg?.adaptive}/master.m3u8`;
     let preset = choices.includes(saved) ? saved : choices[0];
-    let menu;
+    let presetMenu, gear, quality, popup;
     if (choices.length > 1) {
-      menu = document.createElement('select');
-      menu.className = 'v-quality v-preset';
-      menu.setAttribute('aria-label', t('Videoprofil'));
-      for (const key of choices) menu.add(new Option(window.skPresetName(key), key));
-      menu.onpointerdown = menu.onclick = (event) => event.stopPropagation();
-      menu.onchange = async () => {
-        const next = menu.value;
-        menu.disabled = true;
+      presetMenu = document.createElement('select');
+      presetMenu.className = 'v-preset';
+      presetMenu.setAttribute('aria-label', t('Videoprofil'));
+      for (const key of choices) presetMenu.add(new Option(window.skPresetName(key), key));
+      presetMenu.onchange = async () => {
+        const next = presetMenu.value;
+        popup?.skClose();
+        presetMenu.disabled = true;
         const restart = v.currentTime >= 1 && !await seekable(next);
-        if (!menu.isConnected) return;
+        if (!v.isConnected) return;
         if (restart && !await window.SK.ui.confirmDlg(t('Profil wechseln?'),
           t('Diese Kopie ist noch nicht zum Spulen bereit. Beim Wechsel startet das Video von vorn.'), t('Von vorn starten'))) {
-          menu.value = preset;
-          menu.disabled = false;
+          presetMenu.value = preset;
+          presetMenu.disabled = false;
           return;
         }
-        if (!menu.isConnected) return;
-        menu.disabled = false;
+        if (!v.isConnected) return;
+        presetMenu.disabled = false;
         preset = next;
         const previous = Object.entries(store.get(storageKey, {}) || {}).filter(([k]) => k !== id);
         store.set(storageKey, Object.fromEntries([...previous.slice(-199), [id, preset]]));
@@ -1339,8 +1350,31 @@
         v.autoplay = resume;
         load(restart ? 0 : time, resume);
       };
-      v.parentElement.append(menu);
     }
+
+    // The viewer owns the cog. The selects stay with this video even when the
+    // popup closes, so adaptive updates and pending profile changes still apply.
+    function setQuality(select) {
+      quality = select;
+      const open = popup?.isConnected;
+      if (open) popup.skClose();
+      if (!gear && (presetMenu || quality)) {
+        gear = document.createElement('button');
+        gear.id = 'vSettings';
+        gear.className = 'vbtn';
+        gear.title = t('Videowiedergabe');
+        gear.setAttribute('aria-label', gear.title);
+        gear.setAttribute('aria-haspopup', 'dialog');
+        gear.innerHTML = icon('gear');
+        gear.onclick = () => { popup = menu(gear, [], [presetMenu, quality].filter(Boolean)); };
+        $('.v-actions').prepend(gear);
+      }
+      if (gear) {
+        gear.hidden = !presetMenu && !quality;
+        if (open && !gear.hidden) gear.onclick();
+      }
+    }
+    setQuality(null);
 
     function regularSources(choice) {
       // A single Adaptive preset has no menu selection. Resolve its fallback
@@ -1376,9 +1410,9 @@
     }
 
     function load(start, resume) {
-      if (menu) {
-        for (const o of menu.options) o.text = window.skPresetName(o.value);
-        menu.value = preset;
+      if (presetMenu) {
+        for (const o of presetMenu.options) o.text = window.skPresetName(o.value);
+        presetMenu.value = preset;
       }
       const sources = regularSources(preset);
       const regular = (time) => {
@@ -1392,10 +1426,10 @@
       };
       if (viewer && cfg.adaptive && key && (!preset || preset === 'adaptive')) {
         adaptiveSource(v, manifest, start, (time) => {
-          if (menu) menu.querySelector('option[value="adaptive"]').text = t('Adaptiv · Ersatz');
+          if (presetMenu) presetMenu.querySelector('option[value="adaptive"]').text = t('Adaptiv · Ersatz');
           regular(time);
           if (resume) v.play().catch(() => {});
-        });
+        }, setQuality);
       } else regular(start);
     }
     load(0, play);
@@ -1435,13 +1469,12 @@
       this.open_ = false;
       this.stopSlides();
       this.el.hidden = true;
-      for (const v of this.media.querySelectorAll('video')) releaseVideo(v);
-      this.media.innerHTML = '';
+      $('.adm-menu')?.skClose();
+      this.clearMedia();
       updateGridPreviews();
       document.body.classList.remove('locked');
       this.mark?.end();
       $('#pop')?.remove();
-      $('.adm-menu')?.remove();
       if (FS.auto) FS.exit(); // the browser history follows (Back)
       if (S.personStale) {
         S.personStale = false;
@@ -1517,6 +1550,15 @@
       this.show();
     },
 
+    clearMedia() {
+      for (const v of this.media.querySelectorAll('video')) releaseVideo(v);
+      this.media.innerHTML = '';
+      $('#vSettings')?.remove();
+      this.el.classList.remove('video');
+      clearTimeout(this.stripT);
+      $('#vStrip').classList.remove('away');
+    },
+
     async show() {
       const it = (this.it = this.list[this.i]);
       this.ticks = new Set(); // faces approved with their tick on this visit: the tick stays to untick
@@ -1525,10 +1567,9 @@
       this.mark?.end();
       this.resetZoom();
       $('#pop')?.remove();
-      $('.adm-menu')?.remove(); // its entries were for the photo before
+      $('.adm-menu')?.skClose(); // its entries were for the photo before
       const m = this.media;
-      for (const v of m.querySelectorAll('video')) releaseVideo(v);
-      m.innerHTML = '';
+      this.clearMedia();
       if (it.k === 2 && it.bad) {
         // a recording cut off: no player can show it, said instead of a broken player
         m.insertAdjacentHTML('beforeend', `<div class="v-bad">${icon('warn')}<b>${esc(t('Video beschädigt'))}</b>
@@ -1542,6 +1583,9 @@
         if (it.a > 0) v.style.setProperty('--ar', it.a);
         v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) v.style.setProperty('--ar', v.videoWidth / v.videoHeight); });
         m.appendChild(v);
+        this.el.classList.add('video');
+        const playback = () => { if (v.isConnected) this.revealStrip(false); };
+        for (const ev of ['play', 'pause', 'ended']) v.addEventListener(ev, playback);
         videoSource(v, it.id, it);
         for (const ev of ['pause', 'play', 'seeked']) v.addEventListener(ev, () => { if (this.it === it) this.drawFaces(); });
         // a video made playable while it plays (no copy for the browser yet) grows as it comes: its
@@ -1627,7 +1671,29 @@
       if (next?.k === 1) { const im = new Image(); im.fetchPriority = 'low'; im.src = largeURL(next); }
     },
 
+    // During playback only, show thumbnails near the bottom and let a
+    // stationary pointer on the seek bar watch without covering the video.
+    revealStrip(near) {
+      const strip = $('#vStrip'), v = this.videoEl();
+      const playing = v && !v.paused && !v.ended;
+      clearTimeout(this.stripT);
+      strip.classList.toggle('away', !!playing && !near);
+      if (playing && near) this.stripT = setTimeout(() => {
+        if (!strip.querySelector('button:hover')) strip.classList.add('away');
+      }, 2600);
+    },
+
+    // Keep thumbnails below the video when they fit in the letterbox.
+    // Otherwise leave the lower 76px of the video to its native controls.
+    placeStrip() {
+      if (!this.videoEl()) return;
+      const gap = Math.max(0, (this.stage.clientHeight - this.media.offsetHeight) / 2);
+      this.el.style.setProperty('--strip-bottom', `${gap >= 72 ? 0 : gap + 76}px`);
+      this.el.style.setProperty('--video-controls', `${gap + 76}px`);
+    },
+
     strip() {
+      this.placeStrip();
       const el = $('#vStrip');
       const from = Math.max(0, this.i - 8), to = Math.min(this.list.length, this.i + 9);
       let html = '';
@@ -2932,8 +2998,9 @@
       V.el.style.setProperty('--sh', `${Math.round(r.height)}px`);
       if (V.zoom.s !== 1) V.applyZoom();
       V.placeLive();
+      V.placeStrip();
     }).observe(V.stage);
-    new ResizeObserver(() => V.placeLive()).observe(V.media);
+    new ResizeObserver(() => { V.placeLive(); V.placeStrip(); }).observe(V.media);
     V.sheetMode.addEventListener('change', () => { if (V.sheetMode.matches && V.showInfo) V.restoreSheet(); });
     addEventListener('resize', () => { if (V.sheetMode.matches && V.showInfo) V.setSheet(V.sheetH()); });
 
@@ -2960,13 +3027,31 @@
       clearTimeout(V.idleT);
       V.idleT = setTimeout(() => V.el.classList.add('idle'), 2600);
     };
+    V.el.addEventListener('focusin', (e) => {
+      if (e.target.matches(':focus-visible')) {
+        clearTimeout(V.idleT);
+        V.el.classList.remove('idle');
+      }
+    });
     V.el.addEventListener('pointermove', (e) => {
       if (e.pointerType !== 'mouse') return;
       V.el.classList.remove('idle');
+      if (V.it?.k === 2 && !e.buttons) {
+        const r = $('#vStrip').getBoundingClientRect();
+        V.revealStrip(e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top - 12);
+      }
       if (onContent(e.clientX, e.clientY)) clearTimeout(V.idleT);
       else fadeLater();
     });
-    V.el.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') fadeLater(); });
+    V.el.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse') { V.revealStrip(false); fadeLater(); }
+    });
+    V.el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse') return;
+      clearTimeout(V.idleT);
+      V.revealStrip(false);
+      if (e.target.closest('video[controls]')) V.el.classList.remove('idle');
+    });
 
     // wheel zoom
     V.stage.addEventListener('wheel', (e) => {
@@ -3203,7 +3288,7 @@
   addEventListener('keydown', (e) => {
     const typing = isTyping(e.target);
     if (Viewer.open_) {
-      if (typing) return;
+      if (typing || (e.key === ' ' && e.target.id === 'vSettings')) return;
       const V = Viewer;
       if (V.mark?.key(e)) { e.preventDefault(); return; }
       switch (e.key) {
