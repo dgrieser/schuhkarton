@@ -524,6 +524,12 @@ body.has-scrubber .view { padding-right: 64px; }
   padding: 26px 10px 12px; background: linear-gradient(0deg, rgba(0, 0, 0, .7), transparent);
   overflow: hidden; transition: opacity .25s;
 }
+.viewer.video .v-strip { bottom: var(--strip-bottom, 76px); background: none; pointer-events: none; }
+.viewer.video:not(.idle, .marking) .v-strip:is(:not(.away), :has(:focus-visible)) button { pointer-events: auto; }
+.v-strip.away:not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
+@media (min-width: 721px) {
+  .viewer.video .v-approve-all { bottom: max(var(--video-controls), calc(var(--strip-bottom) + 70px)); }
+}
 .v-strip button { flex: none; width: 46px; height: 46px; padding: 0; border: 0; border-radius: 6px; overflow: hidden; opacity: .55; background: #222; transition: opacity .15s, transform .15s; }
 .v-strip button.on { opacity: 1; outline: 2px solid #fff; outline-offset: 1px; }
 .v-strip button:hover { opacity: 1; transform: translateY(-2px); }
@@ -1238,6 +1244,9 @@ body:not([data-role="admin"]):not([data-role="user"]) [data-need="user"] { displ
 .adm-target { margin-top: 10px; color: var(--muted); }
 .adm-menu { position: fixed; z-index: 160; min-width: 210px; padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); display: grid; color: var(--text); animation: adm-fade .12s ease; }
 .adm-menu button { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; border: 0; border-radius: 9px; background: none; text-align: left; white-space: nowrap; }
+.adm-menu[role=dialog] { width: min(280px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow-y: auto; }
+.adm-menu[role=dialog] label { display: grid; gap: 5px; padding: 8px; color: var(--muted); font-size: 13px; }
+.adm-menu[role=dialog] select { width: 100%; min-width: 0; min-height: 42px; padding: 8px; font-size: 16px; color: var(--text); background: var(--bg2); border: 1px solid var(--line); border-radius: 9px; }
 .adm-menu button:hover { background: var(--surface2); }
 .adm-menu button.danger { color: var(--danger); }
 .selbar .btn > span.s { display: none; }
@@ -1711,6 +1720,7 @@ body.selecting .view { padding-bottom: max(96px, calc(var(--selh, 0px) + 40px));
   .sheet-grip::after { content: ""; position: absolute; left: 50%; top: 8px; width: 44px; height: 5px; margin-left: -22px; border-radius: 3px; background: #666; }
   .vmenu { max-height: 92dvh; overflow-y: auto; overscroll-behavior: contain; }
   .adm-menu { left: 0; right: 0; bottom: 0; top: auto; min-width: 0; max-height: 85dvh; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px calc(10px + env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; border-bottom: 0; animation: sheet .2s var(--ease); }
+  .adm-menu[role=dialog] { width: auto; max-height: 85dvh; }
   .adm-menu button { height: 48px; font-size: 15px; }
   .pop.pw-pop { left: 0; right: 0; bottom: 0; top: auto; width: auto; overflow-y: auto; padding: 0 16px calc(16px + env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; border-bottom: 0; }
   body.selecting .view { padding-bottom: calc(var(--selh, 0px) + 24px); }
@@ -2381,12 +2391,6 @@ a.bg-n { color: var(--accent); text-decoration: none; }
   .vp-presets .i { display: none; }
 }
 
-.v-quality {
-  position: absolute; z-index: 3; right: 12px; bottom: 60px; padding: 6px 8px; width: auto; min-height: 36px;
-  color: #fff; background: #101113d9; border: 1px solid #ffffff47; border-radius: 12px; font-size: 13px;
-}
-.v-preset { left: 12px; right: auto; }
-.v-media:has(.v-preset) .v-quality { max-width: calc(50% - 16px); text-overflow: ellipsis; }
 .vp [data-choice] { margin: 14px 0; }
 .vp [data-fallback-row] { margin: 14px 0; }
 .vp [data-fallback-row] p { margin: 0 0 4px; }
@@ -2396,7 +2400,6 @@ a.bg-n { color: var(--accent); text-decoration: none; }
 @container (max-width: 610px) {
   .vp-presets:has([data-custom][hidden]) [data-adaptive] { grid-column: 1 / -1; }
 }
-.viewer.idle .v-quality:not(:focus), .viewer.marking .v-quality { opacity: 0; pointer-events: none; }
 .vp :is([data-ceiling], [data-default], [data-fallback]) { width: auto; max-width: 100%; color: var(--text); background: var(--bg2); font-size: 16px; border: 1px solid var(--line); padding: 8px; border-radius: 9px; }
 .vp [data-levels] { font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 600; }
 .vp [data-ladder] p { margin: 8px 0 4px; }
