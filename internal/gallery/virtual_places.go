@@ -17,9 +17,11 @@ import (
 // A virtual place is a view over the original place names and coordinates.
 // Sources are physical names, never other groups (so rules cannot recurse).
 type VirtualPlace struct {
-	Name    string      `json:"name"`
-	Sources []string    `json:"sources,omitempty"`
-	Fence   *PlaceFence `json:"fence,omitempty"`
+	Name    string       `json:"name"`
+	Sources []string     `json:"sources,omitempty"`
+	Aliases []string     `json:"aliases,omitempty"`
+	Renamed bool         `json:"renamed,omitempty"` // preserve even a casing-only rename on reset
+	Fences  []PlaceFence `json:"fences,omitempty"`
 }
 
 type PlaceFence struct {
@@ -61,49 +63,130 @@ func virtualSource(it *Item) string {
 const virtualFile = "virtual-places.json"
 
 func (l *Library) loadVirtualPlaces() {
-	var rules []VirtualPlace
+	var stored []struct {
+		VirtualPlace
+		Fence *PlaceFence `json:"fence"` // v1.2.60 had one optional circle
+	}
 	b, err := os.ReadFile(filepath.Join(l.opt.CacheDir, virtualFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	if err == nil {
-		err = json.Unmarshal(b, &rules)
+		err = json.Unmarshal(b, &stored)
 	}
 	if err != nil {
 		l.logf("%s: %v", virtualFile, err)
 		return
 	}
+	rules := make([]VirtualPlace, 0, len(stored))
+	for _, v := range stored {
+		if v.Fence != nil {
+			v.Fences = append(v.Fences, *v.Fence)
+		}
+		rules = append(rules, v.VirtualPlace)
+	}
 	l.virtual.Store(&rules)
 }
 
-// SaveVirtualPlace replaces one rule. Reset removes just the rule, leaving
-// named photos and explicit memberships intact.
+// SaveVirtualPlace edits the additional matches. Former names belong to
+// the place itself and survive both ordinary edits and a reset.
 func (l *Library) SaveVirtualPlace(v VirtualPlace, reset bool) error {
 	v.Name = strings.TrimSpace(v.Name)
 	if v.Name == "" {
 		return errors.New("Ortsname fehlt")
 	}
-	v.Sources = slices.DeleteFunc(cleanNames(v.Sources), func(s string) bool { return placeKey(s) == placeKey(v.Name) })
-	if f := v.Fence; f != nil {
+	v.Fences = slices.Clone(v.Fences)
+	for _, f := range v.Fences {
 		if !(math.Abs(f.Lat) <= 90 && math.Abs(f.Lon) <= 180 && f.RadiusKM > 0 && f.RadiusKM <= 20040) {
 			return errors.New("Ungültiger GPS-Bereich")
 		}
-		cp := *f
-		v.Fence = &cp
 	}
 	l.opMu.Lock()
 	defer l.opMu.Unlock()
+	v.Renamed = false
+	var aliases []string
 	var rules []VirtualPlace
 	if cur := l.virtual.Load(); cur != nil {
 		for _, r := range *cur {
-			if placeKey(r.Name) != placeKey(v.Name) {
-				rules = append(rules, r)
+			if placeKey(r.Name) == placeKey(v.Name) {
+				aliases, v.Renamed = r.Aliases, r.Renamed
+				continue
+			}
+			if slices.ContainsFunc(r.Aliases, func(a string) bool { return placeKey(a) == placeKey(v.Name) }) {
+				return errors.New("Dieser Name gehört bereits zu einem anderen virtuellen Ort.")
+			}
+			rules = append(rules, r)
+		}
+	}
+	// A dialog opened before a merge must not discard the newly
+	// inherited circles or sources when saving the surviving place.
+	if !slices.Equal(v.Aliases, aliases) {
+		return errors.New("Ort wurde geändert. Bitte neu laden.")
+	}
+	v.Aliases = aliases
+	if reset {
+		v.Sources, v.Fences = nil, nil
+	}
+	if !reset || v.Renamed || len(v.Aliases) > 0 {
+		rules = append(rules, normalizePlace(v))
+	}
+	return l.writeVirtualPlaces(rules)
+}
+
+// The first spelling wins. A name already matched by an alias does not
+// also need a user-selectable source.
+func normalizePlace(v VirtualPlace) VirtualPlace {
+	names := cleanNames(append([]string{v.Name}, v.Aliases...))
+	v.Aliases = names[1:]
+	v.Sources = cleanNames(append(names, v.Sources...))[len(names):]
+	return v
+}
+
+// RenamePlaces moves one or more virtual places to a single name. Resolve
+// old names at read time so imports, history, trash and queued edits all
+// follow the same mapping. No individual files or overrides need rewriting.
+func (l *Library) RenamePlaces(from []string, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("Ortsname fehlt")
+	}
+	l.opMu.Lock()
+	defer l.opMu.Unlock()
+	g := l.PlaceGroups(l.Items())
+	selected := map[string]bool{}
+	v := VirtualPlace{Name: name, Renamed: true}
+	for _, old := range cleanNames(from) {
+		key := placeKey(old)
+		if placeKey(g.names[key]) != key {
+			return errors.New("Ort nicht mehr verfügbar. Bitte neu laden.")
+		}
+		selected[key] = true
+		v.Aliases = append(v.Aliases, g.names[key])
+	}
+	if len(selected) == 0 {
+		return errors.New("Ortsname fehlt")
+	}
+	if other := g.names[placeKey(name)]; other != "" && !selected[placeKey(other)] {
+		return errors.New("Dieser Name gehört bereits zu einem anderen virtuellen Ort.")
+	}
+	var rules []VirtualPlace
+	for _, r := range g.Rules {
+		if !selected[placeKey(r.Name)] {
+			rules = append(rules, r)
+			continue
+		}
+		v.Aliases = append(v.Aliases, r.Aliases...)
+		v.Sources = append(v.Sources, r.Sources...)
+		for _, f := range r.Fences {
+			if !slices.Contains(v.Fences, f) {
+				v.Fences = append(v.Fences, f)
 			}
 		}
 	}
-	if !reset {
-		rules = append(rules, v)
-	}
+	return l.writeVirtualPlaces(append(rules, normalizePlace(v)))
+}
+
+func (l *Library) writeVirtualPlaces(rules []VirtualPlace) error {
 	b, err := json.MarshalIndent(rules, "", " ")
 	if err != nil {
 		return err
@@ -121,13 +204,14 @@ func (l *Library) SaveVirtualPlace(v VirtualPlace, reset bool) error {
 // before anyone has configured its sources.
 type PlaceGroups struct {
 	Rules    []VirtualPlace
+	Aliases  map[string]string
 	names    map[string]string
 	bySource map[string][]string
 	fences   []VirtualPlace
 }
 
 func (l *Library) PlaceGroups(items []*Item) *PlaceGroups {
-	g := &PlaceGroups{names: map[string]string{}, bySource: map[string][]string{}}
+	g := &PlaceGroups{Aliases: map[string]string{}, names: map[string]string{}, bySource: map[string][]string{}}
 	add := func(name string) {
 		key := placeKey(name)
 		if key != "" && g.names[key] == "" {
@@ -139,11 +223,18 @@ func (l *Library) PlaceGroups(items []*Item) *PlaceGroups {
 		g.Rules = *rules
 		for _, v := range g.Rules {
 			add(v.Name)
+			// Include the preferred spelling for case-only renames.
+			g.Aliases[placeKey(v.Name)] = v.Name
+			for _, alias := range v.Aliases {
+				k := placeKey(alias)
+				g.names[k], g.Aliases[k] = v.Name, v.Name
+				g.bySource[k] = append(g.bySource[k], v.Name)
+			}
 			for _, s := range v.Sources {
 				k := placeKey(s)
 				g.bySource[k] = append(g.bySource[k], v.Name)
 			}
-			if v.Fence != nil {
+			if len(v.Fences) > 0 {
 				g.fences = append(g.fences, v)
 			}
 		}
@@ -180,9 +271,11 @@ func (g *PlaceGroups) Match(it *Item, gpsName string) []string {
 			add(s)
 		}
 		for _, v := range g.fences {
-			f := v.Fence
-			if geo.DistKm(f.Lat, f.Lon, it.Lat, it.Lon) <= f.RadiusKM {
-				add(v.Name)
+			for _, f := range v.Fences {
+				if geo.DistKm(f.Lat, f.Lon, it.Lat, it.Lon) <= f.RadiusKM {
+					add(v.Name)
+					break
+				}
 			}
 		}
 	}

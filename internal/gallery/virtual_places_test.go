@@ -1,6 +1,8 @@
 package gallery
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -40,7 +42,7 @@ func TestVirtualPlaces(t *testing.T) {
 		t.Error("missing virtual place")
 	}
 	count(1)
-	rule := VirtualPlace{Name: name, Sources: []string{"Hille", "Hüllhorst", "hille", "Fanø"}, Fence: &PlaceFence{55.401, 8.401, 1}}
+	rule := VirtualPlace{Name: name, Sources: []string{"Hille", "Hüllhorst", "hille", "Fanø"}, Fences: []PlaceFence{{55.401, 8.401, 1}}}
 	if err := l.SaveVirtualPlace(rule, false); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +68,7 @@ func TestVirtualPlaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	count(4)
-	if err := l.SaveVirtualPlace(VirtualPlace{Name: name, Fence: &PlaceFence{RadiusKM: -1}}, false); err == nil {
+	if err := l.SaveVirtualPlace(VirtualPlace{Name: name, Fences: []PlaceFence{{RadiusKM: -1}}}, false); err == nil {
 		t.Fatal("invalid radius")
 	}
 	if err := l.SaveVirtualPlace(rule, true); err != nil {
@@ -77,7 +79,7 @@ func TestVirtualPlaces(t *testing.T) {
 
 func TestPlaceGroupsOverlap(t *testing.T) {
 	l := &Library{}
-	l.virtual.Store(&[]VirtualPlace{{Name: "Fanø", Sources: []string{"Nordby"}, Fence: &PlaceFence{55.4, 8.4, 2}}, {Name: "Island", Sources: []string{"Fanø"}}})
+	l.virtual.Store(&[]VirtualPlace{{Name: "Fanø", Sources: []string{"Nordby"}, Fences: []PlaceFence{{55.4, 8.4, 2}}}, {Name: "Island", Sources: []string{"Fanø"}}})
 	it := &Item{Place: "Nordby", GPS: true, Lat: 55.4, Lon: 8.4, includedPlaces: []string{"Fanø"}}
 	g := l.PlaceGroups([]*Item{it})
 	if got := g.Match(it, "Fanø"); !slices.Equal(got, []string{"Fanø", "Island"}) {
@@ -137,4 +139,104 @@ func TestVirtualPlaceSourcesWithoutGPS(t *testing.T) {
 	if hits, _ := l.SearchGallery("place:Nordby", "", "en"); len(hits) != 0 {
 		t.Fatal("explicitly cleared place returned", hits)
 	}
+}
+
+func TestVirtualPlaceCaseOnlyRenameSurvivesReset(t *testing.T) {
+	l := geoLib(t, geo.LevelTown, "x/Ort=fanø.jpg")
+	if err := l.RenamePlaces([]string{"fanø"}, "Fanø"); err != nil {
+		t.Fatal(err)
+	}
+	v := VirtualPlace{Name: "Fanø", Sources: []string{"Nordby"}}
+	if err := l.SaveVirtualPlace(v, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SaveVirtualPlace(v, true); err != nil {
+		t.Fatal(err)
+	}
+	l.virtual.Store(nil)
+	l.loadVirtualPlaces()
+	if places := l.Places(); len(places) != 1 || places[0].Name != "Fanø" || places[0].Count != 1 {
+		t.Fatal(places)
+	}
+}
+
+func TestRenameAndMergeVirtualPlaces(t *testing.T) {
+	l := geoLib(t, geo.LevelTown, "2024/10 Oktober Fanø/a.jpg", "x/pin.jpg", "x/City=Nordby.jpg")
+	pin := byRel(l, "x/pin.jpg")
+	pins := []string{"Rindby", "Nordby"}
+	if _, err := l.EditItems([]string{pin.ID}, Edit{IncludedPlaces: &pins}); err != nil {
+		t.Fatal(err)
+	}
+	// Upgrade an existing circle, then combine with another and an automatic place.
+	old := `[{"name":"Rindby","sources":["West"],"fence":{"lat":55.4,"lon":8.4,"radiusKm":1}}]`
+	if err := os.WriteFile(filepath.Join(l.opt.CacheDir, virtualFile), []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l.loadVirtualPlaces()
+	if err := l.SaveVirtualPlace(VirtualPlace{Name: "Nordby", Sources: []string{"East", "Rindby"}, Fences: []PlaceFence{{55.5, 8.4, 1}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	rename := func(name string, old ...string) {
+		t.Helper()
+		if err := l.RenamePlaces(old, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.RenamePlaces([]string{"Fanø"}, "Nordby"); err == nil {
+		t.Fatal("rename silently merged two groups")
+	}
+	rename("Island", "Fanø")
+	rename("Island", "Island", "Nordby", "Rindby")
+	rename("Fanø", "Island")
+	l.virtual.Store(nil)
+	l.loadVirtualPlaces()
+	if places := l.Places(); len(places) != 1 || places[0].Name != "Fanø" || places[0].Count != 3 {
+		t.Fatal(places)
+	}
+	if hits, _ := l.SearchGallery("place:Island", "", "en"); len(hits) != 3 {
+		t.Errorf("search by alias: %d hits", len(hits))
+	}
+	if hits := l.Search("place:Island", "", "en"); len(hits) != 0 {
+		t.Errorf("alias changed automatic filing: %d hits", len(hits))
+	}
+	if !slices.Equal(pin.IncludedPlaces(), pins) {
+		t.Fatal("changed the original assignments")
+	}
+	g := l.PlaceGroups(l.Items())
+	check := func(item *Item, want ...string) {
+		t.Helper()
+		if got := g.Match(item, ""); !slices.Equal(got, want) {
+			t.Fatalf("%+v got %v want %v", item, got, want)
+		}
+	}
+	for _, name := range []string{"East", "West", "rindby", "NORDby", "Island", "Fanø"} {
+		check(&Item{Place: name}, "Fanø")
+	}
+	check(&Item{GPS: true, Lat: 55.4, Lon: 8.4}, "Fanø")
+	check(&Item{GPS: true, Lat: 55.5, Lon: 8.4}, "Fanø")
+	check(&Item{GPS: true, Lat: 55.45, Lon: 8.4})
+	check(&Item{Rel: "new/Ort=Rindby.jpg"}, "Fanø")
+	if err := l.RenamePlaces([]string{"Island", "Fanø"}, "Island"); err == nil {
+		t.Fatal("accepted stale selection")
+	}
+	if err := l.SaveVirtualPlace(VirtualPlace{Name: "Nordby"}, false); err == nil {
+		t.Fatal("recreated alias")
+	}
+	if err := l.SaveVirtualPlace(VirtualPlace{Name: "Fanø"}, false); err == nil {
+		t.Fatal("stale edit could overwrite merged circles")
+	}
+	updated := VirtualPlace{Name: "Fanø", Aliases: g.Rules[0].Aliases, Sources: []string{"Harbor"}}
+	if err := l.SaveVirtualPlace(updated, false); err != nil {
+		t.Fatal(err)
+	}
+	g = l.PlaceGroups(l.Items())
+	check(&Item{Place: "Harbor"}, "Fanø")
+	check(pin, "Fanø")
+	if err := l.SaveVirtualPlace(updated, true); err != nil {
+		t.Fatal(err)
+	}
+	g = l.PlaceGroups(l.Items())
+	check(&Item{Place: "Harbor"})
+	check(pin, "Fanø")
+	check(&Item{Rel: "new/Ort=Rindby.jpg"}, "Fanø")
 }

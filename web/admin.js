@@ -317,7 +317,8 @@
       setPos(lat, lon, true);
     };
     coords.onchange = readCoords;
-    const pins = new Set(d?.includedPlaces || []);
+    const initialPins = new Set((d?.includedPlaces || []).map(SK.canonicalPlace));
+    const pins = new Set(initialPins);
     const drawPins = () => {
       if (!single || review) return;
       const box = $('.vp-pins', f);
@@ -472,7 +473,7 @@
         review.save(body);
         return;
       }
-      if (single && (pins.size !== (d.includedPlaces || []).length || d.includedPlaces?.some((s) => !pins.has(s)))) body.includedPlaces = [...pins];
+      if (single && (pins.size !== initialPins.size || [...initialPins].some((s) => !pins.has(s)))) body.includedPlaces = [...pins];
       body.ids = ids;
       if (single ? $$('input', taken).some((field) => field.value) : dmode === 'set') {
         const value = dateUI.getPair(taken);

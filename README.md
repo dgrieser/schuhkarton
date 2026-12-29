@@ -755,7 +755,7 @@ place on a photo or video without GPS appears automatically. This includes
 imports, place folders, metadata and manual edits. With no other place,
 a filename tag like `20241024_Ort=Fanø.jpg` or `City=Nordby.jpg` also
 works for grouping. Select known
-places, draw a circle by picking its center and setting a radius in km,
+places, add GPS circles by picking a center and radius in km for each,
 or combine both. For example, add Rindby and Nordby to Fanø. The group
 includes photos and videos with a matching place name or a matching GPS
 lookup, plus those inside the circle. Each item counts once. Names match
@@ -765,9 +765,16 @@ expand through other groups.
 Use *Anzeigen* to see the result, or find the group under *Orte* and
 in search with `ort:Fanø`. A single photo can also be added under
 *Bearbeiten → Datum, Ort, Text … → In virtuellen Ort aufnehmen …*. Remove
-that assignment with the × beside its name. *Zurücksetzen* clears the
-group's extra names and circle. Same-name matches and individual assignments
-remain. Grouping leaves files, coordinates and filing rules alone.
+that assignment with the × beside its name.
+
+Open a virtual place and choose *Umbenennen* to give it a new name. To
+combine places, choose *Zusammenführen*, select at least two places, pick
+the name to keep and confirm. Merging keeps every GPS circle, source and
+individual assignment. A merge cannot be undone. Former names become
+aliases, so links and future imports still reach the surviving place.
+*Zurücksetzen* clears extra sources and GPS circles. Aliases, same-name
+matches and individual assignments remain. Grouping leaves files,
+coordinates and filing rules alone.
 
 ## Place names (optional)
 
