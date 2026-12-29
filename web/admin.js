@@ -180,6 +180,12 @@
     else SK.rerender();
   }
 
+  const recentKey = () => 'recent-places-' + (S.me?.name || '');
+  SK.ui.recentPlaces = () => SK.store.get(recentKey(), []);
+  SK.ui.rememberPlace = (name) => {
+    if (name) SK.store.set(recentKey(), [name, ...SK.ui.recentPlaces().filter((p) => p !== name)].slice(0, 8));
+  };
+
   // A quick round uses the same place and GPS controls, but queues the edit
   // through its own history/undo flow. Open from the index without an item fetch.
   SK.ui.editPlace = (c, save) => editDialog([c.id], { c, save });
@@ -222,7 +228,10 @@
         <div class="adm-row2"><input id="admPlace" name="place" list="admPlaces" value="${esc(d?.place || '')}" ${bulkHint}>${clearBox('place')}</div>
         ${review ? `<small class="muted">${esc(t('Als Ortsname sichtbar. Für eine genaue Position auf die Karte tippen.'))}</small>` : ''}
         <button type="button" class="link adm-usepos" hidden></button>
-        <datalist id="admPlaces"></datalist></div>
+        <datalist id="admPlaces"></datalist>
+        ${single ? `<select name="virtual" hidden aria-label="${esc(t('Virtueller Ort'))}"></select>
+          <div class="vp-pins"></div>` : ''}
+      </div>
       ${review ? '' : `<div class="adm-f"><span class="lbl">${esc(t('Kategorie'))}${badge('category')}</span>
         <div class="adm-row2"><input name="category" list="admCats" value="${esc(d?.category || '')}" ${bulkHint}>${clearBox('category')}</div>
         <datalist id="admCats">${catList}</datalist></div>`}
@@ -308,6 +317,14 @@
       setPos(lat, lon, true);
     };
     coords.onchange = readCoords;
+    const pins = new Set(d?.includedPlaces || []);
+    const drawPins = () => {
+      if (!single || review) return;
+      const box = $('.vp-pins', f);
+      box.innerHTML = [...pins].map((s) => `<button type="button" class="chip on" data-pin="${esc(s)}">${esc(s)}${icon('x')}</button>`).join('');
+      for (const b of $$('[data-pin]', box)) b.onclick = () => { pins.delete(b.dataset.pin); drawPins(); };
+    };
+    drawPins();
     const placeAt = (name) => places.find((p) => p.name.toLowerCase() === String(name).trim().toLowerCase() && (p.lat || p.lon));
     const usePos = $('.adm-usepos', f);
     const offerPos = () => {
@@ -321,8 +338,21 @@
     f.place.addEventListener('input', offerPos);
     placesRequest.then((rows) => {
       if (!f.isConnected) return;
-      places = rows || [];
-      $('#admPlaces', f).innerHTML = places.map((p) => `<option value="${esc(p.name)}">`).join('');
+      places = (rows || []).sort((a, b) => Number(!!b.virtual) - Number(!!a.virtual));
+      $('#admPlaces', f).innerHTML = places.map((p) => `<option value="${esc(p.name)}">${p.virtual ? esc(t('Virtueller Ort')) : ''}</option>`).join('');
+      const groups = places.filter((p) => p.virtual);
+      if (single && groups.length) {
+        const label = review ? t('Virtuellen Ort wählen …') : t('In virtuellen Ort aufnehmen …');
+        f.virtual.hidden = false;
+        f.virtual.innerHTML = `<option value="">${esc(label)}</option>` + groups.map((p) => `<option>${esc(p.name)}</option>`).join('');
+        f.virtual.onchange = () => {
+          const s = f.virtual.value;
+          if (!s) return;
+          if (review) { f.place.value = s; offerPos(); }
+          else { pins.add(s); drawPins(); }
+          f.virtual.value = '';
+        };
+      }
       offerPos();
       const p = placeAt(f.place.value || review?.c.place || '');
       if (p && map && !mapMoved && gps === undefined && !d?.gps) map.setView([p.lat, p.lon], 11);
@@ -367,6 +397,14 @@
       const list = $('.adm-geo-list', f);
       let found = [], timer = 0, req = 0;
       const pick = (p) => {
+        if (p.virtual) {
+          f.place.value = p.name;
+          offerPos();
+          list.innerHTML = '';
+          found = [];
+          gq.value = p.name;
+          return;
+        }
         setPos(p.lat, p.lon, false, p.name);
         if (map) map.setView([p.lat, p.lon], Math.max(map.getZoom(), p.detail ? 16 : 13));
         list.innerHTML = '';
@@ -381,9 +419,17 @@
         const q = gq.value.trim();
         const n = ++req;
         if (!f.isConnected || q.length < 2) { list.innerHTML = ''; found = []; return; }
-        const r = await api(`/api/admin/geo/search?q=${encodeURIComponent(q)}`).catch((e) => ({ places: [], error: e.message }));
+        const [r, local] = await Promise.all([
+          api(`/api/admin/geo/search?q=${encodeURIComponent(q)}`).catch((e) => ({ places: [], error: e.message })),
+          placesRequest,
+        ]);
         if (n !== req) return;
-        found = r.places || [];
+        const virtual = review ? (local || []).filter((p) => p.virtual && p.name.toLowerCase().includes(q.toLowerCase()))
+          .map((p) => ({ ...p, detail: t('Virtueller Ort') })) : [];
+        // Exact matches first. Stable sorting keeps virtual places ahead of
+        // physical towns with the same name when Enter picks the first row.
+        const exact = (p) => Number(p.name.toLowerCase() === q.toLowerCase());
+        found = [...virtual, ...(r.places || [])].sort((a, b) => exact(b) - exact(a));
         list.innerHTML = found.length ? found.map((p, i) => `<button type="button" data-gi="${i}">${esc(p.name)}<small>${esc(p.detail || [p.country, p.pop ? t('{n} Einwohner', { n: num(p.pop) }) : ''].filter(Boolean).join(' · '))}</small></button>`).join('')
           : `<span class="muted small">${esc(r.error ? t(r.error) : t('Nichts gefunden'))}</span>`;
       };
@@ -413,7 +459,8 @@
       if (gps === null) body.clearGps = true;
       else if (gps) { body.lat = gps.lat; body.lon = gps.lon; }
       if (review) {
-        const name = f.place.value.trim();
+        const entered = f.place.value.trim();
+        const name = places.find((p) => p.virtual && p.name.toLowerCase() === entered.toLowerCase())?.name || entered;
         if (!name && !gps) {
           f.place.setCustomValidity(t('Ort eingeben oder Position wählen'));
           f.place.reportValidity();
@@ -425,6 +472,7 @@
         review.save(body);
         return;
       }
+      if (single && (pins.size !== (d.includedPlaces || []).length || d.includedPlaces?.some((s) => !pins.has(s)))) body.includedPlaces = [...pins];
       body.ids = ids;
       if (single ? $$('input', taken).some((field) => field.value) : dmode === 'set') {
         const value = dateUI.getPair(taken);
@@ -452,6 +500,7 @@
       showEdit(ids, body);
       const r = await call('/api/admin/edit', body);
       if (!r) { refreshAfter(); return; } // the old values come back
+      SK.ui.rememberPlace(body.place);
       let msg = single ? t('Gespeichert') : t('{n} Elemente geändert', { n: num(r.changed) });
       if (r.moved) msg += ` · ${t('nach den Regeln einsortiert')}`;
       else if (r.queued) msg += ` · ${t('{n} werden im Hintergrund einsortiert', { n: num(r.queued) })}`;
@@ -1073,7 +1122,7 @@
     hide: 'eye-off', show: 'eye', note: 'text', mark: 'mark', unmarkall: 'unmark', binclear: 'x', fav: 'heart', ai: 'spark', ocr: 'file', speech: 'spark' };
   // a real time as the wall clock, which the date helpers show (they read UTC)
   const realLocal = (ts) => ts - new Date(ts * 1000).getTimezoneOffset() * 60;
-  const FIELD = { taken: 'Datum', place: 'Ort', category: 'Kategorie', desc: 'Text', gps: 'Position' };
+  const FIELD = { includedPlaces: 'Virtuelle Orte', taken: 'Datum', place: 'Ort', category: 'Kategorie', desc: 'Text', gps: 'Position' };
   // what happened, in words
   const changeText = (c) => {
     const i = c.info || {}, n = c.items?.length || c.names?.length || i.n || 0;

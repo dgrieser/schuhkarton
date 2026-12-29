@@ -275,6 +275,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 }
 
 type compactItem struct {
+	VP     []string `json:"vp,omitempty"`
 	ID     string   `json:"id"`
 	K      uint8    `json:"k"`
 	T      int64    `json:"t"`
@@ -344,6 +345,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) buildItems(user string, version int64) any {
 	items := s.lib.Items()
+	groups := s.lib.PlaceGroups(items)
 	approvalOf := s.lib.FaceApprovals()
 	out := make([]compactItem, 0, len(items))
 	for _, it := range items {
@@ -351,7 +353,7 @@ func (s *Server) buildItems(user string, version int64) any {
 			continue
 		}
 		c := compactItem{ID: it.ID, K: uint8(it.Kind), T: it.Taken, A: round(it.Aspect, 3), V: it.Key()[:8],
-			P: it.Place, Al: s.lib.AlbumOf(it), C: it.Category, D: round(it.Duration, 1),
+			VP: groups.Match(it, s.lib.GeoPlace(it)), P: it.Place, Al: s.lib.AlbumOf(it), C: it.Category, D: round(it.Duration, 1),
 			F: s.lib.IsFav(user, it), X: it.Desc != "", Approx: gallery.ApproxDate(it.TakenSrc),
 			Doc: s.lib.IsDocument(it), Notes: s.lib.NoteCount(it)}
 		if it.GPS {
@@ -445,8 +447,9 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 		"duration": it.Duration, "codec": it.Codec, "ext": ext,
 		"desc": it.Desc, "keywords": it.Keywords, "place": it.Place, "category": it.Category,
 		"live": it.LiveVideo, "fav": s.lib.IsFav(userName(r), it), "faces": faces, "v": it.Key()[:8],
-		"events":  s.lib.EventLinks(it.ID),
-		"facesOK": itemOK, "facesMine": whole, "faceRedo": redo,
+		"includedPlaces": it.IncludedPlaces(),
+		"events":         s.lib.EventLinks(it.ID),
+		"facesOK":        itemOK, "facesMine": whole, "faceRedo": redo,
 	}
 	if ed := s.lib.EditedFields(it); len(ed) > 0 {
 		res["edited"] = ed

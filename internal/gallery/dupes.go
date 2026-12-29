@@ -1863,7 +1863,9 @@ func (l *Library) mergeInto(keep *Item, rem []*Item, by string, res *EditResult)
 	// place, category, text, position, camera date
 	var e Edit
 	e.By = by
+	included := keep.IncludedPlaces()
 	for _, it := range rem {
+		included = append(included, it.includedPlaces...)
 		if keep.Place == "" && it.Place != "" && e.Place == nil {
 			v := it.Place
 			e.Place = &v
@@ -1884,7 +1886,10 @@ func (l *Library) mergeInto(keep *Item, rem []*Item, by string, res *EditResult)
 			e.Taken = &v
 		}
 	}
-	if e.Place != nil || e.Category != nil || e.Desc != nil || e.GPS != nil || e.Taken != nil {
+	if names := cleanNames(included); !slices.Equal(names, keep.includedPlaces) {
+		e.IncludedPlaces = &names
+	}
+	if e.IncludedPlaces != nil || e.Place != nil || e.Category != nil || e.Desc != nil || e.GPS != nil || e.Taken != nil {
 		if er, err := l.EditItems([]string{keep.ID}, e); err != nil {
 			res.warn("Angaben übernehmen: %v", err)
 		} else {

@@ -244,7 +244,9 @@ type Item struct {
 	dateBaseSrc  string
 	dateYearOnly bool
 	// placeFolder: the place is the folder's name (not metadata, not an edit)
-	placeFolder bool
+	placeFolder    bool
+	placeCleared   bool
+	includedPlaces []string
 }
 
 // Key identifies the cached derivatives of this exact file version.
@@ -453,6 +455,7 @@ type Library struct {
 	aiSoon        atomic.Bool  // descriptions start again shortly (video.go)
 	offline       atomic.Value // []string: library folders the last scan could not read
 	rootDev       rootDevices  // device each library folder had its files on
+	virtual       atomic.Pointer[[]VirtualPlace]
 	editGen       atomic.Int64 // counts metadata edits, so plans notice them
 	closing       atomic.Bool  // Close has begun: no new filing runs
 	// rulesChunkHook runs before each chunk of a filing run (tests only)
@@ -618,6 +621,7 @@ func Open(opt Options) (*Library, error) {
 		l.tiers.back = make(chan [2]string, 32)
 	}
 	l.loadEdits()
+	l.loadVirtualPlaces()
 	if err := l.SetRules(opt.Rules); err != nil {
 		l.logf("Regeln ausgeschaltet: %v", err)
 	}
@@ -1410,7 +1414,7 @@ func writeFileAtomic(path string, b []byte) error {
 	// the entire multi-megabyte index to compress and reach the SD card.
 	mu := &diskMu
 	switch filepath.Base(path) {
-	case "events.json", "edits.json", "favorites.json", "notes.json", "trash.json":
+	case virtualFile, "events.json", "edits.json", "favorites.json", "notes.json", "trash.json":
 		mu = &interactiveDiskMu
 	}
 	mu.Lock()

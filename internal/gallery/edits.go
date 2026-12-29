@@ -24,16 +24,17 @@ import (
 // folder names, also after rescans. With Options.WriteFiles the same values
 // are written into the file as well, so they travel with the photo.
 type Override struct {
-	Taken    *int64       `json:"taken,omitempty"` // wall clock stored as UTC, like Item.Taken
-	Place    *string      `json:"place,omitempty"`
-	Category *string      `json:"category,omitempty"`
-	Desc     *string      `json:"desc,omitempty"`
-	GPS      *GPSEdit     `json:"gps,omitempty"`
-	Turn     *pendingTurn `json:"pendingTurn,omitempty"`
-	Rot      int          `json:"rot,omitempty"`  // clockwise rotation not written into the file
-	Crop     *Crop        `json:"crop,omitempty"` // the part shown, after the rotation (crop.go)
-	At       int64        `json:"at"`
-	By       string       `json:"by,omitempty"`
+	IncludedPlaces []string     `json:"includedPlaces,omitempty"`
+	Taken          *int64       `json:"taken,omitempty"` // wall clock stored as UTC, like Item.Taken
+	Place          *string      `json:"place,omitempty"`
+	Category       *string      `json:"category,omitempty"`
+	Desc           *string      `json:"desc,omitempty"`
+	GPS            *GPSEdit     `json:"gps,omitempty"`
+	Turn           *pendingTurn `json:"pendingTurn,omitempty"`
+	Rot            int          `json:"rot,omitempty"`  // clockwise rotation not written into the file
+	Crop           *Crop        `json:"crop,omitempty"` // the part shown, after the rotation (crop.go)
+	At             int64        `json:"at"`
+	By             string       `json:"by,omitempty"`
 }
 
 // GPSEdit sets or removes a position.
@@ -45,13 +46,14 @@ type GPSEdit struct {
 
 // Edit is one admin change for one or more items; nil fields stay as they are.
 type Edit struct {
-	Taken    *int64   `json:"taken,omitempty"` // exact capture time (wall clock as UTC)
-	Shift    int64    `json:"shift,omitempty"` // or: move each capture time by this many seconds
-	Place    *string  `json:"place,omitempty"`
-	Category *string  `json:"category,omitempty"`
-	Desc     *string  `json:"desc,omitempty"`
-	GPS      *GPSEdit `json:"gps,omitempty"`
-	By       string   `json:"-"` // account name, for the record
+	IncludedPlaces *[]string `json:"includedPlaces,omitempty"`
+	Taken          *int64    `json:"taken,omitempty"` // exact capture time (wall clock as UTC)
+	Shift          int64     `json:"shift,omitempty"` // or: move each capture time by this many seconds
+	Place          *string   `json:"place,omitempty"`
+	Category       *string   `json:"category,omitempty"`
+	Desc           *string   `json:"desc,omitempty"`
+	GPS            *GPSEdit  `json:"gps,omitempty"`
+	By             string    `json:"-"` // account name, for the record
 	// Record keeps the change in the history with this description, together
 	// with the values before (taken while the change is made).
 	Record map[string]any `json:"-"`
@@ -154,8 +156,10 @@ func (l *Library) applyOverride(it *Item) {
 	if l.edits != nil {
 		o = l.override(it)
 	}
+	it.placeCleared, it.includedPlaces = false, nil
 	rot, crop := 0, Crop{}
 	if o != nil {
+		it.placeCleared, it.includedPlaces = o.Place != nil && *o.Place == "", o.IncludedPlaces
 		if o.Taken != nil {
 			it.Taken, it.TakenSrc = *o.Taken, "edit"
 		}
@@ -216,6 +220,7 @@ func (l *Library) EditedFields(it *Item) []string {
 	}
 	add(o.Taken != nil, "taken")
 	add(o.Place != nil, "place")
+	add(len(o.IncludedPlaces) > 0, "includedPlaces")
 	add(o.Category != nil, "category")
 	add(o.Desc != nil, "desc")
 	add(o.GPS != nil, "gps")
@@ -253,7 +258,7 @@ func (l *Library) withLive(ids []string) (items []*Item, companion map[string]bo
 // change is kept as an override and, with WriteFiles, written into the files.
 func (l *Library) EditItems(ids []string, e Edit) (EditResult, error) {
 	var res EditResult
-	if e.Taken == nil && e.Shift == 0 && e.Place == nil && e.Category == nil && e.Desc == nil && e.GPS == nil && len(e.Unset) == 0 {
+	if e.IncludedPlaces == nil && e.Taken == nil && e.Shift == 0 && e.Place == nil && e.Category == nil && e.Desc == nil && e.GPS == nil && len(e.Unset) == 0 {
 		return res, errors.New("nichts zu ändern")
 	}
 	if e.GPS != nil && !e.GPS.Clear && (math.Abs(e.GPS.Lat) > 90 || math.Abs(e.GPS.Lon) > 180) {
@@ -347,6 +352,9 @@ func (l *Library) EditItems(ids []string, e Edit) (EditResult, error) {
 		if tk != 0 {
 			o.Taken = &tk
 		}
+		if e.IncludedPlaces != nil {
+			o.IncludedPlaces = cleanNames(*e.IncludedPlaces)
+		}
 		if place != nil {
 			o.Place = place
 		}
@@ -388,7 +396,7 @@ func (l *Library) EditItems(ids []string, e Edit) (EditResult, error) {
 	}
 
 	// write into the files, a few at a time
-	if l.opt.WriteFiles {
+	if l.opt.WriteFiles && slices.ContainsFunc(jobs, func(j job) bool { return len(j.args) > 0 }) {
 		if l.opt.ExifTool == "" {
 			res.warn("exiftool fehlt: Änderungen nur in Schuhkarton gespeichert")
 		} else {

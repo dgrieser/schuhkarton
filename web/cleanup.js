@@ -36,6 +36,8 @@
   const faceTitles = { name: 'Gesichter ohne Namen', approve: 'Nicht bestätigte Gesichter' };
   const faceRounds = SK.Quick.list.filter((q) => q.route);
   const TABS = [['dupes', 'duplikate', 'Duplikate', 'dupes'], ...Object.entries(KIND).map(([k, d]) => [k, d.route, d.title, d.icon])];
+  const virtualHint = 'Orte und GPS-Bereiche zusammenfassen, ohne die Originaldaten zu ändern';
+  TABS.push(['virtual', 'virtuelleorte', 'Virtuelle Orte', 'pin']);
   const speechOn = () => S.config?.speech === 'on';
   const speechHint = 'Videos und Live Photos filtern und die Auswahl neu anhören';
   TABS.push(['speech', 'sprachepruefen', 'Spracherkennung', 'text', speechOn]);
@@ -164,6 +166,7 @@
         ${checkLine(st)}
         <div class="cl-cards">${card('dupes', 'duplikate', 'Duplikate', 'dupes', 'Pro Gruppe die beste Kopie auswählen')}
         ${Object.entries(KIND).map(([k, d]) => card(k, d.route, d.title, d.icon, st && k === 'small' ? t('Fotos unter {w} × {h} Pixeln, meist Vorschaubilder: löschen oder behalten', { w: st.smallW, h: st.smallH }) : d.hint)).join('')}
+        <div class="cl-card"><a class="cl-card-main" href="#/virtuelleorte">${icon('pin')}<span class="qk-text"><b>${esc(t('Virtuelle Orte'))}</b><small>${esc(t(virtualHint))}</small></span><em></em>${icon('right')}</a></div>
         ${geoOn() ? `<div class="cl-card"><a class="cl-card-main" href="#/ortegps">${icon('pin')}<span class="qk-text"><b>${esc(t('Orte aus GPS'))}</b><small>${esc(t('Ortsnamen aus der GPS-Position übernehmen, vor allem für Fotos ohne Ort'))}</small></span>
           <em class="qk-n"></em>${icon('right')}</a></div>` : ''}
         ${speechOn() ? card('speech', 'sprachepruefen', 'Spracherkennung', 'text', speechHint) : ''}
@@ -688,7 +691,7 @@
   const proposals = (kind, c) => kind === 'dates' && c.hints?.length
     ? c.hints.map((h) => ({ source: h.source, year: h.year ? String(h.year) : yearOf(h.taken ? h : c) }))
     : [{ source: kind === 'dates' ? (c.stamp ? 'stamp' : 'near') : c.from, year: yearOf(c) }];
-  const placesOf = (c) => [c.place, c.alt].filter(Boolean);
+  const placesOf = (c) => [c.place, c.alt, ...(itemOf(c)?.vp || [])].filter(Boolean);
   const sourceNames = { ...dateSources, stamp: 'Datumsstempel', near: 'Nachbarfotos', mtime: 'Änderungsdatum' };
   const sourceName = (key) => t(sourceNames[key] || 'Unbekannt');
   function reviewFilters(kind, items, saved) {
@@ -723,7 +726,7 @@
     return (c) => byPerson(c) && proposals(kind, c).some((h) => (!source || h.source === source) && (!year || h.year === year))
       && (!base || (c.baseSrc || 'unknown') === base)
       && (!place || placesOf(c).includes(place))
-      && (!needle || [c.root, c.album, c.name, c.place, c.alt].some((s) => s?.toLowerCase().includes(needle)));
+      && (!needle || [c.root, c.album, c.name, ...placesOf(c)].some((s) => s?.toLowerCase().includes(needle)));
   }
 
   for (const [kind, d] of Object.entries(KIND)) {
@@ -825,7 +828,7 @@
       : `<label>${t(title)}<input type="number" class="filter-in" name="${name}" min="0" inputmode="numeric"></label>`;
     const models = new Set(items.flatMap(speechModels));
     if (saved.model) models.add(saved.model);
-    const places = [...new Set(items.map((c) => itemOf(c)?.p).filter(Boolean))].sort((a, b) => a.localeCompare(b, SK.LANG));
+    const places = [...new Set(items.flatMap((c) => SK.placeNames(itemOf(c) || {})))].sort((a, b) => a.localeCompare(b, SK.LANG));
     return `<form class="cl-filters sp-filters">
       ${peopleField()}
       <label>${t('Ort')}<input type="search" class="filter-in" name="place" list="sp-places" autocomplete="off" placeholder="${t('Alle')}">
@@ -852,7 +855,7 @@
     if (end) end.setDate(end.getDate() + 1);
     return (c) => {
       const it = itemOf(c);
-      if (!it || !byPerson(c) || !lower(it.p).includes(place)) return false;
+      if (!it || !byPerson(c) || place && !SK.placeNames(it).some((name) => lower(name).includes(place))) return false;
       if (f.kind && (it.k === 2 ? 'video' : 'live') !== f.kind) return false;
       if (f.state && c.state !== f.state || f.model && !speechModels(c).includes(f.model)) return false;
       if (f.from || f.to) {
@@ -984,6 +987,120 @@
   };
 
   // ---------------------------------------------------------------------------
+  // Manual, unlocated cities are already groups. Only additional rules
+  // need saving. Clearing a rule leaves individual assignments in place.
+  SK.VIEWS.virtuelleorte = async (view) => {
+    const title = t('Virtuelle Orte');
+    if (!admin()) { onlyAdmins(view, 'Virtuelle Orte'); return; }
+    view.innerHTML = tabs('virtual') + SK.loading();
+    const data = await api('/api/admin/virtual-places');
+    if (SK.route().view !== 'virtuelleorte') return;
+    const groups = data.places.filter((p) => p.virtual);
+    const rules = new Map((data.rules || []).map((r) => [r.name, r]));
+    const create = t('Neuer virtueller Ort');
+    view.innerHTML = `${tabs('virtual')}
+      <div class="head"><div><h1>${esc(title)}</h1><div class="sub">${esc(t(virtualHint))}</div></div></div>
+      <div class="vp-tools"><input type="search" class="filter-in" placeholder="${esc(t('Ort filtern …'))}">
+        <button type="button" class="btn primary">${icon('plus')}${esc(create)}</button></div>
+      <p class="cl-note">${icon('info')}${esc(t('Ortsnamen ohne GPS erscheinen hier automatisch, auch aus Importen. Gleichnamige Orte zählen immer dazu.'))}</p>
+      <div class="cl-cards vp-list"></div>`;
+    const list = $('.vp-list', view), filter = $('.vp-tools input', view);
+    const draw = () => {
+      const q = filter.value.trim().toLowerCase();
+      list.innerHTML = groups.map((p, i) => {
+        const rule = rules.get(p.name), sources = rule?.sources || [];
+        if (![p.name, ...sources].some((s) => s.toLowerCase().includes(q))) return '';
+        const details = [num(p.count), ...sources, rule?.fence && `${num(rule.fence.radiusKm)} km`].filter(Boolean);
+        return `<div class="cl-card vp-row"><button type="button" class="cl-card-main" data-group="${i}">${icon('edit')}
+          <span class="qk-text"><b>${esc(p.name)}</b><small>${esc(details.join(' · '))}</small></span></button>
+          ${p.count ? `<a class="btn" href="#/ort/${encodeURIComponent(p.name)}">${esc(t('Anzeigen'))}${icon('right')}</a>` : ''}</div>`;
+      }).join('') || `<p class="muted">${esc(t('Keine Orte.'))}</p>`;
+      for (const b of $$('[data-group]', list)) b.onclick = () => edit(groups[+b.dataset.group].name);
+    };
+    const edit = (name = '') => {
+      const rule = rules.get(name), fence = rule?.fence;
+      const selected = new Set(rule?.sources || []);
+      const known = [...new Set([...selected, ...(data.sources || [])])].filter((s) => s.toLowerCase() !== name.toLowerCase());
+      const dlg = ui.dialog(name || create, `<form class="adm-form vp-form">
+        ${name ? '' : `<label class="adm-f"><span class="lbl">${esc(t('Name'))}</span><input name="city" required></label>`}
+        <div class="adm-f"><label class="lbl" for="vp-filter">${esc(t('Bekannte Orte'))}</label>
+          <input id="vp-filter" type="search" placeholder="${esc(t('Ort filtern …'))}">
+          <div class="vp-sources">${known.map((s, i) => `<label><input type="checkbox" value="${i}" ${selected.has(s) ? 'checked' : ''}>${esc(s)}</label>`).join('') || esc(t('Keine Orte.'))}</div></div>
+        <label class="vp-toggle"><input type="checkbox" name="enabled" ${fence ? 'checked' : ''}>${esc(t('GPS-Bereich einschließen'))}</label>
+        <div class="adm-f" data-area hidden>
+          <small class="muted">${esc(t('Auf der Karte den Mittelpunkt wählen oder Koordinaten eingeben.'))}</small>
+          <div class="adm-map"></div>
+          <div class="vp-coords">${[['lat', 'Breite', -90, 90], ['lon', 'Länge', -180, 180], ['radiusKm', 'Radius (km)', 0.001, 20040]].map(([key, label, min, max]) =>
+            `<label>${esc(t(label))}<input type="number" step="any" min="${min}" max="${max}" name="${key}" required value="${fence?.[key] ?? (key === 'radiusKm' ? 5 : '')}"></label>`).join('')}</div>
+        </div></form>`);
+      const f = $('form', dlg.body), area = $('[data-area]', f);
+      dlg.foot.innerHTML = `${rule ? `<button type="button" class="btn" data-reset>${esc(t('Zurücksetzen'))}</button>` : ''}
+        <span class="grow"></span><button type="button" class="btn primary" data-save>${esc(t('Speichern'))}</button>`;
+      $('#vp-filter', f).oninput = (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        for (const el of $$('.vp-sources label', f)) el.hidden = !el.textContent.toLowerCase().includes(q);
+      };
+      $('.vp-sources', f).onchange = (e) => {
+        const source = known[+e.target.value];
+        if (e.target.checked) selected.add(source); else selected.delete(source);
+      };
+      let map, circle;
+      const drawFence = (fit) => {
+        circle?.remove();
+        if (!map || ![f.lat, f.lon, f.radiusKm].every((x) => x.validity.valid)) return;
+        circle = window.L.circle([+f.lat.value, +f.lon.value], { radius: 1000 * +f.radiusKm.value, color: '#e39816' }).addTo(map);
+        if (fit) map.fitBounds(circle.getBounds(), { padding: [10, 10], maxZoom: 16 });
+      };
+      const toggle = () => {
+        area.hidden = !f.enabled.checked;
+        for (const input of $$('input', area)) input.disabled = area.hidden;
+        if (area.hidden) return;
+        const el = $('.adm-map', f);
+        if (!window.L) { el.hidden = true; return; }
+        if (!map) {
+          const it = S.items.find((x) => x.la !== undefined && (x.vp?.includes(name) || selected.has(x.p)));
+          map = window.L.map(el, { attributionControl: false }).setView(it ? [it.la, it.lo] : [51.2, 10.4], it ? 11 : 5);
+          SK.tileLayer().addTo(map);
+          map.on('click', (e) => {
+            const { lat, lng } = e.latlng.wrap();
+            f.lat.value = lat.toFixed(5);
+            f.lon.value = lng.toFixed(5);
+            drawFence(false);
+          });
+        }
+        requestAnimationFrame(() => { map.invalidateSize(); drawFence(true); });
+      };
+      area.onchange = () => drawFence(true);
+      f.enabled.onchange = toggle;
+      toggle();
+      const save = async (reset) => {
+        const city = name || f.city.value.trim();
+        if (!reset && !f.reportValidity()) return;
+        if (!city) { toast(t('Ortsname fehlt')); return; }
+        if (!name && groups.some((p) => p.name.toLowerCase() === city.toLowerCase())) {
+          toast(t('Dieser virtuelle Ort existiert bereits.')); return;
+        }
+        if (reset && !await ui.confirmDlg(name, t('Zusätzliche Orte und GPS-Bereich entfernen? Einzelne Zuordnungen bleiben erhalten.'), t('Zurücksetzen'))) return;
+        const body = { name: city, reset, sources: [...selected] };
+        if (!reset && f.enabled.checked) body.fence = { lat: +f.lat.value, lon: +f.lon.value, radiusKm: +f.radiusKm.value };
+        const buttons = $$('button', dlg.foot);
+        for (const b of buttons) b.disabled = true;
+        const r = await ui.call('/api/admin/virtual-places', body);
+        for (const b of buttons) b.disabled = false;
+        if (!r) return;
+        dlg.close();
+        await SK.loadItems();
+        if (SK.route().view === 'virtuelleorte') SK.render();
+      };
+      f.onsubmit = (e) => { e.preventDefault(); save(false); };
+      $('[data-save]', dlg.foot).onclick = () => save(false);
+      $('[data-reset]', dlg.foot)?.addEventListener('click', () => save(true));
+    };
+    filter.oninput = draw;
+    $('.vp-tools button', view).onclick = () => edit();
+    draw();
+  };
+
   // places from positions: groups of files by their place name now and the one
   // of their position; taken over as a whole or picked out (an edit, undoable)
   // ---------------------------------------------------------------------------
@@ -1236,6 +1353,11 @@
     document.body.classList.add('locked');
     let ids = items.map((c) => c.id), pos = at, ended = false, turn = null, picked = 0, undoing = false;
     const byId = new Map(items.map((c) => [c.id, c]));
+    // Pending choices are available on the very next photo, before the
+    // edit queue settles. Only successful choices go into browser storage.
+    const knownPlaces = kind === 'place' ? [...new Set(S.items.flatMap((it) => it.vp || []))].slice(0, 8) : [];
+    const recent = () => [...new Set([...done.slice(-12).reverse().filter((e) => !e.failed).map((e) => e.place),
+      ...ui.recentPlaces(), ...knownPlaces])].filter(Boolean).slice(0, 8);
     const done = []; // { id, what, act, round } in order, for "back"
     let roundNo = 0; // another round starts afresh: what the one before still sends counts there only
     const stats = { rotate: 0, trash: 0, move: 0, place: 0, date: 0, keep: 0, later: 0 };
@@ -1323,6 +1445,7 @@
       const c = cur();
       if (!c || ended || undoing) return;
       const entry = { id: c.id, what, act: null, round: roundNo };
+      if (kind === 'place') entry.place = what === 'place' ? arg.place : what === 'keep' && c.from === 'folder' ? c.place : '';
       done.push(entry);
       if (what === 'later') {
         putOff.set(c.id, ++putN);
@@ -1342,6 +1465,7 @@
             }
           }
           else if (what !== 'keep' || kind === 'dates') reloadSoon();
+          if (r && entry.place) ui.rememberPlace(entry.place);
           pending.delete(c.id); // settled: the server's list says now
           if (!pending.size) refreshCounts(); // the counts as they are now (the quick menu, the sidebar)
           return r;
@@ -1431,7 +1555,10 @@
         `<button type="button" data-turn="${deg}" class="${turn === deg ? 'on' : ''}" aria-pressed="${turn === deg}" title="${esc(t(l))} (${key})">${icon(ic)}${deg === c.turn ? `<em>${esc(t('Vorschlag'))}</em>` : ''}</button>`).join('')}</div></div>` : '';
       // orientation has no button of its own to keep it: the main one does as the picture shows
       const noLabel = { small: t('Behalten'), docs: t('Kein Dokument'), dates: t('Verwerfen'), place: t('Ohne Ort lassen') }[kind];
-      const placeActions = kind === 'place' ? `<div class="cl-place-actions">
+      const previous = kind === 'place' ? recent() : [];
+      const placeActions = kind === 'place' ? `<div class="vp-recent"><small>${esc(t('Orte'))}</small>
+        ${previous.map((name, i) => `<button type="button" class="chip" data-recent="${i}">${esc(name)}</button>`).join('') || '<span>–</span>'}
+        </div><div class="cl-place-actions">
         <button type="button" data-alt ${c.alt ? '' : 'disabled'} title="${esc(c.alt ? t('{p} übernehmen', { p: c.alt }) + ' (A)' : t('Keine Alternative'))}">${icon('pin')}<span>${esc(c.alt || t('Keine Alternative'))}</span></button>
         <button type="button" data-change-place>${icon('edit')}${esc(t('Ort ändern'))}</button>
       </div>` : '';
@@ -1482,6 +1609,7 @@
       const keepB = $('[data-keep]', el), delB = $('[data-del]', el);
       if (keepB) keepB.onclick = () => decide('keep');
       if (delB) delB.onclick = () => decide('trash');
+      for (const b of $$('[data-recent]', el)) b.onclick = () => decide('place', { place: previous[+b.dataset.recent] });
       const altB = $('[data-alt]', el);
       if (altB) altB.onclick = () => decide('place', { place: c.alt });
       $('[data-later]', el).onclick = () => decide('later');

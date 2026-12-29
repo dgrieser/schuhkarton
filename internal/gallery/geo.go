@@ -38,18 +38,19 @@ func (o GeoOptions) level() string {
 // geoStore holds what names positions: the offline list (loaded once, in
 // the background) or the answers of the online service.
 type geoStore struct {
-	loadMu  sync.Mutex // one load at a time
-	off     atomic.Pointer[geo.Offline]
-	loadErr atomic.Value // string
-	loading atomic.Bool
-	memoMu  sync.Mutex
-	memo    map[string]string // offline answers by spot (cheap search index rebuilds)
-	online  *geo.Online
-	cache   *geo.Cache   // online answers
-	saved   atomic.Int64 // unix time of the last save of the answers
-	flyMu   sync.Mutex
-	flying  map[string]*geoCall // spots asked of the service right now
-	ver     atomic.Int64        // changes with new names (search index)
+	loadMu    sync.Mutex // one load at a time
+	off       atomic.Pointer[geo.Offline]
+	loadErr   atomic.Value // string
+	loading   atomic.Bool
+	memoMu    sync.Mutex
+	memo      map[string]string // offline answers by spot (cheap search index rebuilds)
+	online    *geo.Online
+	cache     *geo.Cache   // online answers
+	saved     atomic.Int64 // unix time of the last save of the answers
+	flyMu     sync.Mutex
+	flying    map[string]*geoCall // spots asked of the service right now
+	ver       atomic.Int64        // changes with new names (search index)
+	published atomic.Int64        // online names included in the gallery version
 }
 
 // geoCall is a question to the online service in flight.
@@ -110,6 +111,7 @@ func (l *Library) geoOffline() *geo.Offline {
 	l.geo.memoMu.Unlock()
 	l.geo.off.Store(o)
 	l.geo.ver.Add(1)
+	l.bump()
 	l.logf("place list: %d places in %s", o.Len(), time.Since(start).Round(time.Millisecond))
 	return o
 }
@@ -213,7 +215,7 @@ func (l *Library) geoResolve(ctx context.Context, it *Item) (string, error) {
 	// a first pass takes hours: what was asked is kept now and then
 	if now := time.Now().Unix(); now-l.geo.saved.Load() >= 60 {
 		l.geo.saved.Store(now)
-		if err := l.geo.cache.Save(); err != nil {
+		if err := l.saveGeoNames(); err != nil {
 			l.logf("place names: %v", err)
 		}
 	}
@@ -221,6 +223,15 @@ func (l *Library) geoResolve(ctx context.Context, it *Item) (string, error) {
 }
 
 // --- online job -----------------------------------------------------------------
+
+// Group membership can change as new GPS names arrive. Publish in batches
+// and at the end of the pass, rather than invalidating /api/items per spot.
+func (l *Library) saveGeoNames() error {
+	if v := l.geo.ver.Load(); l.geo.published.Swap(v) != v {
+		l.bump()
+	}
+	return l.geo.cache.Save()
+}
 
 func geoEligible(it *Item) bool {
 	return it.GPS && !(it.Lat == 0 && it.Lon == 0) && it.LivePhoto == ""
@@ -246,7 +257,7 @@ func (l *Library) geoTask() jobTask {
 			l.geoJob.handled(false, 0)
 			return nil
 		},
-		save:  l.geo.cache.Save,
+		save:  l.saveGeoNames,
 		avoid: func(*Item) bool { return false }, // reads no file
 	}
 }
@@ -458,7 +469,7 @@ func (l *Library) geoImport(ctx context.Context, ids []string) []string {
 		add(target{name, false}, id)
 	}
 	if l.geo.cache != nil {
-		l.geo.cache.Save()
+		l.saveGeoNames()
 	}
 	if len(rest) > 0 { // the imported ones with a position count already
 		nx := l.nearIndex(l.Items())

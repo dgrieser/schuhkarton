@@ -6,37 +6,47 @@ import (
 	"time"
 )
 
-// Place groups items by the place of their folder.
+// Place groups items by their own or a virtual place name.
 type Place struct {
-	Name  string  `json:"name"`
-	Count int     `json:"count"`
-	Cover string  `json:"cover"`
-	From  int64   `json:"from"`
-	To    int64   `json:"to"`
-	Lat   float64 `json:"lat,omitempty"`
-	Lon   float64 `json:"lon,omitempty"`
+	Virtual bool    `json:"virtual,omitempty"`
+	Name    string  `json:"name"`
+	Count   int     `json:"count"`
+	Cover   string  `json:"cover"`
+	From    int64   `json:"from"`
+	To      int64   `json:"to"`
+	Lat     float64 `json:"lat,omitempty"`
+	Lon     float64 `json:"lon,omitempty"`
 }
 
 // Places returns all places, most items first.
 func (l *Library) Places() []Place {
 	m := map[string]*Place{}
 	gps := map[string]int{}
-	for _, it := range l.Items() {
-		if it.Place == "" || it.LivePhoto != "" {
+	items := l.Items()
+	groups := l.PlaceGroups(items)
+	for _, v := range groups.Rules {
+		m[v.Name] = &Place{Name: v.Name, Virtual: true}
+	}
+	for _, it := range items {
+		if it.LivePhoto != "" {
 			continue
 		}
-		p := m[it.Place]
-		if p == nil {
-			p = &Place{Name: it.Place, Cover: it.ID, From: it.Taken, To: it.Taken}
-			m[it.Place] = p
-		}
-		p.Count++
-		p.From = min(p.From, it.Taken)
-		p.To = max(p.To, it.Taken)
-		if it.GPS {
-			p.Lat += it.Lat
-			p.Lon += it.Lon
-			gps[it.Place]++
+		for _, name := range groups.allNames(it, l.GeoPlace(it)) {
+			p := m[name]
+			if p == nil || p.Count == 0 {
+				p = &Place{Name: name, Virtual: groups.names[placeKey(name)] != "", Cover: it.ID, From: it.Taken, To: it.Taken}
+				m[name] = p
+			}
+			p.Count++
+			p.From = min(p.From, it.Taken)
+			p.To = max(p.To, it.Taken)
+			// Keep the physical city's position shortcut. Other sources and
+			// nearby photos in a fence must never shift its center.
+			if it.GPS && placeKey(it.Place) == placeKey(name) {
+				p.Lat += it.Lat
+				p.Lon += it.Lon
+				gps[name]++
+			}
 		}
 	}
 	out := make([]Place, 0, len(m))
