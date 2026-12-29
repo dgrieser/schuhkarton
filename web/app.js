@@ -413,9 +413,10 @@
   }
   const kindOf = (it) => (it.dc ? 'doc' : it.k === 2 ? 'video' : 'photo');
   // Same-named cities and groups share one card and one filter.
+  const canonicalPlace = (name) => S.placeAliases?.get(name?.trim().toLowerCase()) || name;
   const placeNames = (it) => {
     const groups = it.vp || [];
-    return it.p && !groups.some((s) => s.toLowerCase() === it.p.toLowerCase()) ? [it.p, ...groups] : groups;
+    return it.p && !groups.some((s) => s.toLowerCase() === canonicalPlace(it.p).trim().toLowerCase()) ? [it.p, ...groups] : groups;
   };
   const shown = (it) => S.kinds.has(kindOf(it));
 
@@ -429,6 +430,7 @@
     for (const it of res.items) it.dc = !!it.dc; // the server knows the document folders
     // items deleted here whose deletion still waits in the queue stay away until it settled
     const items = S.leaving.size ? res.items.filter((it) => !S.leaving.has(it.id)) : res.items;
+    S.placeAliases = new Map(Object.entries(res.placeAliases || {}));
     S.items = items;
     S.byId = new Map(items.map((it) => [it.id, it]));
     S.version = res.version;
@@ -4507,7 +4509,8 @@
       const draw = (f = $('#pf', view).value) => {
         const fl = f.toLowerCase();
         places.sort(order[store.get('sort-places', 'count')] || order.count);
-        $('#pc', view).innerHTML = places.filter((p) => !fl || p.name.toLowerCase().includes(fl)).map((p) => {
+        const former = new Set([...(S.placeAliases || [])].filter(([key]) => key.includes(fl)).map(([, name]) => name));
+        $('#pc', view).innerHTML = places.filter((p) => !fl || p.name.toLowerCase().includes(fl) || former.has(p.name)).map((p) => {
           const c = bestCover(p.items);
           return `<a class="card" href="#/ort/${encodeURIComponent(p.name)}"><div class="cv"><img src="${thumbURL(c)}" alt="" loading="lazy"><span class="n">${num(p.items.length)}</span></div>
             <b>${esc(p.name)}</b><span>${p.virtual ? t('Virtueller Ort') + ' · ' : ''}${years(p.items[p.items.length - 1].t, p.items[0].t)}</span></a>`;
@@ -4519,6 +4522,7 @@
     },
 
     ort(view, name) {
+      name = canonicalPlace(name);
       const key = name.toLowerCase();
       const items = S.items.filter((it) => it.p === name || it.vp?.some((s) => s.toLowerCase() === key));
       const gps = items.filter((it) => it.la !== undefined);
@@ -6136,7 +6140,7 @@
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, faceURL, thumbURL, largeURL, progressive, warmImage, tileLayer, galleryView,
     DAMAGE, Quiz, Quick, reviewBack, faceJobs, NAV_PARENT, route: () => route, render, rerender, refreshGallery, galleryPage, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
-    fmtSize, fmtDay, placeNames, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
+    fmtSize, fmtDay, placeNames, canonicalPlace, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
   };
 
   // ---------------------------------------------------------------------------

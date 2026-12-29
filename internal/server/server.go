@@ -387,7 +387,7 @@ func (s *Server) buildItems(user string, version int64) any {
 		}
 		out = append(out, c)
 	}
-	return map[string]any{"version": version, "items": out}
+	return map[string]any{"version": version, "items": out, "placeAliases": groups.Aliases}
 }
 
 func (s *Server) item(w http.ResponseWriter, r *http.Request) {

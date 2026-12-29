@@ -21,13 +21,24 @@ func (s *Server) adminRoutes(mux *http.ServeMux, admin func(http.HandlerFunc) ht
 	mux.HandleFunc("POST /api/admin/virtual-places", admin(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			gallery.VirtualPlace
-			Reset bool `json:"reset"`
+			Reset bool                `json:"reset"`
+			From  []string            `json:"from"`
+			Fence *gallery.PlaceFence `json:"fence"`
 		}
 		if err := readJSON(r, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := s.lib.SaveVirtualPlace(req.VirtualPlace, req.Reset); err != nil {
+		var err error
+		if req.From != nil {
+			err = s.lib.RenamePlaces(req.From, req.Name)
+		} else {
+			if req.Fence != nil {
+				req.Fences = append(req.Fences, *req.Fence)
+			}
+			err = s.lib.SaveVirtualPlace(req.VirtualPlace, req.Reset)
+		}
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}

@@ -691,7 +691,7 @@
   const proposals = (kind, c) => kind === 'dates' && c.hints?.length
     ? c.hints.map((h) => ({ source: h.source, year: h.year ? String(h.year) : yearOf(h.taken ? h : c) }))
     : [{ source: kind === 'dates' ? (c.stamp ? 'stamp' : 'near') : c.from, year: yearOf(c) }];
-  const placesOf = (c) => [c.place, c.alt, ...(itemOf(c)?.vp || [])].filter(Boolean);
+  const placesOf = (c) => [c.place, c.alt, ...(itemOf(c)?.vp || [])].filter(Boolean).map(SK.canonicalPlace);
   const sourceNames = { ...dateSources, stamp: 'Datumsstempel', near: 'Nachbarfotos', mtime: 'Änderungsdatum' };
   const sourceName = (key) => t(sourceNames[key] || 'Unbekannt');
   function reviewFilters(kind, items, saved) {
@@ -726,7 +726,7 @@
     return (c) => byPerson(c) && proposals(kind, c).some((h) => (!source || h.source === source) && (!year || h.year === year))
       && (!base || (c.baseSrc || 'unknown') === base)
       && (!place || placesOf(c).includes(place))
-      && (!needle || [c.root, c.album, c.name, ...placesOf(c)].some((s) => s?.toLowerCase().includes(needle)));
+      && (!needle || [c.root, c.album, c.name, c.place, c.alt, ...placesOf(c)].some((s) => s?.toLowerCase().includes(needle)));
   }
 
   for (const [kind, d] of Object.entries(KIND)) {
@@ -998,81 +998,164 @@
     const groups = data.places.filter((p) => p.virtual);
     const rules = new Map((data.rules || []).map((r) => [r.name, r]));
     const create = t('Neuer virtueller Ort');
+    const merge = t('Zusammenführen'), rename = t('Umbenennen');
     view.innerHTML = `${tabs('virtual')}
       <div class="head"><div><h1>${esc(title)}</h1><div class="sub">${esc(t(virtualHint))}</div></div></div>
       <div class="vp-tools"><input type="search" class="filter-in" placeholder="${esc(t('Ort filtern …'))}">
-        <button type="button" class="btn primary">${icon('plus')}${esc(create)}</button></div>
+        <button type="button" class="btn" data-merge ${groups.length < 2 ? 'disabled' : ''}>${icon('merge')}${esc(merge)}</button>
+        <button type="button" class="btn primary" data-create aria-label="${esc(create)}">${icon('plus')}<span>${esc(create)}</span><span>${esc(t('Anlegen'))}</span></button></div>
       <p class="cl-note">${icon('info')}${esc(t('Ortsnamen ohne GPS erscheinen hier automatisch, auch aus Importen. Gleichnamige Orte zählen immer dazu.'))}</p>
       <div class="cl-cards vp-list"></div>`;
     const list = $('.vp-list', view), filter = $('.vp-tools input', view);
+    const matches = (name, q) => {
+      const rule = rules.get(name);
+      return [name, ...(rule?.aliases || []), ...(rule?.sources || [])].some((s) => s.toLowerCase().includes(q));
+    };
     const draw = () => {
       const q = filter.value.trim().toLowerCase();
       list.innerHTML = groups.map((p, i) => {
-        const rule = rules.get(p.name), sources = rule?.sources || [];
-        if (![p.name, ...sources].some((s) => s.toLowerCase().includes(q))) return '';
-        const details = [num(p.count), ...sources, rule?.fence && `${num(rule.fence.radiusKm)} km`].filter(Boolean);
+        if (!matches(p.name, q)) return '';
+        const rule = rules.get(p.name);
+        const details = [num(p.count), ...(rule?.aliases || []), ...(rule?.sources || []),
+          ...(rule?.fences || []).map((f) => `${num(f.radiusKm)} km`)];
         return `<div class="cl-card vp-row"><button type="button" class="cl-card-main" data-group="${i}">${icon('edit')}
           <span class="qk-text"><b>${esc(p.name)}</b><small>${esc(details.join(' · '))}</small></span></button>
           ${p.count ? `<a class="btn" href="#/ort/${encodeURIComponent(p.name)}">${esc(t('Anzeigen'))}${icon('right')}</a>` : ''}</div>`;
       }).join('') || `<p class="muted">${esc(t('Keine Orte.'))}</p>`;
       for (const b of $$('[data-group]', list)) b.onclick = () => edit(groups[+b.dataset.group].name);
     };
+    const submit = async (dlg, body) => {
+      const buttons = $$('button', dlg.foot);
+      if (buttons.some((b) => b.disabled)) return;
+      buttons.forEach((b) => b.disabled = true);
+      const r = await ui.call('/api/admin/virtual-places', body);
+      buttons.forEach((b) => b.disabled = false);
+      if (!r) return;
+      dlg.close();
+      await SK.loadItems();
+      if (SK.route().view === 'virtuelleorte') SK.render();
+    };
+    const formerHint = t('Bisherige Namen gelten auch für künftige Importe. Die Originaldaten bleiben unverändert.');
+    const renamePlace = (name) => {
+      const dlg = ui.dialog(rename, `<form class="adm-form vp-form">
+        <label class="adm-f"><span class="lbl">${esc(t('Neuer Name'))}</span><input name="city" required value="${esc(name)}"></label>
+        <p class="adm-text">${esc(formerHint)}</p></form>`);
+      const f = $('form', dlg.body);
+      dlg.foot.innerHTML = `<span class="grow"></span><button class="btn primary" data-rename>${esc(rename)}</button>`;
+      const save = $('[data-rename]', dlg.foot);
+      const validate = () => { save.disabled = !f.city.value.trim() || f.city.value.trim() === name; };
+      f.city.oninput = validate;
+      validate();
+      f.onsubmit = (e) => { e.preventDefault(); submit(dlg, { from: [name], name: f.city.value.trim() }); };
+      save.onclick = () => f.requestSubmit();
+      f.city.select();
+    };
+    const mergePlaces = () => {
+      const dlg = ui.dialog(merge, `<div class="adm-form vp-form">
+        <label class="adm-f"><span class="lbl">${esc(t('Mindestens zwei Orte auswählen'))}</span>
+          <input type="search" placeholder="${esc(t('Ort filtern …'))}"></label>
+        <div class="vp-sources">${groups.map((p, i) => `<label><input type="checkbox" value="${i}">${esc(p.name)} · ${num(p.count)}</label>`).join('')}</div>
+        <label class="adm-f"><span class="lbl">${esc(t('Welcher Name bleibt?'))}</span><select disabled></select></label>
+        <p class="adm-text">${esc(formerHint)}</p></div>`);
+      const selected = new Set(), target = $('select', dlg.body);
+      dlg.foot.innerHTML = `<span class="grow"></span><button class="btn primary" data-save disabled></button>`;
+      const save = $('[data-save]', dlg.foot);
+      const update = () => {
+        const keep = target.value;
+        target.replaceChildren(...[...selected].map((s) => new Option(s, s)));
+        if (selected.has(keep)) target.value = keep;
+        target.disabled = save.disabled = selected.size < 2;
+        save.textContent = `${merge} (${num(selected.size)})`;
+      };
+      update();
+      $('input[type=search]', dlg.body).oninput = (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        for (const input of $$('.vp-sources input', dlg.body)) input.parentElement.hidden = !matches(groups[+input.value].name, q);
+      };
+      $('.vp-sources', dlg.body).onchange = (e) => {
+        const name = groups[+e.target.value].name;
+        if (e.target.checked) selected.add(name); else selected.delete(name);
+        update();
+      };
+      save.onclick = async () => {
+        const from = [...selected], name = target.value;
+        const question = t('„{names}“ unter „{name}“ zusammenführen? Alle Zuordnungen und GPS-Bereiche bleiben erhalten. Dies lässt sich nicht rückgängig machen.',
+          { names: from.join(', '), name });
+        if (await ui.confirmDlg(merge, question, merge)) await submit(dlg, { from, name });
+      };
+    };
     const edit = (name = '') => {
-      const rule = rules.get(name), fence = rule?.fence;
+      const rule = rules.get(name), aliases = rule?.aliases || [];
       const selected = new Set(rule?.sources || []);
-      const known = [...new Set([...selected, ...(data.sources || [])])].filter((s) => s.toLowerCase() !== name.toLowerCase());
+      const fixed = new Set([name, ...aliases].map((s) => s.toLowerCase()));
+      const known = [...new Set([...selected, ...(data.sources || [])])].filter((s) => !fixed.has(s.toLowerCase()));
       const dlg = ui.dialog(name || create, `<form class="adm-form vp-form">
-        ${name ? '' : `<label class="adm-f"><span class="lbl">${esc(t('Name'))}</span><input name="city" required></label>`}
+        ${name ? `<button type="button" class="btn" data-rename>${icon('edit')}${esc(rename)}</button>` :
+          `<label class="adm-f"><span class="lbl">${esc(t('Name'))}</span><input name="city" required></label>`}
+        ${aliases.length ? `<div class="adm-f"><span class="lbl">${esc(t('Bisherige Namen'))}</span>${esc(aliases.join(' · '))}</div>` : ''}
         <div class="adm-f"><label class="lbl" for="vp-filter">${esc(t('Bekannte Orte'))}</label>
           <input id="vp-filter" type="search" placeholder="${esc(t('Ort filtern …'))}">
           <div class="vp-sources">${known.map((s, i) => `<label><input type="checkbox" value="${i}" ${selected.has(s) ? 'checked' : ''}>${esc(s)}</label>`).join('') || esc(t('Keine Orte.'))}</div></div>
-        <label class="vp-toggle"><input type="checkbox" name="enabled" ${fence ? 'checked' : ''}>${esc(t('GPS-Bereich einschließen'))}</label>
-        <div class="adm-f" data-area hidden>
-          <small class="muted">${esc(t('Auf der Karte den Mittelpunkt wählen oder Koordinaten eingeben.'))}</small>
-          <div class="adm-map"></div>
-          <div class="vp-coords">${[['lat', 'Breite', -90, 90], ['lon', 'Länge', -180, 180], ['radiusKm', 'Radius (km)', 0.001, 20040]].map(([key, label, min, max]) =>
-            `<label>${esc(t(label))}<input type="number" step="any" min="${min}" max="${max}" name="${key}" required value="${fence?.[key] ?? (key === 'radiusKm' ? 5 : '')}"></label>`).join('')}</div>
-        </div></form>`);
-      const f = $('form', dlg.body), area = $('[data-area]', f);
-      dlg.foot.innerHTML = `${rule ? `<button type="button" class="btn" data-reset>${esc(t('Zurücksetzen'))}</button>` : ''}
+        <button class="btn" type="button" data-add-area>${icon('plus')}${esc(t('GPS-Bereich hinzufügen'))}</button></form>`);
+      const f = $('form', dlg.body), addArea = $('[data-add-area]', f);
+      const canReset = rule && (!rule.renamed || rule.sources?.length || rule.fences?.length);
+      dlg.foot.innerHTML = `${canReset ? `<button type="button" class="btn" data-reset>${esc(t('Zurücksetzen'))}</button>` : ''}
         <span class="grow"></span><button type="button" class="btn primary" data-save>${esc(t('Speichern'))}</button>`;
+      let dirty = false;
+      const renameButton = $('[data-rename]', f);
+      if (renameButton) renameButton.onclick = async () => {
+        if (dirty && !await ui.confirmDlg(rename, t('Ungespeicherte Änderungen verwerfen?'), t('Änderungen verwerfen'))) return;
+        dlg.close();
+        renamePlace(name);
+      };
       $('#vp-filter', f).oninput = (e) => {
         const q = e.target.value.trim().toLowerCase();
         for (const el of $$('.vp-sources label', f)) el.hidden = !el.textContent.toLowerCase().includes(q);
       };
       $('.vp-sources', f).onchange = (e) => {
+        dirty = true;
         const source = known[+e.target.value];
         if (e.target.checked) selected.add(source); else selected.delete(source);
       };
-      let map, circle;
-      const drawFence = (fit) => {
-        circle?.remove();
-        if (!map || ![f.lat, f.lon, f.radiusKm].every((x) => x.validity.valid)) return;
-        circle = window.L.circle([+f.lat.value, +f.lon.value], { radius: 1000 * +f.radiusKm.value, color: '#e39816' }).addTo(map);
-        if (fit) map.fitBounds(circle.getBounds(), { padding: [10, 10], maxZoom: 16 });
-      };
-      const toggle = () => {
-        area.hidden = !f.enabled.checked;
-        for (const input of $$('input', area)) input.disabled = area.hidden;
-        if (area.hidden) return;
-        const el = $('.adm-map', f);
+      const addFence = (fence) => {
+        const area = document.createElement('div');
+        area.className = 'adm-f vp-area';
+        area.innerHTML = `<div class="adm-row2"><span class="lbl grow">${esc(t('GPS-Bereich'))}</span>
+          <button type="button" class="btn ghost" data-remove>${esc(t('Entfernen'))}</button></div>
+          <small class="muted">${esc(t('Auf der Karte den Mittelpunkt wählen oder Koordinaten eingeben.'))}</small>
+          <div class="adm-map"></div>
+          <div class="vp-coords">${[['lat', 'Breite', -90, 90], ['lon', 'Länge', -180, 180], ['radiusKm', 'Radius (km)', 0.001, 20040]].map(([key, label, min, max]) =>
+            `<label>${esc(t(label))}<input type="number" step="any" min="${min}" max="${max}" name="${key}" required value="${fence?.[key] ?? (key === 'radiusKm' ? 5 : '')}"></label>`).join('')}</div>`;
+        addArea.before(area);
+        const [lat, lon, radius] = $$('input', area);
+        const el = $('.adm-map', area);
+        let map, circle;
+        $('[data-remove]', area).onclick = () => { dirty = true; map?.remove(); area.remove(); };
+        area.oninput = () => { dirty = true; };
         if (!window.L) { el.hidden = true; return; }
-        if (!map) {
+        map = window.L.map(el, { attributionControl: false }).setView([51.2, 10.4], 5);
+        SK.tileLayer().addTo(map);
+        const drawFence = () => {
+          circle?.remove();
+          if (![lat, lon, radius].every((x) => x.validity.valid)) return;
+          circle = window.L.circle([+lat.value, +lon.value], { radius: 1000 * radius.value, color: '#e39816' }).addTo(map);
+          map.fitBounds(circle.getBounds(), { padding: [10, 10], maxZoom: 16 });
+        };
+        map.on('click', (e) => {
+          dirty = true;
+          lat.value = e.latlng.lat.toFixed(5);
+          lon.value = e.latlng.wrap().lng.toFixed(5);
+          drawFence();
+        });
+        if (!fence) {
           const it = S.items.find((x) => x.la !== undefined && (x.vp?.includes(name) || selected.has(x.p)));
-          map = window.L.map(el, { attributionControl: false }).setView(it ? [it.la, it.lo] : [51.2, 10.4], it ? 11 : 5);
-          SK.tileLayer().addTo(map);
-          map.on('click', (e) => {
-            const { lat, lng } = e.latlng.wrap();
-            f.lat.value = lat.toFixed(5);
-            f.lon.value = lng.toFixed(5);
-            drawFence(false);
-          });
+          if (it) map.setView([it.la, it.lo], 11);
         }
-        requestAnimationFrame(() => { map.invalidateSize(); drawFence(true); });
+        area.onchange = drawFence;
+        requestAnimationFrame(() => { if (area.isConnected) { map.invalidateSize(); drawFence(); } });
       };
-      area.onchange = () => drawFence(true);
-      f.enabled.onchange = toggle;
-      toggle();
+      for (const fence of rule?.fences || []) addFence(fence);
+      addArea.onclick = () => { dirty = true; addFence(); addArea.scrollIntoView({ block: 'nearest' }); };
       const save = async (reset) => {
         const city = name || f.city.value.trim();
         if (!reset && !f.reportValidity()) return;
@@ -1080,24 +1163,17 @@
         if (!name && groups.some((p) => p.name.toLowerCase() === city.toLowerCase())) {
           toast(t('Dieser virtuelle Ort existiert bereits.')); return;
         }
-        if (reset && !await ui.confirmDlg(name, t('Zusätzliche Orte und GPS-Bereich entfernen? Einzelne Zuordnungen bleiben erhalten.'), t('Zurücksetzen'))) return;
-        const body = { name: city, reset, sources: [...selected] };
-        if (!reset && f.enabled.checked) body.fence = { lat: +f.lat.value, lon: +f.lon.value, radiusKm: +f.radiusKm.value };
-        const buttons = $$('button', dlg.foot);
-        for (const b of buttons) b.disabled = true;
-        const r = await ui.call('/api/admin/virtual-places', body);
-        for (const b of buttons) b.disabled = false;
-        if (!r) return;
-        dlg.close();
-        await SK.loadItems();
-        if (SK.route().view === 'virtuelleorte') SK.render();
+        if (reset && !await ui.confirmDlg(name, t('Zusätzliche Orte und GPS-Bereiche entfernen? Bisherige Namen und einzelne Zuordnungen bleiben erhalten.'), t('Zurücksetzen'))) return;
+        const fences = reset ? [] : $$('.vp-area', f).map((area) => Object.fromEntries($$('input', area).map((el) => [el.name, +el.value])));
+        await submit(dlg, { name: city, reset, aliases, sources: [...selected], fences });
       };
       f.onsubmit = (e) => { e.preventDefault(); save(false); };
       $('[data-save]', dlg.foot).onclick = () => save(false);
       $('[data-reset]', dlg.foot)?.addEventListener('click', () => save(true));
     };
     filter.oninput = draw;
-    $('.vp-tools button', view).onclick = () => edit();
+    $('[data-create]', view).onclick = () => edit();
+    $('[data-merge]', view).onclick = mergePlaces;
     draw();
   };
 
@@ -1357,7 +1433,7 @@
     // edit queue settles. Only successful choices go into browser storage.
     const knownPlaces = kind === 'place' ? [...new Set(S.items.flatMap((it) => it.vp || []))].slice(0, 8) : [];
     const recent = () => [...new Set([...done.slice(-12).reverse().filter((e) => !e.failed).map((e) => e.place),
-      ...ui.recentPlaces(), ...knownPlaces])].filter(Boolean).slice(0, 8);
+      ...ui.recentPlaces(), ...knownPlaces].map(SK.canonicalPlace))].filter(Boolean).slice(0, 8);
     const done = []; // { id, what, act, round } in order, for "back"
     let roundNo = 0; // another round starts afresh: what the one before still sends counts there only
     const stats = { rotate: 0, trash: 0, move: 0, place: 0, date: 0, keep: 0, later: 0 };

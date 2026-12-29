@@ -250,6 +250,12 @@ func (l *Library) index() *searchIndex {
 	places, cats, cams, years := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	tags := map[string]map[string]int{"de": {}, "en": {}}
 	groups := l.PlaceGroups(items)
+	former := make(map[string]string)
+	for _, rule := range groups.Rules {
+		if len(rule.Aliases) > 0 {
+			former[rule.Name] = " " + fold(strings.Join(rule.Aliases, " "))
+		}
+	}
 	for _, it := range items {
 		d := l.buildDoc(it)
 		docs[it.ID] = d
@@ -266,6 +272,7 @@ func (l *Library) index() *searchIndex {
 		}
 		for _, name := range groups.allNames(it, l.GeoPlace(it)) {
 			places[name]++
+			d.virtual += former[name]
 			if name != it.Place {
 				d.virtual += " " + fold(name)
 			}
