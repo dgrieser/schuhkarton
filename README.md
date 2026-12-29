@@ -409,8 +409,8 @@ back. The back arrow at the top left (← or Z) undoes the last decision and
 shows its group again: deleted copies come back out of the trash, "Keine
 Duplikate" is forgotten. *Alle Vorschläge übernehmen* cleans up every
 identical and same group at once. The copies that go land in the trash
-(undo there); favorites of every account, names of faces, place, category,
-text, position, a camera date, notes and the AI description move to the
+(undo there); favorites of every account, names of faces, place, individual virtual place assignments,
+category, text, position, a camera date, notes and the AI description move to the
 copy that stays. "Keine Duplikate" remembers that photos only look alike,
 and so does keeping several copies of a group while deleting others: those
 never land in one group again, not even through a third photo like both.
@@ -480,7 +480,10 @@ a review and continuing with another quick round all use the filtered list.
   place, a button with that place (A) takes it instead. *Ort ändern* lets
   you type a city or full address as the visible place name, tap the map
   or enter coordinates. Text alone does not move the pin. The optional
-  lookup searches towns offline or addresses in online mode.
+  lookup searches towns offline or addresses in online mode. Both review
+  modes offer your recent choices on this browser. In *Ort ändern*, a
+  virtual place comes before a town with the same name. Picking the
+  virtual place sets the name and leaves the coordinates alone.
 - **Ungefähre Daten:** review and edit the date and time estimated from
   surrounding numbered photos (see [Data](#data)). *Speichern* (Enter)
   saves the displayed values as a manual edit. *Verwerfen* (K) discards
@@ -744,6 +747,27 @@ Files without a position (a camera without GPS) get the place of the photos
 taken at the same time instead (see below).
 Online, the service is asked only inside the background windows of *Ortsnamen*;
 outside them only spots it answered before count.
+
+## Virtual places
+
+In *Aufräumen → Virtuelle Orte*, open a place or create one. Any named
+place on a photo or video without GPS appears automatically. This includes
+imports, place folders, metadata and manual edits. With no other place,
+a filename tag like `20241024_Ort=Fanø.jpg` or `City=Nordby.jpg` also
+works for grouping. Select known
+places, draw a circle by picking its center and setting a radius in km,
+or combine both. For example, add Rindby and Nordby to Fanø. The group
+includes photos and videos with a matching place name or a matching GPS
+lookup, plus those inside the circle. Each item counts once. Names match
+across the library, so use a circle for a specific area. Groups never
+expand through other groups.
+
+Use *Anzeigen* to see the result, or find the group under *Orte* and
+in search with `ort:Fanø`. A single photo can also be added under
+*Bearbeiten → Datum, Ort, Text … → In virtuellen Ort aufnehmen …*. Remove
+that assignment with the × beside its name. *Zurücksetzen* clears the
+group's extra names and circle. Same-name matches and individual assignments
+remain. Grouping leaves files, coordinates and filing rules alone.
 
 ## Place names (optional)
 
@@ -1300,7 +1324,7 @@ Originals change only when an admin edits, rotates, moves or deletes them
 written into their metadata (see [Metadata in the files](#metadata-in-the-files)). Everything derived lives in the cache:
 `index.gob.gz`, `thumbs/` (thumbnails, previews, video previews, transcodes),
 `faces/` (crops), `people.json` (names, portraits, nicknames and kinds), `favorites.json` (per account),
-`edits.json` (admin edits), `trash.json`, `ai.json` (descriptions), `ocr.json` (text in pictures), `speech.json` (spoken text), `exiftool.config` (the XMP-schuhkarton tags), `notes.json`, `events.json` (shared events and edits), `marks.json` (per account), `dupes.json` (hashes), `cleanup.json` (picture checks, photos left as they are), `cities1000.zip` (place list, geo offline), `geo-*.json` (place names, geo online), `token`. One process per cache; a second one refuses to start. Accounts are
+`edits.json` (admin edits), `virtual-places.json` (place groups), `trash.json`, `ai.json` (descriptions), `ocr.json` (text in pictures), `speech.json` (spoken text), `exiftool.config` (the XMP-schuhkarton tags), `notes.json`, `events.json` (shared events and edits), `marks.json` (per account), `dupes.json` (hashes), `cleanup.json` (picture checks, photos left as they are), `cities1000.zip` (place list, geo offline), `geo-*.json` (place names, geo online), `token`. One process per cache; a second one refuses to start. Accounts are
 not in the cache but in `users.json` next to the settings.
 
 Any folder layout works; Schuhkarton never sorts or renames files on its own.

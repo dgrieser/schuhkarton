@@ -412,6 +412,11 @@
     if (Array.isArray(saved) && saved.some((k) => KINDS.includes(k))) S.kinds = new Set(saved.filter((k) => KINDS.includes(k)));
   }
   const kindOf = (it) => (it.dc ? 'doc' : it.k === 2 ? 'video' : 'photo');
+  // Same-named cities and groups share one card and one filter.
+  const placeNames = (it) => {
+    const groups = it.vp || [];
+    return it.p && !groups.some((s) => s.toLowerCase() === it.p.toLowerCase()) ? [it.p, ...groups] : groups;
+  };
   const shown = (it) => S.kinds.has(kindOf(it));
 
   // A slow response from an earlier request cannot replace a newer snapshot.
@@ -551,7 +556,7 @@
       if (it.k === 2) c.videos++;
       if (it.f) c.favs++;
       if (it.la !== undefined) c.gps++;
-      if (it.p) c.places.add(it.p);
+      for (const name of placeNames(it)) c.places.add(name);
     }
     c.places = c.places.size;
     for (const el of $$('[data-c]')) {
@@ -1798,6 +1803,7 @@
           }
         }
       }
+      const groups = (S.byId.get(d.id)?.vp || []).filter((name) => name.toLowerCase() !== (d.place || '').trim().toLowerCase());
       const controls = ['vPlay', 'vFull', 'vLoop'].map((id) => document.getElementById(id));
       const faceButton = $('#vFaces');
       $('#viewControls').append(...controls, faceButton);
@@ -1806,9 +1812,10 @@
         <h3>${t('Aufnahme')}</h3>
         <div class="big">${fmtLong(d.taken)}</div>
         <div class="muted">${d.takenSrc === 'number' ? t('Datum ungefähr (aus den Fotos mit den Nummern davor und danach)') : d.takenSrc === 'folder' || d.takenSrc === 'mtime' ? t('Datum ungefähr (aus Ordner bzw. Datei)') : t('{time} Uhr', { time: fmtTime(d.taken) })}</div>
-        ${d.place || d.gps ? `<h3>${t('Ort')}${d.gps ? ` <button class="link ai-redo" data-maptoggle aria-expanded="${this.mapOpen ? 'true' : 'false'}">${icon('pin')}<span>${this.mapOpen ? t('Karte schließen') : t('Karte öffnen')}</span></button>` : ''}</h3>
+        ${d.place || d.gps || groups.length ? `<h3>${t('Ort')}${d.gps ? ` <button class="link ai-redo" data-maptoggle aria-expanded="${this.mapOpen ? 'true' : 'false'}">${icon('pin')}<span>${this.mapOpen ? t('Karte schließen') : t('Karte öffnen')}</span></button>` : ''}</h3>
           <div class="place">${d.place ? `<a class="link" href="#/ort/${encodeURIComponent(d.place)}">${esc(d.place)}</a>` : t('Ohne Ortsname')}
           ${d.geoPlace && d.geoPlace.toLowerCase() !== (d.place || '').toLowerCase() ? `<div class="muted">${t('Ort laut GPS')}: <a class="link" href="#/suche/${encodeURIComponent(`ort:"${d.geoPlace}"`)}">${esc(d.geoPlace)}</a></div>` : ''}
+          ${groups.map((name) => `<div class="muted">${t('Virtueller Ort')} · <a class="link" href="#/ort/${encodeURIComponent(name)}">${esc(name)}</a></div>`).join('')}
           ${d.gps ? `<div class="muted">${window.skFixed(d.lat, 5)}${EN ? ', ' : ' · '}${window.skFixed(d.lon, 5)}${d.alt ? ` · ${Math.round(d.alt)} m` : ''}</div>` : ''}</div>
           ${d.gps ? `<div class="minimap" id="vMap"${this.mapOpen ? '' : ' hidden'}></div>` : ''}` : ''}
         <div data-face-info></div>
@@ -4455,7 +4462,7 @@
         const parsed = parseQ(q);
         const text = parsed.words.join(' ').toLowerCase();
         const people = text ? S.people.filter((p) => p.name && p.name.toLowerCase().includes(text)).slice(0, 6) : [];
-        const places = text ? [...new Set(items.map((it) => it.p).filter((p) => p && p.toLowerCase().includes(text)))].slice(0, 6) : [];
+        const places = text ? [...new Set(items.flatMap(placeNames).filter((p) => p.toLowerCase().includes(text)))].slice(0, 6) : [];
         const memories = (res.events || []).map((o) => {
           const cover = S.byId.get(o.cover);
           return `<a href="#/ereignis/${encodeURIComponent(o.event)}">${cover ? `<img loading="lazy" src="${thumbURL(cover)}" alt="">` : icon('spark')}${memoryLabel(o)}</a>`;
@@ -4488,10 +4495,9 @@
 
     orte(view) {
       const m = new Map();
-      for (const it of S.items) {
-        if (!it.p) continue;
-        let p = m.get(it.p);
-        if (!p) m.set(it.p, (p = { name: it.p, items: [] }));
+      for (const it of S.items) for (const name of placeNames(it)) {
+        let p = m.get(name);
+        if (!p) m.set(name, (p = { name, items: [], virtual: it.vp?.includes(name) }));
         p.items.push(it);
       }
       const order = { count: (a, b) => b.items.length - a.items.length, name: (a, b) => a.name.localeCompare(b.name), new: (a, b) => b.items[0].t - a.items[0].t };
@@ -4504,7 +4510,7 @@
         $('#pc', view).innerHTML = places.filter((p) => !fl || p.name.toLowerCase().includes(fl)).map((p) => {
           const c = bestCover(p.items);
           return `<a class="card" href="#/ort/${encodeURIComponent(p.name)}"><div class="cv"><img src="${thumbURL(c)}" alt="" loading="lazy"><span class="n">${num(p.items.length)}</span></div>
-            <b>${esc(p.name)}</b><span>${years(p.items[p.items.length - 1].t, p.items[0].t)}</span></a>`;
+            <b>${esc(p.name)}</b><span>${p.virtual ? t('Virtueller Ort') + ' · ' : ''}${years(p.items[p.items.length - 1].t, p.items[0].t)}</span></a>`;
         }).join('') || `<div class="empty">${t('Keine Orte.')}</div>`;
       };
       bindCardTools($('.head', view), $('#pc', view), 'places', () => draw());
@@ -4513,7 +4519,8 @@
     },
 
     ort(view, name) {
-      const items = S.items.filter((it) => it.p === name);
+      const key = name.toLowerCase();
+      const items = S.items.filter((it) => it.p === name || it.vp?.some((s) => s.toLowerCase() === key));
       const gps = items.filter((it) => it.la !== undefined);
       galleryView(view, {
         title: `<a href="#/orte" class="muted" style="color:var(--muted)">${t('Orte')}</a> / ${esc(name)}`,
@@ -6129,7 +6136,7 @@
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, faceURL, thumbURL, largeURL, progressive, warmImage, tileLayer, galleryView,
     DAMAGE, Quiz, Quick, reviewBack, faceJobs, NAV_PARENT, route: () => route, render, rerender, refreshGallery, galleryPage, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,
-    fmtSize, fmtDay, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
+    fmtSize, fmtDay, placeNames, shown, isTyping, menu, pageSelection, pageSelActive: () => !!pageSel, loader, loading, Busy, ring, jobNote, pollStatus, WORK, workLabel,
   };
 
   // ---------------------------------------------------------------------------

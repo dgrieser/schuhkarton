@@ -275,6 +275,12 @@ func TestResolveDupesMerges(t *testing.T) {
 	if _, err := l.AddNote("ben", wa.ID, "Oma am Strand"); err != nil {
 		t.Fatal(err)
 	}
+	for i, id := range []string{keep.ID, removed[0], removed[1]} {
+		names := [][]string{{"Nordsee"}, {"Fanø"}, {"fanø", "Rindby"}}[i]
+		if _, err := l.EditItems([]string{id}, Edit{IncludedPlaces: &names}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	place := "Ostsee"
 	if _, err := l.EditItems([]string{removed[1]}, Edit{Place: &place, GPS: &GPSEdit{Lat: 54.1, Lon: 10.8}}); err != nil {
 		t.Fatal(err)
@@ -292,6 +298,9 @@ func TestResolveDupesMerges(t *testing.T) {
 	}
 	if ns := l.NotesOf(keep); len(ns) != 1 || ns[0].Text != "Oma am Strand" {
 		t.Errorf("notes not taken over: %+v", ns)
+	}
+	if got := keep.IncludedPlaces(); !slices.Equal(got, []string{"Nordsee", "Fanø", "Rindby"}) {
+		t.Errorf("virtual places: %v", got)
 	}
 	if keep.Place != "Ostsee" || !keep.GPS {
 		t.Errorf("place/position not taken over: %q %v", keep.Place, keep.GPS)

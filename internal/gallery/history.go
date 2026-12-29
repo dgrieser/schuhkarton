@@ -490,12 +490,13 @@ func (l *Library) Names(ids []string) []string {
 // EditBefore is what an edit changed on an item, before it: only the fields
 // the edit set are there.
 type EditBefore struct {
-	ID       string   `json:"id"`
-	Taken    *int64   `json:"taken,omitempty"`
-	Place    *string  `json:"place,omitempty"`
-	Category *string  `json:"category,omitempty"`
-	Desc     *string  `json:"desc,omitempty"`
-	GPS      *GPSEdit `json:"gps,omitempty"`
+	IncludedPlaces *[]string `json:"includedPlaces,omitempty"`
+	ID             string    `json:"id"`
+	Taken          *int64    `json:"taken,omitempty"`
+	Place          *string   `json:"place,omitempty"`
+	Category       *string   `json:"category,omitempty"`
+	Desc           *string   `json:"desc,omitempty"`
+	GPS            *GPSEdit  `json:"gps,omitempty"`
 	// Unset: the fields ("taken", "place") the edit set that no edit had
 	// set before; undo takes the edit's value away (folder, metadata or
 	// the numbers around count again), and the file gets back its own
@@ -518,6 +519,10 @@ func (l *Library) editBefores(items []*Item, companion map[string]bool, e Edit) 
 	var out []EditBefore
 	for _, it := range items {
 		b := EditBefore{ID: it.ID}
+		if e.IncludedPlaces != nil {
+			prev := append([]string{}, it.includedPlaces...)
+			b.IncludedPlaces = &prev
+		}
 		o := l.override(it)
 		if e.Taken != nil || e.Shift != 0 {
 			t := it.Taken
@@ -864,7 +869,7 @@ func (l *Library) UndoChange(id, by string) (EditResult, error) {
 			if n, ok := moved[b.ID]; ok {
 				b.ID = n
 			}
-			e := Edit{Taken: b.Taken, Place: b.Place, Category: b.Category, Desc: b.Desc, GPS: b.GPS, By: by, Alone: true,
+			e := Edit{IncludedPlaces: b.IncludedPlaces, Taken: b.Taken, Place: b.Place, Category: b.Category, Desc: b.Desc, GPS: b.GPS, By: by, Alone: true,
 				Unset: b.Unset, MetaTaken: b.MetaTaken, MetaPlace: b.MetaPlace}
 			if e.Taken != nil && *e.Taken == 0 {
 				e.Taken = nil // an unknown date stays as the edit left it
@@ -875,7 +880,7 @@ func (l *Library) UndoChange(id, by string) (EditResult, error) {
 			if slices.Contains(e.Unset, "place") {
 				e.Place = nil
 			}
-			if e.Taken == nil && e.Place == nil && e.Category == nil && e.Desc == nil && e.GPS == nil && len(e.Unset) == 0 {
+			if e.IncludedPlaces == nil && e.Taken == nil && e.Place == nil && e.Category == nil && e.Desc == nil && e.GPS == nil && len(e.Unset) == 0 {
 				continue
 			}
 			r, e2 := l.EditItems([]string{b.ID}, e)

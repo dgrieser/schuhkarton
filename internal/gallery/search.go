@@ -88,6 +88,7 @@ func timeOfDay(h int) string {
 var seasons = []string{"", "winter", "winter", "fruhling", "fruhling", "fruhling", "sommer", "sommer", "sommer", "herbst", "herbst", "herbst", "winter"}
 
 type doc struct {
+	virtual                                            string // virtual place names, interactive searches only
 	name, album, place, cat, date, cam, kw, desc, kind string
 	notes                                              string // notes by people with an account
 	aiTags, aiDesc                                     string // AI tags (padded with spaces) and descriptions, both languages
@@ -104,6 +105,7 @@ func (d *doc) setAI(a *AIInfo) {
 type searchIndex struct {
 	mu      sync.Mutex
 	ver     string
+	virtual *[]VirtualPlace
 	aiVer   int64
 	noteVer int64
 	ocrVer  int64
@@ -230,6 +232,7 @@ func (l *Library) index() *searchIndex {
 	defer si.mu.Unlock()
 	items := l.Items()
 	ver := fmt.Sprintf("%d:%p", len(items), items)
+	rules := l.virtual.Load()
 	aiVer := l.ai.ver.Load()
 	noteVer := l.notes.ver.Load()
 	ocrVer := l.ocr.ver.Load()
@@ -239,15 +242,17 @@ func (l *Library) index() *searchIndex {
 	// for suggestions is refreshed at most once a minute. Notes count at once.
 	// new texts reach the docs right away too (updateText); forgotten ones
 	// (recognize again) need a rebuild, also at most once a minute.
-	if si.ver == ver && si.noteVer == noteVer && (si.aiVer == aiVer || time.Since(si.builtAt) < time.Minute) &&
+	if si.virtual == rules && si.ver == ver && si.noteVer == noteVer && (si.aiVer == aiVer || time.Since(si.builtAt) < time.Minute) &&
 		((si.ocrVer == ocrVer && si.spVer == spVer && si.geoVer == geoVer) || time.Since(si.builtAt) < time.Minute) {
 		return si
 	}
 	docs := make(map[string]*doc, len(items))
 	places, cats, cams, years := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	tags := map[string]map[string]int{"de": {}, "en": {}}
+	groups := l.PlaceGroups(items)
 	for _, it := range items {
-		docs[it.ID] = l.buildDoc(it)
+		d := l.buildDoc(it)
+		docs[it.ID] = d
 		if it.LivePhoto != "" {
 			continue
 		}
@@ -259,8 +264,11 @@ func (l *Library) index() *searchIndex {
 				tags["en"][t]++
 			}
 		}
-		if it.Place != "" {
-			places[it.Place]++
+		for _, name := range groups.allNames(it, l.GeoPlace(it)) {
+			places[name]++
+			if name != it.Place {
+				d.virtual += " " + fold(name)
+			}
 		}
 		if it.Category != "" {
 			cats[it.Category]++
@@ -286,6 +294,7 @@ func (l *Library) index() *searchIndex {
 	add(years, "jahr", "jahr:")
 	sort.Slice(facets, func(a, b int) bool { return facets[a].Count > facets[b].Count })
 	si.docs, si.facets, si.ver, si.builtAt, si.aiVer, si.tags = docs, facets, ver, time.Now(), aiVer, tags
+	si.virtual = rules
 	si.noteVer, si.ocrVer, si.spVer, si.geoVer = noteVer, ocrVer, spVer, geoVer
 	return si
 }
@@ -403,6 +412,9 @@ func (l *Library) Search(q, user, lang string) []Hit {
 func (l *Library) SearchGallery(q, user, lang string) ([]Hit, []facet) {
 	terms := parseQuery(q)
 	idx := l.events.index.Load()
+	if idx == nil {
+		idx = &eventIndex{}
+	} // non-nil also enables virtual places
 	hits := l.searchItems(terms, user, lang, idx)
 	if len(hits) == 0 {
 		return hits, nil
@@ -531,6 +543,9 @@ func (l *Library) searchItems(terms []term, user, lang string, events *eventInde
 				return 0, ""
 			}
 			score, snippet := matchTerm(d, people[it.ID], it, t)
+			if events != nil && d.virtual != "" && (t.field == "" || t.field == "place") && contains(d.virtual, t.words) && !contains(d.place, t.words) {
+				score += 10
+			}
 			if events != nil && t.field == "" {
 				for _, link := range events.links[it.ID] {
 					if contains(link.folded, t.words) {

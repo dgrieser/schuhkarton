@@ -15,6 +15,24 @@ import (
 // duplicates and the history of changes (the trash is for everybody: trash.go).
 func (s *Server) adminRoutes(mux *http.ServeMux, admin func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("POST /api/admin/edit", admin(s.adminEdit))
+	mux.HandleFunc("GET /api/admin/virtual-places", admin(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, r, map[string]any{"rules": s.lib.PlaceGroups(s.lib.Items()).Rules, "sources": s.lib.PlaceSources(), "places": s.lib.Places()})
+	}))
+	mux.HandleFunc("POST /api/admin/virtual-places", admin(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			gallery.VirtualPlace
+			Reset bool `json:"reset"`
+		}
+		if err := readJSON(r, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := s.lib.SaveVirtualPlace(req.VirtualPlace, req.Reset); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, r, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("POST /api/admin/unreadable/retry", admin(s.adminRetryUnreadable))
 	mux.HandleFunc("POST /api/admin/unreadable/exclude", admin(s.adminExcludeUnreadable))
 	mux.HandleFunc("POST /api/admin/unreadable/repair", admin(s.adminRepairUnreadable))
@@ -129,15 +147,16 @@ func parseWallClock(v string) (int64, bool) {
 
 func (s *Server) adminEdit(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs      []string `json:"ids"`
-		Taken    *string  `json:"taken"`
-		Shift    int64    `json:"shift"` // seconds
-		Place    *string  `json:"place"`
-		Category *string  `json:"category"`
-		Desc     *string  `json:"desc"`
-		Lat      *float64 `json:"lat"`
-		Lon      *float64 `json:"lon"`
-		ClearGPS bool     `json:"clearGps"`
+		IDs            []string  `json:"ids"`
+		Taken          *string   `json:"taken"`
+		Shift          int64     `json:"shift"` // seconds
+		Place          *string   `json:"place"`
+		IncludedPlaces *[]string `json:"includedPlaces"`
+		Category       *string   `json:"category"`
+		Desc           *string   `json:"desc"`
+		Lat            *float64  `json:"lat"`
+		Lon            *float64  `json:"lon"`
+		ClearGPS       bool      `json:"clearGps"`
 		// NoPlaceOnly: only files still without a place name
 		NoPlaceOnly bool `json:"noPlaceOnly"`
 	}
@@ -145,7 +164,7 @@ func (s *Server) adminEdit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	e := gallery.Edit{Shift: req.Shift, Place: req.Place, Category: req.Category, Desc: req.Desc, By: userName(r), NoPlaceOnly: req.NoPlaceOnly}
+	e := gallery.Edit{IncludedPlaces: req.IncludedPlaces, Shift: req.Shift, Place: req.Place, Category: req.Category, Desc: req.Desc, By: userName(r), NoPlaceOnly: req.NoPlaceOnly}
 	if req.Taken != nil && *req.Taken != "" {
 		t, ok := parseWallClock(*req.Taken)
 		if !ok {
@@ -174,6 +193,9 @@ func editInfo(taken *string, shift int64, e gallery.Edit) map[string]any {
 	if shift != 0 {
 		fields = append(fields, "taken")
 		info["shift"] = shift
+	}
+	if e.IncludedPlaces != nil {
+		fields = append(fields, "includedPlaces")
 	}
 	if e.Place != nil {
 		fields = append(fields, "place")
