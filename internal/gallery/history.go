@@ -831,6 +831,23 @@ func (l *Library) canUndo(c *Change, inTrash map[string]bool) (bool, string) {
 // ErrNotUndoable: the change cannot be undone (any more).
 var ErrNotUndoable = errors.New("lässt sich nicht mehr zurücknehmen")
 
+// editByOp finds the exact edit behind a wizard decision. Many other
+// changes can have finished since the client received its receipt.
+func (l *Library) editByOp(op, by string) (id string, undone, found bool) {
+	if op == "" || l.hist == nil {
+		return "", false, false
+	}
+	l.hist.mu.Lock()
+	defer l.hist.mu.Unlock()
+	for i := len(l.hist.list) - 1; i >= 0; i-- {
+		c := l.hist.list[i]
+		if c.Op == op && c.Kind == ChEdit && c.By == by {
+			return c.ID, c.Undone != 0, true
+		}
+	}
+	return "", false, false
+}
+
 // UndoChange undoes a change by an admin (by) and marks it as undone.
 func (l *Library) UndoChange(id, by string) (EditResult, error) {
 	var res EditResult

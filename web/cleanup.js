@@ -380,6 +380,7 @@
   // files whose decision is still on its way: not offered again meanwhile (turned twice …)
   // (id -> kind; also kept out of the counts: the server counts them until they are through)
   const pending = new Map();
+  let paintPlaces;
   async function list(kind) {
     // those on their way when asking: the answer may still list them, also once they are done
     const was = new Set(pending.keys());
@@ -786,6 +787,9 @@
         };
       };
       const initial = C.status;
+      if (kind === 'place') paintPlaces = () => {
+        if (here() && !full) paint(L.place, C.status);
+      };
       paint(items, initial);
       await status;
       if (!here()) return;
@@ -1324,7 +1328,9 @@
     reload = setTimeout(async () => {
       try {
         await SK.loadItems(true);
-        if (!SK.Viewer.open_ && SK.galleryPage() && !SK.refreshGallery()) SK.rerender();
+        if (SK.Viewer.open_) return;
+        if (SK.route().view === 'orte') $('#pc')?.skRefresh?.();
+        else if (SK.route().view === 'ort' || (SK.galleryPage() && !SK.refreshGallery())) SK.rerender();
       } catch { /* the next status poll retries */ }
     }, 750);
   };
@@ -1375,20 +1381,20 @@
     },
   };
 
-  // an edit through the queue, undone by its history entry
-  const editAct = async (c, body) => {
-    const r = applied(await ui.call('/api/admin/edit', { ids: [c.id], ...body }));
-    const hid = r?.op ? await historyOf(r.op, 'edit') : '';
-    return r && {
-      async undo() {
-        const id = hid || (r.op && await historyOf(r.op, 'edit'));
-        if (!id) { toast(t('Nicht mehr rückgängig zu machen')); return null; }
-        return ui.call(`/api/admin/history/${encodeURIComponent(id)}/undo`, {}).then(applied);
-      },
-    };
+  // The receipt is enough to cancel a queued place edit or undo the
+  // exact saved change. Don't wait for the background status poll.
+  const editAct = async (c, body, entry) => {
+    const handle = (op) => ({
+      undo: () => ui.call(`/api/admin/edit/${encodeURIComponent(op)}/undo`, {}, { priority: true }),
+    });
+    const r = await ui.call('/api/admin/edit', { ids: [c.id], ...body }, {
+      onAccepted: ({ op }) => { if (op) entry?.accepted(handle(op)); },
+    });
+    if (entry?.reverted || (entry?.backing && r?.changed === 0)) return null;
+    return applied(r) && handle(r.op);
   };
   // the place: only while the file still has none, when it had none
-  ACTS.place = (c, fields) => editAct(c, { ...fields, noPlaceOnly: c.from === 'near' });
+  ACTS.place = (c, fields, entry) => editAct(c, { ...fields, noPlaceOnly: c.from === 'near' }, entry);
   // the date confirmed: kept as an edit (exact from now on, also when the photos around go)
   ACTS.date = (c, taken) => editAct(c, { taken });
 
@@ -1444,6 +1450,12 @@
       removeEventListener('resize', onResize);
       full = null;
       document.body.classList.remove('locked');
+      if (kind === 'place') {
+        // Rebuild the filtered grid from the local list before the next frame.
+        paintPlaces?.();
+        refreshCounts();
+        return;
+      }
       allSettled().then(() => { // the page shows what is left once the decisions are through
         if (SK.route().view === d.route) SK.render();
         refreshCounts();
@@ -1473,7 +1485,7 @@
         btn.disabled = true;
         let all;
         try { all = await list(kind); } catch { toast(t('Nicht erreichbar')); btn.disabled = false; return; }
-        if (!el.isConnected || !ended) return;
+        if (!el.isConnected || !ended || undoing) return;
         const next = roundOf(all.filter(matches));
         if (!next.length) { toast(t(all.length ? 'Keine Treffer' : d.empty)); close(); return; }
         for (const c of next) byId.set(c.id, c);
@@ -1491,7 +1503,10 @@
       const current = ids[pos];
       pos -= ids.slice(0, pos).filter((id) => gone.has(id)).length;
       ids = ids.filter((id) => !gone.has(id));
-      for (let n = done.length - 1; n >= 0; n--) if (gone.has(done[n].id)) done.splice(n, 1);
+      for (let n = done.length - 1; n >= 0; n--) if (gone.has(done[n].id)) {
+        delete done[n].candidate;
+        done.splice(n, 1);
+      }
       L[kind] = (L[kind] || []).filter((c) => !gone.has(c.id));
       if (ended) { pos = ids.length; end(); return false; }
       if (gone.has(current)) {
@@ -1516,6 +1531,15 @@
       turn = null;
       if (pos + 1 < ids.length) { pos++; render(); } else end();
     };
+    // Keep the full list, including items outside the active filter, in sync
+    // with decisions across rounds. Restore the original position on Back or error.
+    const restorePlace = (entry) => {
+      if (!entry.candidate) return;
+      if (!L.place.some((c) => c.id === entry.candidate.id)) {
+        L.place.splice(entry.index, 0, entry.candidate);
+      }
+      paintPlaces?.();
+    };
     // a decision: shown done at once, sent in the background
     const decide = (what, arg) => {
       const c = cur();
@@ -1530,14 +1554,36 @@
         stats[what]++;
         countHere(kind, -1);
         pending.set(c.id, kind);
+        if (kind === 'place') {
+          entry.index = L.place.findIndex((it) => it.id === c.id);
+          if (entry.index >= 0) entry.candidate = L.place.splice(entry.index, 1)[0];
+          if (what === 'place' && arg.place !== undefined) {
+            const it = S.placePreviews.get(c.id) || itemOf(c) || {};
+            entry.before = { p: it.p, vp: it.vp };
+            // Retain other virtual memberships until the server recomputes them.
+            entry.preview = { p: SK.canonicalPlace(arg.place), vp: it.vp?.filter((p) => p !== SK.canonicalPlace(it.p)) };
+            S.placePreviews.set(c.id, entry.preview);
+          }
+        }
+        if (what === 'place') entry.receipt = new Promise((resolve) => { entry.accepted = resolve; });
         entry.act = later(async () => {
-          const r = await (what === 'keep' ? ACTS.keep(kind, c) : what === 'rotate' || what === 'place' || what === 'date' ? ACTS[what](c, arg) : ACTS[what](c)).catch(() => null);
+          const r = await (what === 'keep' ? ACTS.keep(kind, c) : what === 'rotate' || what === 'place' || what === 'date' ? ACTS[what](c, arg, entry) : ACTS[what](c)).catch(() => null);
+          // A slow poll may finish after Back and even after a replacement decision.
+          if (entry.reverted) return null;
+          if (entry.preview) {
+            if (r) entry.preview.settled = true;
+            else if (S.placePreviews.get(c.id) === entry.preview) {
+              S.placePreviews.delete(c.id);
+              reloadSoon();
+            }
+          }
           if (!r) { // it failed: the message said why; the summary of a round over says so too
             entry.failed = true;
             countHere(kind, 1);
+            restorePlace(entry);
             if (entry.round === roundNo) {
               stats[what]--;
-              if (ended && el.isConnected) end();
+              if (ended && el.isConnected && !undoing) end();
             }
           }
           else if (what !== 'keep' || kind === 'dates') reloadSoon();
@@ -1560,12 +1606,31 @@
       }
       if (e.what === 'later') { putOff.delete(e.id); stats.later--; } else {
         undoing = true; // no new decision meanwhile
-        const r = await e.act;
-        // a decision that failed changed nothing; one whose undo fails stays (the message says why)
-        const u = r && await later(() => r.undo()); // tracked: closing waits for it too
+        if (kind === 'place') {
+          e.backing = true;
+          render(byId.get(e.id));
+        }
+        // Track the whole undo, including a tap before the save receipt arrives.
+        const u = await later(async () => {
+          // Prefer the final result when both have settled. A skipped or
+          // failed edit has no history entry and needs no server undo.
+          const r = e.receipt ? await Promise.race([e.act, e.receipt]) : await e.act;
+          return r ? r.undo() : { ok: true }; // a failed decision needs no undo
+        }).catch(() => null);
         undoing = false;
-        if (r && !u) return;
-        if (u) { stats[e.what]--; countHere(kind, 1); reloadSoon(); loadStatus(true); }
+        e.backing = false;
+        if (!u) {
+          if (kind === 'place' && el.isConnected) render();
+          return;
+        }
+        e.reverted = true;
+        pending.delete(e.id);
+        if (!e.failed) { stats[e.what]--; countHere(kind, 1); reloadSoon(); loadStatus(true); }
+        if (e.before && !e.failed) S.placePreviews.delete(e.id);
+        if (done.at(-1) !== e) {
+          if (el.isConnected) render();
+          return;
+        }
         // filed again by the undo: the file has another id now
         // (one file: the only id the undo names; filing after the decision gave it one in between)
         const nids = Object.values(u?.ids || {});
@@ -1575,8 +1640,11 @@
           byId.delete(e.id);
           if (c) { c.id = nid; byId.set(nid, c); }
           ids = ids.map((x) => (x === e.id ? nid : x));
+          if (e.candidate) e.candidate.id = nid;
           e.id = nid;
         }
+        if (e.before && !e.failed) S.placePreviews.set(e.id, { ...e.before, settled: true });
+        if (!e.failed) restorePlace(e);
       }
       if (done.at(-1) !== e) return; // removed in the other tab while undo was pending
       done.pop();
@@ -1615,14 +1683,14 @@
       fit();
     };
     // the main button: orientation as the picture is shown (turned: turn it, as it is: keep it)
-    const yesOf = () => kind === 'orient' ? (turn ? [t('Drehen'), 'rotate'] : [t('So lassen'), 'check'])
+    const yesOf = (c = cur()) => kind === 'orient' ? (turn ? [t('Drehen'), 'rotate'] : [t('So lassen'), 'check'])
       : kind === 'small' ? [t('Löschen'), 'trash'] : kind === 'docs' ? [t('Dokument'), 'file']
         : kind === 'dates' ? [t('Speichern'), 'check']
-          : kind === 'place' && cur()?.from === 'near' ? [t('Übernehmen'), 'pin'] : [t('Stimmt'), 'check'];
-    const yesHTML = () => { const [l, ic] = yesOf(); return `${icon(ic)}<span>${esc(l)}</span>`; };
-    const render = () => {
-      if (ended) { end(); return; }
-      const c = cur();
+          : kind === 'place' && c?.from === 'near' ? [t('Übernehmen'), 'pin'] : [t('Stimmt'), 'check'];
+    const yesHTML = (c) => { const [l, ic] = yesOf(c); return `${icon(ic)}<span>${esc(l)}</span>`; };
+    const render = (preview) => {
+      if (ended && !preview) { end(); return; }
+      const c = preview || cur();
       if (!c) { end(); return; }
       if (kind === 'orient' && turn === null) turn = picked = c.turn;
       const when = kind !== 'dates' && c.taken ? dayTime(c.taken) : '';
@@ -1659,9 +1727,14 @@
           ${kind === 'docs' ? `<button type="button" data-del title="${esc(t('In den Papierkorb (Entf)'))}">${icon('trash')}</button>` : ''}
           ${noLabel ? `<button type="button" data-keep ${kind === 'place' && c.from !== 'near' ? 'disabled' : ''} title="${esc(noLabel)} (K)">${esc(noLabel)}</button>` : ''}
           <button type="button" data-later title="${esc(t('Später entscheiden'))} (→)">${esc(t('Später'))}</button>
-          <button type="button" class="primary" data-yes title="${esc(yesOf()[0])} (Enter)">${yesHTML()}</button></div></div>`;
+          <button type="button" class="primary" data-yes title="${esc(yesOf(c)[0])} (Enter)">${yesHTML(c)}</button></div></div>`;
       bindControls();
       $('.qz-prog', el).textContent = ids.length > 1 ? `${num(pos + 1)} / ${num(ids.length)}` : '';
+      if (preview) {
+        $('.qz-prog', el).textContent = t('Wird rückgängig gemacht …');
+        $('.qz-prog', el).setAttribute('role', 'status');
+        for (const b of $$('button:not([data-x])', el)) b.disabled = true;
+      }
       if (kind === 'dates') bindDateReview(el, c, fit);
       $('[data-change-place]', el)?.addEventListener('click', () => {
         ui.editPlace(c, (fields) => {
@@ -1677,7 +1750,7 @@
       });
       if (img.complete) fit();
       $('.dp-stage', el).onclick = (e) => {
-        if (e.target.closest('.review-tab')) return;
+        if (preview || e.target.closest('.review-tab')) return;
         if (e.target.closest('[data-open]') || kind !== 'orient') { openViewer(); return; }
         setTurn(turn ? 0 : picked || c.turn); // a tap: turned as picked, or as it is
       };
@@ -1715,6 +1788,7 @@
       if (!el.isConnected) { removeEventListener('keydown', onKey, true); removeEventListener('resize', onResize); return; }
       if (SK.Viewer.open_ || $('.dt-picker[open]') || $('.adm-dlg') || $('.adm-menu') || SK.isTyping(e.target)) return;
       if (e.key === 'Escape') close();
+      else if (undoing) return;
       else if (e.key === 'ArrowLeft' || e.key === 'z' || e.key === 'Z') stepBack();
       else if (ended) return;
       else if (e.key === 'Enter' && !e.target.closest?.('button, a')) yes();

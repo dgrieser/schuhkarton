@@ -57,6 +57,7 @@ const (
 	OpMove       = "move"
 	OpRotate     = "rotate"
 	OpEdit       = "edit"
+	OpUndoEdit   = "undo-edit"
 	OpDupes      = "dupes"
 	OpCheckFaces = "check-faces"
 )
@@ -488,6 +489,40 @@ func (l *Library) Enqueue(kind, by string, admin bool, args any) (*Op, error) {
 	return &cp, nil
 }
 
+// UndoEditOp uses the receipt, even if the browser has not polled the
+// result yet. Cancel untouched work under the same lock as opStep. An edit
+// replayed after a restart may already have written files (Prog is saved
+// before the first write), so let it finish and undo it in queue order.
+func (l *Library) UndoEditOp(id, by string) (*Op, error) {
+	q := l.ops
+	q.mu.Lock()
+	op := q.byID[id]
+	if op != nil && (op.Kind != OpEdit || op.By != by) {
+		q.mu.Unlock()
+		return nil, ErrNotUndoable
+	}
+	if op != nil && op.State == "queued" && len(op.Prog) == 0 {
+		ev := opEvent{ID: id, State: "done", At: nowUnix(), Res: &EditResult{}}
+		if err := q.write(ev); err != nil {
+			q.mu.Unlock()
+			return nil, err
+		}
+		op.State, op.End, op.Res = ev.State, ev.At, ev.Res
+		close(q.done[id])
+		cp := *op
+		q.mu.Unlock()
+		return &cp, nil
+	}
+	q.mu.Unlock()
+	// History outlives queue receipts. A long review can outlast opKeep.
+	if op == nil {
+		if _, _, ok := l.editByOp(id, by); !ok {
+			return nil, ErrNotUndoable
+		}
+	}
+	return l.Enqueue(OpUndoEdit, by, true, id)
+}
+
 // runQueued does what is queued now, without the background loop.
 func (l *Library) runQueued() {
 	for l.opStep() {
@@ -886,6 +921,24 @@ func (l *Library) runOp(op *Op) (res EditResult, err error) {
 			return res, err
 		}
 		res, err = l.runRotate(op, a)
+	case OpUndoEdit:
+		var target string
+		if !op.Admin || json.Unmarshal(op.Args, &target) != nil || target == "" {
+			return res, ErrNotUndoable
+		}
+		id, undone, found := l.editByOp(target, op.By)
+		if found {
+			if undone {
+				return res, nil
+			} // replay or duplicate request
+			return l.UndoChange(id, op.By)
+		}
+		// A guarded edit may have skipped this file or failed before writing.
+		if original := l.OpStatus(target); original != nil && original.Kind == OpEdit && original.By == op.By &&
+			(original.State == "failed" || original.State == "done" && original.Res != nil && original.Res.Changed == 0) {
+			return res, nil
+		}
+		return res, ErrNotUndoable
 	case OpEdit:
 		var a EditArgs
 		if err = json.Unmarshal(op.Args, &a); err != nil {
