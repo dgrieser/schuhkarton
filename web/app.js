@@ -181,6 +181,7 @@
   // ---------------------------------------------------------------------------
   const S = {
     items: [], byId: new Map(), version: -1, loadedAt: 0,
+    placePreviews: new Map(), // wizard decisions until a post-save snapshot arrives
     leaving: new Set(), // ids deleted here, kept out of item reloads until the server has done it
     people: [], peopleById: new Map(), peopleInfo: {},
     pending: new Map(), // names given that no person has yet (grouping catches up behind): name -> face {item, idx} or null
@@ -415,6 +416,7 @@
   // Same-named cities and groups share one card and one filter.
   const canonicalPlace = (name) => S.placeAliases?.get(name?.trim().toLowerCase()) || name;
   const placeNames = (it) => {
+    it = S.placePreviews.get(it.id) || it;
     const groups = it.vp || [];
     return it.p && !groups.some((s) => s.toLowerCase() === canonicalPlace(it.p).trim().toLowerCase()) ? [it.p, ...groups] : groups;
   };
@@ -424,9 +426,13 @@
   let listRequest = 0, listApplied = 0;
   async function loadItems(quiet) {
     const request = ++listRequest;
+    const settled = [...S.placePreviews].filter(([, place]) => place.settled);
     const res = await api('/api/items', { quiet });
     if (request < listApplied) return;
     listApplied = request;
+    for (const [id, place] of settled) {
+      if (S.placePreviews.get(id) === place) S.placePreviews.delete(id);
+    }
     for (const it of res.items) it.dc = !!it.dc; // the server knows the document folders
     // items deleted here whose deletion still waits in the queue stay away until it settled
     const items = S.leaving.size ? res.items.filter((it) => !S.leaving.has(it.id)) : res.items;
@@ -4496,15 +4502,20 @@
     },
 
     orte(view) {
-      const m = new Map();
-      for (const it of S.items) for (const name of placeNames(it)) {
-        let p = m.get(name);
-        if (!p) m.set(name, (p = { name, items: [], virtual: it.vp?.includes(name) }));
-        p.items.push(it);
-      }
+      let places;
+      const refresh = () => {
+        const m = new Map();
+        for (const it of S.items) for (const name of placeNames(it)) {
+          let p = m.get(name);
+          if (!p) m.set(name, (p = { name, items: [], virtual: it.vp?.includes(name) }));
+          p.items.push(it);
+        }
+        places = [...m.values()];
+        $('.head .sub', view).textContent = pl(places.length, '{n} Ort', '{n} Orte');
+        draw();
+      };
       const order = { count: (a, b) => b.items.length - a.items.length, name: (a, b) => a.name.localeCompare(b.name), new: (a, b) => b.items[0].t - a.items[0].t };
-      const places = [...m.values()];
-      view.innerHTML = `<div class="head"><div><h1>${t('Orte')}</h1><div class="sub">${pl(places.length, '{n} Ort', '{n} Orte')}</div></div>
+      view.innerHTML = `<div class="head"><div><h1>${t('Orte')}</h1><div class="sub"></div></div>
         <div class="tools grow"><input class="filter-in" id="pf" placeholder="${t('Ort filtern …')}" type="search">${cardTools('places', [['count', 'Meiste Fotos'], ['new', 'Neueste'], ['name', 'Name']])}</div></div><div class="cards" id="pc"></div>`;
       const draw = (f = $('#pf', view).value) => {
         const fl = f.toLowerCase();
@@ -4517,14 +4528,19 @@
         }).join('') || `<div class="empty">${t('Keine Orte.')}</div>`;
       };
       bindCardTools($('.head', view), $('#pc', view), 'places', () => draw());
-      draw();
+      // A background edit can settle while the user is typing in the filter.
+      $('#pc', view).skRefresh = refresh;
+      refresh();
       $('#pf', view).oninput = (e) => draw(e.target.value);
     },
 
     ort(view, name) {
       name = canonicalPlace(name);
       const key = name.toLowerCase();
-      const items = S.items.filter((it) => it.p === name || it.vp?.some((s) => s.toLowerCase() === key));
+      const items = S.items.filter((it) => {
+        const { p, vp } = S.placePreviews.get(it.id) || it;
+        return p === name || vp?.some((s) => s.toLowerCase() === key);
+      });
       const gps = items.filter((it) => it.la !== undefined);
       galleryView(view, {
         title: `<a href="#/orte" class="muted" style="color:var(--muted)">${t('Orte')}</a> / ${esc(name)}`,

@@ -15,6 +15,14 @@ import (
 // duplicates and the history of changes (the trash is for everybody: trash.go).
 func (s *Server) adminRoutes(mux *http.ServeMux, admin func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("POST /api/admin/edit", admin(s.adminEdit))
+	mux.HandleFunc("POST /api/admin/edit/{op}/undo", admin(func(w http.ResponseWriter, r *http.Request) {
+		op, err := s.lib.UndoEditOp(r.PathValue("op"), userName(r))
+		if err != nil {
+			writeJSON(w, r, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.opResult(w, r, op)
+	}))
 	mux.HandleFunc("GET /api/admin/virtual-places", admin(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, r, map[string]any{"rules": s.lib.PlaceGroups(s.lib.Items()).Rules, "sources": s.lib.PlaceSources(), "places": s.lib.Places()})
 	}))

@@ -687,6 +687,7 @@ window.I18N.en = {
   "Die letzten {d} Tage. Was älter ist, lässt sich nicht mehr zurücknehmen.": "The last {d} days. Older changes can no longer be undone.",
   "Das letzte Jahr. Was älter ist, lässt sich nicht mehr zurücknehmen.": "The last year. Older changes can no longer be undone.",
   "Rückgängig gemacht": "Undone",
+  "Wird rückgängig gemacht …": "Undoing …",
   "zu alt": "too old",
   "nicht mehr im Papierkorb": "no longer in the trash",
   "nicht mehr da": "no longer there",

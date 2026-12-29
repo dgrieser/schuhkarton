@@ -715,3 +715,86 @@ func TestOpsJournalUnreadable(t *testing.T) {
 		t.Errorf("journal still in place: %v", err)
 	}
 }
+
+// A quick round can advance through many place decisions while the worker
+// is busy. Back cancels untouched work, even across a restart.
+func TestUndoQueuedPlaceBeforeWrite(t *testing.T) {
+	l, _ := testLib(t, "a.jpg")
+	l.opsOn.Store(true) // hold queued work
+	name := "First"
+	id := byRel(l, "a.jpg").ID
+	op, err := l.Enqueue(OpEdit, "anna", true, EditArgs{IDs: []string{id}, Edit: Edit{Place: &name, NoPlaceOnly: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.UndoEditOp(op.ID, "another"); err == nil {
+		t.Fatal("canceled another account's work")
+	}
+	undo, err := l.UndoEditOp(op.ID, "anna")
+	if err != nil || undo.State != "done" || l.OpsWaiting() != 0 {
+		t.Fatalf("cancel: %v %+v", err, undo)
+	}
+	l2 := reopen(t, l)
+	l2.runQueued()
+	if l2.Get(id).Place != "" {
+		t.Fatal("canceled edit ran on restart")
+	}
+	if h, _, _ := l2.History("", 1, ChEdit, ""); len(h) != 0 {
+		t.Fatal("canceled edit reached history")
+	}
+}
+
+func TestUndoPlaceByReceipt(t *testing.T) {
+	l, _ := testLib(t, "2019/06 Juni Hille/a.jpg")
+	item := l.Items()[0]
+	name := "Nordby"
+	op, err := l.Enqueue(OpEdit, "anna", true, EditArgs{IDs: []string{item.ID}, Edit: Edit{Place: &name, GPS: &GPSEdit{Lat: 55.5, Lon: 8.4}}})
+	if err != nil || op.State != "done" || l.Get(item.ID).Place != name {
+		t.Fatalf("edit: %v %+v", err, op)
+	}
+	for i := 0; i < 35; i++ {
+		l.Record(Change{Kind: ChEdit, Op: fmt.Sprint(i), By: "anna"}, nil)
+	}
+	for i := 0; i < 2; i++ {
+		undo, err := l.UndoEditOp(op.ID, "anna")
+		if err != nil || undo.State != "done" {
+			t.Fatalf("undo: %v %+v", err, undo)
+		}
+		if it := l.Get(item.ID); it.Place != "Hille" || it.GPS || !it.placeFolder {
+			t.Fatalf("place not restored: %q GPS %t folder %t", it.Place, it.GPS, it.placeFolder)
+		}
+	}
+}
+
+// A restarted edit with progress is not safe to cancel. The undo must
+// follow it, and an immediate correction must see the original empty place.
+func TestUndoPlaceDuringReplay(t *testing.T) {
+	l, _ := testLib(t, "x.jpg")
+	id := l.Items()[0].ID
+	first, next := "Old", "New"
+	e := Edit{Place: &first, NoPlaceOnly: true}
+	l.opsOn.Store(true)
+	op, err := l.Enqueue(OpEdit, "anna", true, EditArgs{IDs: []string{id}, Edit: e})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.opProgress(l.ops.byID[op.ID], l.EditBefores([]string{id}, e)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.EditItems([]string{id}, e); err != nil {
+		t.Fatal(err)
+	}
+	undo, err := l.UndoEditOp(op.ID, "anna")
+	if err != nil || undo.State != "queued" {
+		t.Fatalf("expected queued undo: %v %+v", err, undo)
+	}
+	_, err = l.Enqueue(OpEdit, "anna", true, EditArgs{IDs: []string{id}, Edit: Edit{Place: &next, NoPlaceOnly: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2 := reopen(t, l)
+	l2.runQueued()
+	if u := l2.OpStatus(undo.ID); u.State != "done" || l2.Get(id).Place != next {
+		t.Fatalf("undo: %+v place: %q", u, l2.Get(id).Place)
+	}
+}

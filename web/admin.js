@@ -69,11 +69,11 @@
   // call posts and returns the result; work that runs in the background queue is waited for
   // (the page goes on meanwhile, and the work also when the page closes). quiet: a test for
   // errors that are no news to anybody; such a one comes back as { ok: false, quiet: true, error }
-  async function call(path, body, { quiet, onAccepted } = {}) {
+  async function call(path, body, { quiet, onAccepted, priority } = {}) {
     try {
       const receipt = await post(path, body);
-      if (receipt.ok) onAccepted?.();
-      const r = await untilDone(receipt);
+      if (receipt.ok) onAccepted?.(receipt);
+      const r = await untilDone(receipt, priority);
       if (!r.ok) throw new Error(r.error || t('Fehler'));
       return r;
     } catch (e) {
@@ -87,11 +87,13 @@
   // The server executes edits in order. One outstanding long poll keeps
   // connections available for the next image and for subsequent decisions.
   let polling = Promise.resolve();
-  async function untilDone(r) {
+  async function untilDone(r, priority = false) {
     while (r?.ok && r.pending) {
       try {
-        const poll = polling.then(() => api(`/api/ops/${encodeURIComponent(r.op)}?wait=20`, { quiet: true }));
-        polling = poll.catch(() => {});
+        // An explicit Back action must not wait behind the background
+        // polls for every decision made earlier in the round.
+        const poll = (priority ? Promise.resolve() : polling).then(() => api(`/api/ops/${encodeURIComponent(r.op)}?wait=20`, { quiet: true }));
+        if (!priority) polling = poll.catch(() => {});
         r = await poll;
       } catch (e) {
         const m = String(e.message);
