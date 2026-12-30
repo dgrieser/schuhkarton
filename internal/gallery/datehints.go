@@ -1,6 +1,7 @@
 package gallery
 
 import (
+	"cmp"
 	"math"
 	"math/bits"
 	"path"
@@ -12,16 +13,26 @@ import (
 // DateHint is a review option, never an input to indexing. A year or a
 // time of day changes only that part of the editor's current value.
 type DateHint struct {
-	Source    string   `json:"source"`
-	Taken     int64    `json:"taken,omitempty"`
-	Clock     bool     `json:"clock,omitempty"`
-	Year      int      `json:"year,omitempty"`
-	YearError int      `json:"yearError,omitempty"`
-	Month     int      `json:"month,omitempty"`
-	Period    string   `json:"period,omitempty"`
-	Refs      []string `json:"refs,omitempty"`
-	Event     string   `json:"event,omitempty"`
+	Source    string          `json:"source"`
+	Taken     int64           `json:"taken,omitempty"`
+	Clock     bool            `json:"clock,omitempty"`
+	Year      int             `json:"year,omitempty"`
+	YearError int             `json:"yearError,omitempty"`
+	Month     int             `json:"month,omitempty"`
+	Period    string          `json:"period,omitempty"`
+	Refs      []string        `json:"refs,omitempty"`
+	Event     string          `json:"event,omitempty"`
+	Photos    []DateReference `json:"photos,omitempty"`
 }
+
+// DateReference pairs a trusted capture date with the photo used for comparison.
+// Only requested for the open editor, never used to score automatic suggestions.
+type DateReference struct {
+	ID    string `json:"id"`
+	Taken int64  `json:"taken"`
+}
+
+const maxDateRefs = 12
 
 type datedFace struct {
 	name string
@@ -161,6 +172,11 @@ type sceneMatch struct {
 	score, distance, tags, face float64
 }
 
+// Even a near-identical face needs visual context.
+func (m sceneMatch) convincing() bool {
+	return m.score >= 1.25 && (m.distance < 22 || m.tags >= .22)
+}
+
 func matchScene(a, b *datePhoto) sceneMatch {
 	m := sceneMatch{it: b.it, distance: frameDistance(a.sig, b.sig)}
 	var sum, shared float64
@@ -205,43 +221,72 @@ func sameDay(a, b int64) bool {
 	return x.Year() == y.Year() && x.YearDay() == y.YearDay()
 }
 
+type faceVote struct {
+	it  *Item
+	sim float32
+}
+
+func (idx *dateIndex) faceDays(p *datePhoto, f datedFace) []faceVote {
+	days := map[time.Time]faceVote{}
+	for _, q := range idx.people[f.name] {
+		if q.it.ID == p.it.ID {
+			continue
+		}
+		d := time.Unix(q.it.Taken, 0).UTC().Truncate(24 * time.Hour)
+		for _, g := range q.faces {
+			if g.name != f.name {
+				continue
+			}
+			if s := faceLikeness(f.face, g.face); s >= .55 && s > days[d].sim {
+				days[d] = faceVote{q.it, s}
+			}
+		}
+	}
+	var ranked []faceVote
+	for _, v := range days {
+		ranked = append(ranked, v)
+	}
+	slices.SortFunc(ranked, func(a, b faceVote) int {
+		if a.sim > b.sim {
+			return -1
+		}
+		if a.sim < b.sim {
+			return 1
+		}
+		return strings.Compare(a.it.ID, b.it.ID)
+	})
+
+	return ranked
+}
+
+// Show the closest matches across all people, with one photo per day.
+// An uncertain year can still have useful individual matches.
+func (idx *dateIndex) faceReferences(p *datePhoto) []DateReference {
+	var votes []faceVote
+	for _, f := range p.faces {
+		ranked := idx.faceDays(p, f)
+		votes = append(votes, ranked[:min(maxDateRefs, len(ranked))]...)
+	}
+	slices.SortStableFunc(votes, func(a, b faceVote) int { return cmp.Compare(b.sim, a.sim) })
+	var refs []DateReference
+	for _, v := range votes {
+		if slices.ContainsFunc(refs, func(r DateReference) bool { return sameDay(r.Taken, v.it.Taken) }) {
+			continue
+		}
+		refs = append(refs, DateReference{v.it.ID, v.it.Taken})
+		if len(refs) == maxDateRefs {
+			break
+		}
+	}
+	return refs
+}
+
 // The closest five distinct days get one vote each, even if a burst
 // contains hundreds of frames. A split vote or conflicting people abstain.
 func (idx *dateIndex) faceYear(p *datePhoto) DateHint {
 	var result DateHint
-	type vote struct {
-		it  *Item
-		sim float32
-	}
 	for _, f := range p.faces {
-		days := map[time.Time]vote{}
-		for _, q := range idx.people[f.name] {
-			if q.it.ID == p.it.ID {
-				continue
-			}
-			d := time.Unix(q.it.Taken, 0).UTC().Truncate(24 * time.Hour)
-			for _, g := range q.faces {
-				if g.name != f.name {
-					continue
-				}
-				if s := faceLikeness(f.face, g.face); s >= .55 && s > days[d].sim {
-					days[d] = vote{q.it, s}
-				}
-			}
-		}
-		var ranked []vote
-		for _, v := range days {
-			ranked = append(ranked, v)
-		}
-		slices.SortFunc(ranked, func(a, b vote) int {
-			if a.sim > b.sim {
-				return -1
-			}
-			if a.sim < b.sim {
-				return 1
-			}
-			return strings.Compare(a.it.ID, b.it.ID)
-		})
+		ranked := idx.faceDays(p, f)
 		if len(ranked) < 3 {
 			continue
 		}
@@ -277,11 +322,13 @@ func (l *Library) sceneHints(idx *dateIndex, p *datePhoto, manual bool) []DateHi
 	}
 	date := time.Unix(base, 0).UTC()
 	var best, frame sceneMatch
+	var similar []sceneMatch
 	var lower, upper *Item
 	prefix, num, number := p.prefix, p.number, p.numbered
 	lo, hi := num-101, num+101
 	var nearby []numbered
-	for _, q := range idx.folders[path.Dir(l.favKey(it))] {
+	folderKey := path.Dir(l.favKey(it))
+	for _, q := range idx.folders[folderKey] {
 		b := q.it
 		if b.ID == it.ID {
 			continue
@@ -291,6 +338,9 @@ func (l *Library) sceneHints(idx *dateIndex, p *datePhoto, manual bool) []DateHi
 			continue
 		}
 		m := matchScene(p, q)
+		if manual && (m.distance < 18 || m.convincing()) {
+			similar = append(similar, m)
+		}
 		if m.score > best.score {
 			best = m
 		}
@@ -322,19 +372,26 @@ func (l *Library) sceneHints(idx *dateIndex, p *datePhoto, manual bool) []DateHi
 		}
 	}
 	if manual && p.sig != nil {
-		for _, folder := range idx.folders {
+		for dir, folder := range idx.folders {
+			if dir == folderKey {
+				continue
+			}
 			for _, q := range folder {
 				if q.it.ID == it.ID {
 					continue
 				}
-				if d := frameDistance(p.sig, q.sig); d < 12 && (frame.it == nil || d < frame.distance) {
-					frame = matchScene(p, q)
+				if d := frameDistance(p.sig, q.sig); d < 12 {
+					m := matchScene(p, q)
+					similar = append(similar, m)
+					if frame.it == nil || d < frame.distance {
+						frame = m
+					}
 				}
 			}
 		}
 	}
-	if best.score < 1.25 || best.distance >= 22 && best.tags < .22 {
-		best = sceneMatch{} // even a near-identical face needs visual context
+	if !best.convincing() {
+		best = sceneMatch{}
 	}
 	conflict := frame.it != nil && best.it != nil && !sameDay(frame.it.Taken, best.it.Taken)
 	for _, m := range []sceneMatch{frame, best} {
@@ -349,6 +406,37 @@ func (l *Library) sceneHints(idx *dateIndex, p *datePhoto, manual bool) []DateHi
 			source = "frame"
 		}
 		out = append(out, DateHint{Source: source, Taken: m.it.Taken, Refs: []string{m.it.ID}})
+	}
+	if len(similar) > 0 {
+		// Keep the first photo tied to the suggestion and its AI event verdict.
+		slices.SortStableFunc(similar, func(a, b sceneMatch) int {
+			if a.distance < 18 && b.distance < 18 {
+				return cmp.Compare(a.distance, b.distance)
+			}
+			if a.distance < 18 {
+				return -1
+			}
+			if b.distance < 18 {
+				return 1
+			}
+			return cmp.Compare(b.score, a.score)
+		})
+		for i, h := range out {
+			if h.Source != "frame" && h.Source != "scene" {
+				continue
+			}
+			photos := []DateReference{{h.Refs[0], h.Taken}}
+			for _, m := range similar {
+				if (m.distance < 18) != (h.Source == "frame") || m.it.ID == h.Refs[0] {
+					continue
+				}
+				photos = append(photos, DateReference{m.it.ID, m.it.Taken})
+				if len(photos) == maxDateRefs {
+					break
+				}
+			}
+			out[i].Photos = photos
+		}
 	}
 	if lower != nil && upper != nil && lower.Taken <= upper.Taken && sameDay(lower.Taken, upper.Taken) &&
 		lower.Model != "" && lower.Make == upper.Make && lower.Model == upper.Model {
@@ -383,7 +471,12 @@ func (l *Library) DateChecks(it *Item) ([]DateHint, bool) {
 	p := idx.photo(l, it)
 	hints := stampHints(l.currentStamp(it))
 	hints = append(hints, l.sceneHints(idx, p, true)...)
-	if h := idx.faceYear(p); h.Year != 0 {
+	h := idx.faceYear(p)
+	h.Photos = idx.faceReferences(p)
+	if h.Year != 0 || len(h.Photos) > 0 {
+		if h.Year == 0 {
+			h.Source = "matches"
+		}
 		hints = append(hints, h)
 	}
 	if it.MetaTaken != 0 && !resetClock(it.MetaTaken) {

@@ -135,6 +135,44 @@ func TestDateSceneAndSequence(t *testing.T) {
 	check()
 }
 
+func TestDateComparisonPhotos(t *testing.T) {
+	l, _ := testLib(t, "scan.jpg", "a.jpg", "other/b.jpg", "c.jpg", "export.jpg")
+	target := byRel(l, "scan.jpg")
+	for i, it := range l.Items() {
+		it.Taken = parseStamp("2011-06-07 14:15").Time + int64(i)*86400
+		it.TakenSrc, it.MetaTaken = "exif", it.Taken
+		if it.Rel == "export.jpg" {
+			it.TakenSrc = "mtime"
+		}
+		l.dupe.sigs[l.favKey(it)] = &dupeSig{Key: it.Key(), Var: 30}
+		it.Faces = []Face{{Emb: []float32{1, 0}}}
+		l.people.labels[FaceRef{it.ID, 0}.key()] = "A"
+	}
+	hints, _ := l.DateChecks(target)
+	for _, src := range []string{"frame", "faces"} {
+		i := slices.IndexFunc(hints, func(h DateHint) bool { return h.Source == src })
+		if i < 0 || len(hints[i].Photos) != 3 {
+			t.Fatalf("missing %s comparisons: %+v", src, hints)
+		}
+		if src == "frame" && hints[i].Photos[0].ID != hints[i].Refs[0] {
+			t.Fatal("first photo must be the one checked by AI")
+		}
+		seen := map[string]bool{}
+		for _, ref := range hints[i].Photos {
+			it := l.Get(ref.ID)
+			if it == nil || it == target || it.TakenSrc != "exif" || it.Taken != ref.Taken || seen[ref.ID] {
+				t.Fatal("invalid comparison", ref)
+			}
+			seen[ref.ID] = true
+		}
+	}
+	l.people.labels[FaceRef{byRel(l, "a.jpg").ID, 0}.key()] = labelNoFace
+	hints, _ = l.DateChecks(target)
+	if !slices.ContainsFunc(hints, func(h DateHint) bool { return h.Source == "matches" && h.Year == 0 && len(h.Photos) == 2 }) {
+		t.Fatal("expected matches without a year after rejecting a face", hints)
+	}
+}
+
 func TestDateReferenceSources(t *testing.T) {
 	l, _ := testLib(t, "original.jpg", "image-20220709-180428.jpg", "copy.jpg", "camera.jpg", "corrected.jpg")
 	target := byRel(l, "original.jpg")
