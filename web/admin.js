@@ -746,7 +746,7 @@
     for (const id of ids) S.byId.delete(id);
     SK.updateCounts();
     if (!V.open_) { if (!SK.refreshGallery()) SK.rerender(); return; }
-    dirty ||= 'soft';
+    if (!$('.quiz, .dp-cmp')) dirty ||= 'soft'; // review lists update directly
     const list = V.list.filter((o) => !gone.has(o.id));
     if (!list.length) { V.close(); return; }
     let i = list.findIndex((o) => o.id === V.it?.id);
@@ -770,22 +770,23 @@
     }
     SK.endSelection();
     for (const id of ids) S.leaving.add(id); // a reload before the queue got to it does not bring them back
+    SK.skipTrashed(ids, false); // advance now, keeping the viewer's Undo action
     dropLocal(ids);
     showTrashCount(trashN + ids.length);
     const settled = () => { for (const id of ids) S.leaving.delete(id); };
     const pending = call('/api/trash/delete', { ids }, { onAccepted: () => SK.reviewTrash(ids) }).finally(settled).then((r) => {
-      if (!r) { refreshAfter(); trashCount(); return null; } // they come back
-      if (r.warnings?.length) report(r, t('Teilweise gelöscht'));
-      // some not deleted: they come back with the page drawn anew; else the page keeps its place
-      if (r.warnings?.length) SK.scheduleReload(); else SK.scheduleRefresh();
+      if (!r || r.warnings?.length) {
+        if (r) report(r, t('Teilweise gelöscht'));
+        SK.reviewRestored(ids);
+      } else SK.scheduleRefresh();
       trashCount();
-      return r.entries || [];
+      return r?.entries || [];
     });
     snack(ids.length === 1 ? t('In den Papierkorb gelegt') : t('{n} Elemente in den Papierkorb gelegt', { n: num(ids.length) }), t('Rückgängig'), async () => {
       const entries = await pending; // also before the deletion arrived
       if (!entries?.length) return;
       const u = await call('/api/trash/restore', { ids: entries });
-      if (u) { toast(t('Wiederhergestellt')); refreshAfter(); trashCount(); }
+      if (u) { SK.reviewRestored(ids); toast(t('Wiederhergestellt')); trashCount(); }
     });
   }
 

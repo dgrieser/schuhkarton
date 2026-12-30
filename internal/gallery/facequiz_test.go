@@ -188,6 +188,14 @@ func TestQuizCountOneQuestionForEightPhotos(t *testing.T) {
 	if n, _ := l.QuizCounts(); n != 1 || len(round) != n || round[0].Photos != 8 {
 		t.Fatalf("want one question covering eight photos, got count %d and round %+v", n, round)
 	}
+	l.opsOn.Store(true)
+	if _, err := l.Enqueue(OpDelete, "anna", false, DeleteArgs{IDs: []string{list[0].Item}}); err != nil {
+		t.Fatal(err)
+	}
+	next := must(l.QuizReview("name", nil))
+	if n, _ := l.QuizCounts(); n != 1 || len(next) != 1 || next[0].Item == list[0].Item || next[0].Photos != 7 || next[0].Group != 7 {
+		t.Fatalf("expected a replacement from the remaining seven photos: %+v", next)
+	}
 }
 
 // A round spreads questions over photos. Each eligible face on one photo

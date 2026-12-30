@@ -206,6 +206,7 @@ func quizKind(it *Item) bool {
 // QuizCounts counts decisions across all rounds. Ranking, sampling and the
 // one-photo-per-round rule only affect which questions appear together.
 func (l *Library) QuizCounts() (name, approve int) {
+	gone := l.pendingIDs(OpDelete)
 	s := l.people
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -213,7 +214,7 @@ func (l *Library) QuizCounts() (name, approve int) {
 	defer s.mu.RUnlock()
 	groups := make(map[*Person]bool)
 	for _, it := range l.items {
-		if !quizKind(it) {
+		if gone[it.ID] || !quizKind(it) {
 			continue
 		}
 		for i, f := range it.Faces {
@@ -263,6 +264,7 @@ func clarity(it *Item, f Face) float32 {
 }
 
 func (l *Library) quizName(n int) []QuizFace {
+	gone := l.pendingIDs(OpDelete)
 	all := n == 0 // list every question, including several on one photo
 	s := l.people
 	type group struct {
@@ -275,7 +277,17 @@ func (l *Library) quizName(n int) []QuizFace {
 	var groups []group
 	for _, p := range s.people {
 		if p.Name == "" {
-			groups = append(groups, group{p.ID, p.refs, p.cent, p.Count})
+			photos := p.Count
+			if len(gone) > 0 {
+				removed := make(map[string]bool)
+				for _, r := range p.refs {
+					if gone[r.Item] {
+						removed[r.Item] = true
+					}
+				}
+				photos -= len(removed)
+			}
+			groups = append(groups, group{p.ID, p.refs, p.cent, photos})
 		}
 	}
 	// As in QuizCounts, use the current assignments. A single-photo
@@ -308,7 +320,12 @@ func (l *Library) quizName(n int) []QuizFace {
 		best, bestV := -1, float32(-9)
 		var bestIt *Item
 		var match *float32
+		size := len(g.refs)
 		for k, r := range g.refs {
+			if gone[r.Item] {
+				size--
+				continue
+			}
 			it := l.byID[r.Item]
 			if it == nil || !quizKind(it) || r.Idx >= len(it.Faces) || seen[it.ID] {
 				continue
@@ -338,7 +355,7 @@ func (l *Library) quizName(n int) []QuizFace {
 		if all {
 			q.GroupKey = l.quizGroupKey(g.refs)
 		}
-		q.Person, q.Group, q.Photos, q.Score = g.id, len(g.refs), g.photos, float32(g.photos)
+		q.Person, q.Group, q.Photos, q.Score = g.id, size, g.photos, float32(g.photos)
 		seen[bestIt.ID] = !all
 		out = append(out, q)
 	}
@@ -352,7 +369,7 @@ func (l *Library) quizName(n int) []QuizFace {
 		}
 		var lones []lone
 		for _, it := range l.items {
-			if !quizKind(it) || seen[it.ID] {
+			if gone[it.ID] || !quizKind(it) || seen[it.ID] {
 				continue
 			}
 			for i, f := range it.Faces {
@@ -477,6 +494,7 @@ func (l *Library) rankQuiz(workers, sample int) *quizRanking {
 // quizCandidates collects the open assignments and the approved references
 // once. Both the review list and quick rounds compare against these faces.
 func (l *Library) quizCandidates(only string) ([]quizCand, map[string]string, map[string]*rematchRef) {
+	gone := l.pendingIDs(OpDelete)
 	s := l.people
 	s.mu.RLock()
 	labels := make(map[string]string, len(s.labels))
@@ -497,6 +515,9 @@ func (l *Library) quizCandidates(only string) ([]quizCand, map[string]string, ma
 	var cands []quizCand
 	l.mu.RLock()
 	for _, it := range l.items {
+		if gone[it.ID] {
+			continue
+		}
 		for i, f := range it.Faces {
 			key := FaceRef{it.ID, i}.key()
 			label := labels[key]
@@ -644,6 +665,7 @@ func (l *Library) quizRankNow(workers int, only string, sample int) ([]quizCand,
 // photo twice, no near copies, and only faces still as they were ranked
 // (not approved meanwhile, the same name, the item still there).
 func (l *Library) pickQuiz(r *quizRanking, n int) []QuizFace {
+	gone := l.pendingIDs(OpDelete)
 	if r == nil || len(r.cands) == 0 {
 		return nil
 	}
@@ -663,7 +685,7 @@ func (l *Library) pickQuiz(r *quizRanking, n int) []QuizFace {
 		if len(out) >= n {
 			break
 		}
-		if seen[c.it.ID] || perName[c.name] >= most || c.idx >= len(c.it.Faces) {
+		if gone[c.it.ID] || seen[c.it.ID] || perName[c.name] >= most || c.idx >= len(c.it.Faces) {
 			continue
 		}
 		if !l.quizStill(c) {

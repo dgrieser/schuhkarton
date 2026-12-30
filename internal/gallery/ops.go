@@ -474,7 +474,7 @@ func (l *Library) Enqueue(kind, by string, admin bool, args any) (*Op, error) {
 	q.byID[op.ID] = op
 	q.done[op.ID] = make(chan struct{})
 	cp := *op
-	if kind == OpRotate {
+	if kind == OpRotate || kind == OpDelete {
 		l.clean.ver.Add(1)
 	}
 	q.mu.Unlock()
@@ -573,18 +573,23 @@ func (l *Library) OpsWaiting() int {
 	return n
 }
 
-// rotating names the items a rotation waits for or is turning now: the
-// cleanup does not list them meanwhile (they are on their way).
-func (l *Library) rotating() map[string]bool {
+// pendingIDs hides items from reviews while a delete or rotation is in
+// flight. Take the queue snapshot before acquiring library or people locks.
+func (l *Library) pendingIDs(kind string) map[string]bool {
 	q := l.ops
+	if q == nil {
+		return nil
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var out map[string]bool
 	for _, op := range q.list {
-		if op.Kind != OpRotate || (op.State != "queued" && op.State != "running") {
+		if op.Kind != kind || (op.State != "queued" && op.State != "running") {
 			continue
 		}
-		var a RotateArgs
+		var a struct {
+			IDs []string `json:"ids"`
+		}
 		if json.Unmarshal(op.Args, &a) != nil {
 			continue
 		}
@@ -592,10 +597,16 @@ func (l *Library) rotating() map[string]bool {
 			out = map[string]bool{}
 		}
 		for _, id := range a.IDs {
-			out[id] = true
+			out[q.follow(id, l.has)] = true
 		}
 	}
 	return out
+}
+
+// PendingTrash lets returning review tabs check an item before the worker
+// has moved its file, even if they missed the broadcast from the viewer.
+func (l *Library) PendingTrash(id string) bool {
+	return l.pendingIDs(OpDelete)[id]
 }
 
 // opLoop does the work in the queue, one after the other, until ctx ends.
@@ -707,7 +718,7 @@ func (l *Library) opStep() bool {
 		op.State, op.Err = "failed", err.Error()
 	}
 	op.Res = &res
-	if op.Kind == OpRotate {
+	if op.Kind == OpRotate || op.Kind == OpDelete {
 		l.clean.ver.Add(1)
 	}
 	if err := q.write(opEvent{ID: op.ID, State: op.State, Res: op.Res, Err: op.Err, At: op.End}); err != nil {
