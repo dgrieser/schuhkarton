@@ -181,6 +181,7 @@
   // ---------------------------------------------------------------------------
   const S = {
     items: [], byId: new Map(), version: -1, loadedAt: 0,
+    datePreviews: new Map(),
     placePreviews: new Map(), // wizard decisions until a post-save snapshot arrives
     leaving: new Set(), // ids deleted here, kept out of item reloads until the server has done it
     people: [], peopleById: new Map(), peopleInfo: {},
@@ -426,12 +427,14 @@
   let listRequest = 0, listApplied = 0;
   async function loadItems(quiet) {
     const request = ++listRequest;
-    const settled = [...S.placePreviews].filter(([, place]) => place.settled);
+    const settled = [S.placePreviews, S.datePreviews].map((previews) => ({
+      previews, entries: [...previews].filter(([, edit]) => edit.settled),
+    }));
     const res = await api('/api/items', { quiet });
     if (request < listApplied) return;
     listApplied = request;
-    for (const [id, place] of settled) {
-      if (S.placePreviews.get(id) === place) S.placePreviews.delete(id);
+    for (const { previews, entries } of settled) for (const [id, edit] of entries) {
+      if (previews.get(id) === edit) previews.delete(id);
     }
     for (const it of res.items) it.dc = !!it.dc; // the server knows the document folders
     // items deleted here whose deletion still waits in the queue stay away until it settled
@@ -439,6 +442,13 @@
     S.placeAliases = new Map(Object.entries(res.placeAliases || {}));
     S.items = items;
     S.byId = new Map(items.map((it) => [it.id, it]));
+    if (S.datePreviews.size) {
+      for (const [id, edit] of S.datePreviews) {
+        const it = S.byId.get(id);
+        if (it) Object.assign(it, edit.date);
+      }
+      items.sort((a, b) => b.t - a.t);
+    }
     S.version = res.version;
     S.loadedAt = Date.now();
     updateCounts();

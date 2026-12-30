@@ -380,11 +380,12 @@
   // files whose decision is still on its way: not offered again meanwhile (turned twice …)
   // (id -> kind; also kept out of the counts: the server counts them until they are through)
   const pending = new Map();
-  let paintPlaces;
-  async function list(kind) {
+  const paintReview = {};
+  async function list(kind, current = () => true) {
     // those on their way when asking: the answer may still list them, also once they are done
     const was = new Set(pending.keys());
     const r = await api(`/api/admin/cleanup/${kind}`);
+    if (!current()) return null;
     L[kind] = (r.items || []).filter((c) => !pending.has(c.id) && !was.has(c.id));
     C.counts[kind] = L[kind].length;
     drawCounts();
@@ -430,7 +431,7 @@
   };
   const dateSources = { stamp: 'Datumsstempel im Bild', near: 'Datum aus Nachbarfotos', frame: 'Ähnliche Aufnahme',
     scene: 'Ähnliche Szene', sequence: 'Erweiterte Bildfolge', faces: 'Jahr aus Gesichtern', period: 'Geschätzte Tageszeit',
-    folder: 'Ordner', exif: 'Kamera', name: 'Dateiname', mtime: 'Ersatzdatum aus Dateiänderung' };
+    matches: 'Passende Gesichter', reference: 'Datum aus Foto', folder: 'Ordner', exif: 'Kamera', name: 'Dateiname', mtime: 'Ersatzdatum aus Dateiänderung' };
   const dateLabel = (h) => t(dateSources[h.source] || 'Datum');
   const isoTime = (ts) => new Date(ts * 1000).toISOString().slice(0, 19);
   const hintLabel = (h) => {
@@ -475,41 +476,85 @@
     const showEvent = (row, event) => {
       let note = $('.date-event', row);
       if (!note) { note = document.createElement('small'); note.className = 'date-event'; row.append(note); }
-      note.textContent = t(({ yes: 'KI vermutet dasselbe Ereignis', no: 'KI vermutet ein anderes Ereignis', unsure: 'Ereignis unklar' })[event]);
+      note.textContent = t('Erstes Foto') + ' · ' + t(({ yes: 'KI vermutet dasselbe Ereignis', no: 'KI vermutet ein anderes Ereignis', unsure: 'Ereignis unklar' })[event]);
+    };
+    const choose = (button, h) => {
+      button.setAttribute('aria-pressed', 'false');
+      button.skHint = h;
+      button.onclick = () => {
+        const [date, clock] = (dateUI.getPair(draft, false) || value).split('T');
+        if (h.year) {
+          const month = h.month || Number(date.slice(5, 7));
+          const last = new Date(Date.UTC(h.year, month, 0)).getUTCDate();
+          const day = Math.min(Number(date.slice(8)), last);
+          dateUI.setPair(draft, isoTime(Date.UTC(h.year, month - 1, day) / 1000).slice(0, 11) + clock);
+          dayHint = h;
+        } else if (h.period) {
+          dateUI.setPair(draft, date + 'T' + periods[h.period][1]);
+          timeHint = h;
+        } else {
+          const iso = isoTime(h.taken);
+          dateUI.setPair(draft, h.clock ? iso : iso.slice(0, 11) + clock);
+          dayHint = h;
+          if (h.clock) timeHint = h;
+        }
+        for (const b of $$('button', list)) b.setAttribute('aria-pressed', String(b.skHint === dayHint || b.skHint === timeHint));
+      };
+    };
+    // Wizard hints arrive first. Enrich the same row when the full check
+    // returns, preserving selections and horizontal scroll position.
+    const addPhotos = (row, h) => {
+      if (h.source === 'sequence') {
+        if (!$('.date-refs', row) && h.refs?.length) row.insertAdjacentHTML('beforeend', `<div class="date-refs">${h.refs.map(picture).join('')}</div>`);
+        return;
+      }
+      const photos = h.photos || h.refs?.map((id) => ({ id, taken: h.taken || S.byId.get(id)?.t })) || [];
+      let strip = $('.date-refs', row);
+      for (const photo of photos) {
+        if (!photo.taken || photo.id === id) continue;
+        if (!strip) {
+          strip = document.createElement('div');
+          strip.className = 'date-refs';
+          strip.setAttribute('role', 'group');
+          strip.setAttribute('aria-label', dateLabel(h));
+          row.append(strip);
+        }
+        const old = [...strip.children].find((b) => b.dataset.ref === photo.id);
+        if (old?.skHint.taken === photo.taken) continue;
+        const b = old || document.createElement('button');
+        b.type = 'button';
+        b.dataset.ref = photo.id;
+        b.title = t('Datum übernehmen: {date}', { date: SK.fmtDay(photo.taken) });
+        b.setAttribute('aria-label', b.title);
+        b.innerHTML = `<img loading="lazy" alt="" src="${esc(thumb(photo))}"><span>${esc(dateUI.dateText(isoTime(photo.taken).slice(0, 10)))}</span>`;
+        choose(b, { source: 'reference', taken: photo.taken });
+        if (!old) strip.append(b);
+      }
     };
     const add = (rows) => {
       for (const h of rows || []) {
-        if (hints.some((b) => b.source === h.source && b.taken === h.taken && b.clock === h.clock && b.year === h.year && b.month === h.month && b.period === h.period && b.refs?.[0] === h.refs?.[0])) continue;
+        const index = hints.findIndex((b) => b.source === h.source && b.taken === h.taken && b.clock === h.clock && b.year === h.year && b.month === h.month && b.period === h.period && b.refs?.[0] === h.refs?.[0]);
+        if (index >= 0) {
+          const row = list.children[index];
+          addPhotos(row, h);
+          if (h.event) showEvent(row, h.event);
+          continue;
+        }
         hints.push(h);
         const row = document.createElement('div');
-        row.innerHTML = `<button type="button"><small>${esc(dateLabel(h))}</small><b>${esc(hintLabel(h))}</b></button>
-          ${h.refs ? `<div class="date-refs">${h.refs.map(picture).join('')}</div>` : ''}`;
+        if (h.source === 'matches') {
+          row.innerHTML = `<b>${esc(dateLabel(h))}</b>`;
+        } else {
+          row.innerHTML = `<button type="button"><small>${esc(dateLabel(h))}</small><b>${esc(hintLabel(h))}</b></button>`;
+          choose($('button', row), h);
+        }
+        addPhotos(row, h);
         if (h.yearError) {
           const note = document.createElement('small');
-          note.className = 'date-event';
           note.textContent = t('Grobe Schätzung aus Veränderungen im Aussehen auf Fotos mit Kameradatum. Die Abweichung kann größer sein.');
           row.append(note);
         }
         if (h.event) showEvent(row, h.event);
-        $('button', row).onclick = () => {
-          const [date, clock] = (dateUI.getPair(draft, false) || value).split('T');
-          if (h.year) {
-            const month = h.month || Number(date.slice(5, 7));
-            const last = new Date(Date.UTC(h.year, month, 0)).getUTCDate();
-            const day = Math.min(Number(date.slice(8)), last);
-            dateUI.setPair(draft, isoTime(Date.UTC(h.year, month - 1, day) / 1000).slice(0, 11) + clock);
-            dayHint = h;
-          } else if (h.period) {
-            dateUI.setPair(draft, date + 'T' + periods[h.period][1]);
-            timeHint = h;
-          } else {
-            const iso = isoTime(h.taken);
-            dateUI.setPair(draft, h.clock ? iso : iso.slice(0, 11) + clock);
-            dayHint = h;
-            if (h.clock) timeHint = h;
-          }
-          for (const [i, b] of $$('button', list).entries()) b.setAttribute('aria-pressed', String(hints[i] === dayHint || hints[i] === timeHint));
-        };
         list.append(row);
       }
       const fallback = hints.findIndex((h) => h.source === 'mtime');
@@ -787,8 +832,23 @@
         };
       };
       const initial = C.status;
-      if (kind === 'place') paintPlaces = () => {
-        if (here() && !full) paint(L.place, C.status);
+      if (filterable) paintReview[kind] = async (recheck = false) => {
+        if (!here() || full) return;
+        if (recheck) {
+          // A confirmed date may change the interpolation for neighboring files.
+          // Discard a slow refresh if the user has started another review.
+          const version = counted, previous = L[kind];
+          const current = () => here() && !full && counted === version && L[kind] === previous;
+          const fresh = await list(kind, current).catch(() => null);
+          if (!fresh || !here() || full || fresh !== L[kind] || JSON.stringify(previous) === JSON.stringify(fresh)) return;
+        }
+        const field = $('.cl-filters', view)?.contains(document.activeElement) ? document.activeElement : null;
+        paint(L[kind], C.status);
+        if (field?.name) {
+          const next = $('.cl-filters', view)?.elements.namedItem(field.name);
+          next?.focus({ preventScroll: true });
+          if (next && field.type === 'search') next.setSelectionRange(field.selectionStart, field.selectionEnd);
+        }
       };
       paint(items, initial);
       await status;
@@ -1381,7 +1441,7 @@
     },
   };
 
-  // The receipt is enough to cancel a queued place edit or undo the
+  // The receipt is enough to cancel a queued edit or undo the
   // exact saved change. Don't wait for the background status poll.
   const editAct = async (c, body, entry) => {
     const handle = (op) => ({
@@ -1396,7 +1456,7 @@
   // the place: only while the file still has none, when it had none
   ACTS.place = (c, fields, entry) => editAct(c, { ...fields, noPlaceOnly: c.from === 'near' }, entry);
   // the date confirmed: kept as an edit (exact from now on, also when the photos around go)
-  ACTS.date = (c, taken) => editAct(c, { taken });
+  ACTS.date = (c, taken, entry) => editAct(c, { taken }, entry);
 
   // the files of a quick round: the first dozen, those put off for later last
   const putOff = new Map(); // id -> order put off
@@ -1427,6 +1487,18 @@
   function review(kind, items, at, { round: isRound = false, matches = () => true } = {}) {
     full?.close();
     const d = KIND[kind];
+    const immediate = kind === 'place' || kind === 'dates';
+    const previews = kind === 'dates' ? S.datePreviews : S.placePreviews;
+    const previewDate = (id, date, settled = false) => {
+      const it = S.byId.get(id);
+      if (it) {
+        Object.assign(it, date);
+        S.items = S.items.slice().sort((a, b) => b.t - a.t);
+      }
+      const preview = { date, settled };
+      previews.set(id, preview);
+      return preview;
+    };
     const el = document.createElement('div');
     el.className = 'quiz dp-full cl-full';
     el.setAttribute('role', 'dialog');
@@ -1450,9 +1522,10 @@
       removeEventListener('resize', onResize);
       full = null;
       document.body.classList.remove('locked');
-      if (kind === 'place') {
+      if (immediate) {
         // Rebuild the filtered grid from the local list before the next frame.
-        paintPlaces?.();
+        paintReview[kind]?.();
+        if (kind === 'dates') allSettled().then(() => paintReview.dates?.(true));
         refreshCounts();
         return;
       }
@@ -1533,12 +1606,12 @@
     };
     // Keep the full list, including items outside the active filter, in sync
     // with decisions across rounds. Restore the original position on Back or error.
-    const restorePlace = (entry) => {
+    const restoreCandidate = (entry) => {
       if (!entry.candidate) return;
-      if (!L.place.some((c) => c.id === entry.candidate.id)) {
-        L.place.splice(entry.index, 0, entry.candidate);
+      if (!L[kind].some((c) => c.id === entry.candidate.id)) {
+        L[kind].splice(entry.index, 0, entry.candidate);
       }
-      paintPlaces?.();
+      paintReview[kind]?.();
     };
     // a decision: shown done at once, sent in the background
     const decide = (what, arg) => {
@@ -1554,33 +1627,40 @@
         stats[what]++;
         countHere(kind, -1);
         pending.set(c.id, kind);
-        if (kind === 'place') {
-          entry.index = L.place.findIndex((it) => it.id === c.id);
-          if (entry.index >= 0) entry.candidate = L.place.splice(entry.index, 1)[0];
+        if (immediate) {
+          entry.index = L[kind].findIndex((it) => it.id === c.id);
+          if (entry.index >= 0) entry.candidate = L[kind].splice(entry.index, 1)[0];
           if (what === 'place' && arg.place !== undefined) {
-            const it = S.placePreviews.get(c.id) || itemOf(c) || {};
+            const it = previews.get(c.id) || itemOf(c) || {};
             entry.before = { p: it.p, vp: it.vp };
             // Retain other virtual memberships until the server recomputes them.
             entry.preview = { p: SK.canonicalPlace(arg.place), vp: it.vp?.filter((p) => p !== SK.canonicalPlace(it.p)) };
-            S.placePreviews.set(c.id, entry.preview);
+            previews.set(c.id, entry.preview);
+          } else if (kind === 'dates' && itemOf(c) && (what === 'date' || c.base)) {
+            const it = itemOf(c);
+            entry.before = { t: it.t, ap: it.ap };
+            const date = what === 'date' ? { t: Date.parse(arg + 'Z') / 1000, ap: false }
+              : { t: c.base, ap: ['folder', 'mtime'].includes(c.baseSrc) };
+            entry.preview = previewDate(c.id, date);
           }
         }
-        if (what === 'place') entry.receipt = new Promise((resolve) => { entry.accepted = resolve; });
+        if (what === 'place' || what === 'date') entry.receipt = new Promise((resolve) => { entry.accepted = resolve; });
         entry.act = later(async () => {
           const r = await (what === 'keep' ? ACTS.keep(kind, c) : what === 'rotate' || what === 'place' || what === 'date' ? ACTS[what](c, arg, entry) : ACTS[what](c)).catch(() => null);
           // A slow poll may finish after Back and even after a replacement decision.
           if (entry.reverted) return null;
           if (entry.preview) {
             if (r) entry.preview.settled = true;
-            else if (S.placePreviews.get(c.id) === entry.preview) {
-              S.placePreviews.delete(c.id);
+            else if (previews.get(c.id) === entry.preview) {
+              if (kind === 'dates') previewDate(c.id, entry.before, true);
+              else previews.delete(c.id);
               reloadSoon();
             }
           }
           if (!r) { // it failed: the message said why; the summary of a round over says so too
             entry.failed = true;
             countHere(kind, 1);
-            restorePlace(entry);
+            restoreCandidate(entry);
             if (entry.round === roundNo) {
               stats[what]--;
               if (ended && el.isConnected && !undoing) end();
@@ -1606,7 +1686,7 @@
       }
       if (e.what === 'later') { putOff.delete(e.id); stats.later--; } else {
         undoing = true; // no new decision meanwhile
-        if (kind === 'place') {
+        if (immediate) {
           e.backing = true;
           render(byId.get(e.id));
         }
@@ -1620,13 +1700,13 @@
         undoing = false;
         e.backing = false;
         if (!u) {
-          if (kind === 'place' && el.isConnected) render();
+          if (immediate && el.isConnected) render();
           return;
         }
         e.reverted = true;
         pending.delete(e.id);
         if (!e.failed) { stats[e.what]--; countHere(kind, 1); reloadSoon(); loadStatus(true); }
-        if (e.before && !e.failed) S.placePreviews.delete(e.id);
+        if (e.before && !e.failed) previews.delete(e.id);
         if (done.at(-1) !== e) {
           if (el.isConnected) render();
           return;
@@ -1643,8 +1723,11 @@
           if (e.candidate) e.candidate.id = nid;
           e.id = nid;
         }
-        if (e.before && !e.failed) S.placePreviews.set(e.id, { ...e.before, settled: true });
-        if (!e.failed) restorePlace(e);
+        if (e.before && !e.failed) {
+          if (kind === 'dates') previewDate(e.id, e.before, true);
+          else previews.set(e.id, { ...e.before, settled: true });
+        }
+        if (!e.failed) restoreCandidate(e);
       }
       if (done.at(-1) !== e) return; // removed in the other tab while undo was pending
       done.pop();
@@ -1733,7 +1816,7 @@
       if (preview) {
         $('.qz-prog', el).textContent = t('Wird rückgängig gemacht …');
         $('.qz-prog', el).setAttribute('role', 'status');
-        for (const b of $$('button:not([data-x])', el)) b.disabled = true;
+        for (const b of $$('button:not([data-x]), input', el)) b.disabled = true;
       }
       if (kind === 'dates') bindDateReview(el, c, fit);
       $('[data-change-place]', el)?.addEventListener('click', () => {

@@ -118,8 +118,17 @@ func TestYearTrendReview(t *testing.T) {
 	before := scan.Taken
 	hints, _ := l.DateChecks(scan)
 	estimate := func(h DateHint) bool { return h.Source == "faces" && h.Year == 2011 && h.YearError == 3 }
-	if !slices.ContainsFunc(hints, estimate) {
-		t.Fatal("manual", hints)
+	i := slices.IndexFunc(hints, estimate)
+	if i < 0 || len(hints[i].Photos) != maxDateRefs {
+		t.Fatal("missing comparison photos for estimated year", hints)
+	}
+	days := map[int64]bool{}
+	for _, ref := range hints[i].Photos {
+		it := l.Get(ref.ID)
+		if it == nil || it == scan || it.Taken != ref.Taken || days[ref.Taken/86400] {
+			t.Fatal("invalid or duplicate reference", ref)
+		}
+		days[ref.Taken/86400] = true
 	}
 	list, err := l.CleanupList(CleanDates)
 	if err != nil || len(list) != 1 || list[0].Taken != parseStamp("14.05.1997").Time || !slices.ContainsFunc(list[0].Hints, estimate) {
