@@ -398,6 +398,10 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 	}
 	// A review tab checking for a missing item needs no face crops or metadata.
 	if r.Method == http.MethodHead {
+		if s.lib.PendingTrash(it.ID) {
+			http.NotFound(w, r)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	}

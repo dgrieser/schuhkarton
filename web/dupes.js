@@ -41,7 +41,7 @@
   };
 
   async function load() {
-    const r = await api('/api/admin/dupes').catch(() => null);
+    const r = await SK.reviewRead(() => api('/api/admin/dupes')).catch(() => null);
     if (!r) return false;
     D.groups = (r.groups || []).filter((g) => !D.pending.has(g.id));
     D.members = r.members || {};
@@ -51,7 +51,7 @@
       const saved = D.keep.get(g.id);
       if (!saved || [...saved].some((id) => !g.items.includes(id))) D.keep.set(g.id, new Set(g.keep));
     }
-    recount();
+    if (!pruneTrashed(SK.S.leaving).size) recount();
     return true;
   }
 
@@ -393,6 +393,12 @@
     document.body.appendChild(el);
     document.body.classList.add('locked');
     let i = idx;
+    el.skRestore = async () => {
+      if (!await load() || !el.isConnected) return;
+      const at = visible().findIndex((g) => g.id === list[i]?.id);
+      if (at >= 0) i = at;
+      render();
+    };
     el.skTrash = (gone) => {
       const current = list[i]?.id;
       const changed = pruneTrashed(gone);
@@ -608,6 +614,18 @@
       return s;
     };
     const group = () => D.groups.find((g) => g.id === ids[pos]);
+    const removedGroups = new Set();
+    el.skRestore = async (returned) => {
+      const current = group()?.items[mi];
+      if (!returned.size || !await load() || !el.isConnected) return;
+      const back = visible().filter((g) => removedGroups.has(g.id) && g.items.some((id) => returned.has(id)));
+      for (const g of back) removedGroups.delete(g.id);
+      if (current && group()?.items.includes(current)) mi = group().items.indexOf(current);
+      if (ended && back.length) { pos = ids.length; ended = false; mi = 0; }
+      ids.push(...back.map((g) => g.id));
+      shown = null;
+      render();
+    };
     el.skTrash = (gone) => {
       const current = ids[pos], copy = group()?.items[mi];
       const changed = pruneTrashed(gone);
@@ -620,6 +638,7 @@
           hist.splice(n, 1);
         }
       }
+      for (const gid of ids.slice(pos)) if (removed.has(gid)) removedGroups.add(gid);
       pos -= ids.slice(0, pos).filter((gid) => removed.has(gid)).length;
       ids = ids.filter((gid) => !removed.has(gid));
       if (changed.has(current)) {
@@ -664,6 +683,7 @@
       $('[data-again]', el)?.addEventListener('click', () => {
         if (undoing) return; // a decision being taken back belongs to this round
         ids = roundIds();
+        removedGroups.clear();
         pos = 0; mi = 0; ended = false; shown = null;
         decided.clear();
         hist.length = 0;
@@ -783,6 +803,7 @@
   // for the cleanup page and the quick rounds (cleanup.js); the sidebar entry is its
   // ---------------------------------------------------------------------------
   SK.dupes = {
+    trash(gone) { if (pruneTrashed(gone).size) redraw(); },
     // a quick round from anywhere
     async round() {
       if (!(await load())) { toast(t('Nicht erreichbar')); return; } // new groups since the last look too

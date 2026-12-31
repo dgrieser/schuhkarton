@@ -467,7 +467,7 @@ func stampHints(s stampResult) []DateHint {
 // DateChecks runs locally even if remote processing is disabled. A manual
 // request also examines trusted, edited and previously dismissed photos.
 func (l *Library) DateChecks(it *Item) ([]DateHint, bool) {
-	idx := l.dateIndex(l.Items())
+	idx := l.dateIndex(l.reviewItems())
 	p := idx.photo(l, it)
 	hints := stampHints(l.currentStamp(it))
 	hints = append(hints, l.sceneHints(idx, p, true)...)

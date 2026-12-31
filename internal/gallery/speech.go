@@ -174,7 +174,7 @@ type SpeechReview struct {
 // waiting for recognition. Avoid sending entire transcripts or service errors.
 func (l *Library) SpeechReviews() []SpeechReview {
 	out := []SpeechReview{}
-	for _, it := range l.Items() {
+	for _, it := range l.reviewItems() {
 		if !l.SpeechApplies(it) {
 			continue
 		}

@@ -516,7 +516,7 @@ func (l *Library) cleanupList(kind string, alternatives bool) ([]CleanupItem, er
 		}
 		out = append(out, c)
 	}
-	items := l.Items()
+	items := l.reviewItems()
 	// Avoid building absolute NAS paths for every item on a healthy share.
 	haveBad := unreadableSig() != ""
 	switch kind {
@@ -568,7 +568,7 @@ func (l *Library) cleanupList(kind string, alternatives bool) ([]CleanupItem, er
 	}
 	var rotating map[string]bool
 	if kind == CleanOrient {
-		rotating = l.rotating()
+		rotating = l.pendingIDs(OpRotate)
 	}
 	for _, it := range items {
 		if it.Kind != Photo || haveBad && l.unreadable(it) != nil {
@@ -674,6 +674,23 @@ func (l *Library) CleanupCounts() map[string]int {
 		out[k] = len(list)
 	}
 	c.counts, c.countKey = maps.Clone(out), key
+	return out
+}
+
+// reviewItems leaves the shared library slice intact. The original files
+// stay available to the worker until it actually moves them to the trash.
+func (l *Library) reviewItems() []*Item {
+	gone := l.pendingIDs(OpDelete)
+	items := l.Items()
+	if len(gone) == 0 {
+		return items
+	}
+	out := make([]*Item, 0, len(items))
+	for _, it := range items {
+		if !gone[it.ID] {
+			out = append(out, it)
+		}
+	}
 	return out
 }
 

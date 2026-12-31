@@ -72,6 +72,12 @@
   // counted here (a decision, its undo): the server's counts asked for before are older
   let counted = 0, statusRequest;
   const refreshCounts = SK.debounce(() => loadStatus(true), 1200);
+  SK.refreshCleanup = () => {
+    counted++;
+    C.at = 0;
+    refreshCounts();
+    $('.fr-list')?.refreshGroups?.();
+  };
   const countHere = (kind, d) => { counted++; C.counts[kind] = Math.max(0, (C.counts[kind] || 0) + d); drawCounts(); };
   async function loadStatus(force = false) {
     if (!admin()) return null;
@@ -87,7 +93,7 @@
         // a kind with decisions still on their way keeps the count made here (each decision took one
         // off): the server's may or may not count them yet; once all are through it is taken anew
         const busy = new Set(pending.values());
-        for (const k of Object.keys(KIND)) if (!busy.has(k) || C.counts[k] == null) C.counts[k] = st.counts?.[k] || 0;
+        for (const k of Object.keys(KIND)) if ((!busy.has(k) && !S.leaving.size) || C.counts[k] == null) C.counts[k] = st.counts?.[k] || 0;
         drawCounts();
         return st;
       }).finally(() => { statusRequest = null; });
@@ -272,9 +278,13 @@
         <div class="head"><div><h1>${esc(t(title))}</h1><div class="sub">${esc(t(q.hint))}</div></div></div>
         <section class="fr-list">${SK.loading()}</section>`;
       const root = $('.fr-list', view);
+      const loadFaces = async () => {
+        const { faces } = await SK.reviewRead(() => api(`/api/faces/quiz/list?mode=${q.key}`));
+        return faces.filter((f) => !S.leaving.has(f.item));
+      };
       let faces;
       try {
-        ({ faces } = await api(`/api/faces/quiz/list?mode=${q.key}`));
+        faces = await loadFaces();
       } catch {
         root.textContent = t('Nicht erreichbar');
         return;
@@ -349,6 +359,32 @@
         bulk.title = filtered ? '' : t('Zuerst mindestens einen Filter setzen');
         results.innerHTML = shown.length ? `<div class="cl-grid">${shown.map(card).join('')}</div>` : `<div class="empty">${t('Keine Treffer')}</div>`;
       };
+      const options = new Map([...form.elements.person.options].map((o) => [o.value, o]));
+      const updateGroup = (id, count) => {
+        const group = groups.get(id);
+        if (group.count === count) return;
+        group.count = count;
+        const option = options.get(id);
+        if (option) option.textContent = `${group.title} (${num(count)})`;
+      };
+      root.skTrash = (gone) => {
+        faces = faces.filter((f) => {
+          if (!gone.has(f.item)) return true;
+          if (f.person) updateGroup(f.person, naming ? 0 : groups.get(f.person).count - 1);
+          return false;
+        });
+        draw();
+      };
+      // Once the server knows about a deletion, it can pick a different
+      // representative for an unnamed group (and recount its other photos).
+      if (naming && groups.size) root.refreshGroups = async () => {
+        const fresh = await loadFaces().catch(() => null);
+        if (!fresh || !root.isConnected) return;
+        faces = fresh.filter((f) => !f.person || groups.has(f.person));
+        const counts = new Map(faces.map((f) => [f.person, f.photos]));
+        for (const id of groups.keys()) updateGroup(id, counts.get(id) || 0);
+        draw();
+      };
       const run = (i, continuous) => SK.Quiz.open(q.key, null, shown.slice(i).concat(shown.slice(0, i)), continuous);
       start.onclick = () => run(0, false);
       steps.onclick = () => run(0, true);
@@ -381,12 +417,23 @@
   // (id -> kind; also kept out of the counts: the server counts them until they are through)
   const pending = new Map();
   const paintReview = {};
+  SK.cleanupTrash = (gone) => {
+    // All cached lists, including rows outside the active filter or round.
+    for (const [kind, items] of Object.entries(L)) {
+      const left = items.filter((c) => !gone.has(c.id));
+      if (left.length === items.length) continue;
+      L[kind] = left;
+      countHere(kind, left.length - items.length);
+      paintReview[kind]?.();
+    }
+    $('.fr-list, .sp-results')?.skTrash?.(gone);
+  };
   async function list(kind, current = () => true) {
     // those on their way when asking: the answer may still list them, also once they are done
     const was = new Set(pending.keys());
-    const r = await api(`/api/admin/cleanup/${kind}`);
+    const r = await SK.reviewRead(() => api(`/api/admin/cleanup/${kind}`));
     if (!current()) return null;
-    L[kind] = (r.items || []).filter((c) => !pending.has(c.id) && !was.has(c.id));
+    L[kind] = (r.items || []).filter((c) => !S.leaving.has(c.id) && !pending.has(c.id) && !was.has(c.id));
     C.counts[kind] = L[kind].length;
     drawCounts();
     return L[kind];
@@ -832,8 +879,8 @@
         };
       };
       const initial = C.status;
-      if (filterable) paintReview[kind] = async (recheck = false) => {
-        if (!here() || full) return;
+      paintReview[kind] = async (recheck = false) => {
+        if (!here() || (recheck && full)) return;
         if (recheck) {
           // A confirmed date may change the interpolation for neighboring files.
           // Discard a slow refresh if the user has started another review.
@@ -850,10 +897,10 @@
           if (next && field.type === 'search') next.setSelectionRange(field.selectionStart, field.selectionEnd);
         }
       };
-      paint(items, initial);
+      paint(L[kind], initial);
       await status;
       if (!here()) return;
-      if (initial !== C.status && !full && ['small', 'orient', 'docs'].includes(kind)) paint(items, C.status);
+      if (initial !== C.status && !full && ['small', 'orient', 'docs'].includes(kind)) paint(L[kind], C.status);
       // while the picture check works (a rescan for documents), what it finds comes into the list;
       // decisions on their way stay out (list), a decision open in front is not disturbed
       const checking = (st) => (kind === 'orient' || kind === 'docs') && st?.on && st.todo > 0 && st.done < st.todo;
@@ -964,7 +1011,7 @@
       reload.disabled = true;
       let items;
       try {
-        const [r] = await Promise.all([api('/api/admin/cleanup/speech'), loadNames()]);
+        const [r] = await Promise.all([SK.reviewRead(() => api('/api/admin/cleanup/speech')), loadNames()]);
         items = r.items.filter((c) => itemOf(c));
       } catch {
         if (root.isConnected) { root.textContent = t('Nicht erreichbar'); reload.disabled = false; }
@@ -1013,6 +1060,10 @@
       }
       const people = bindPeople(form, items, speechSaved.people, draw);
       bindFilters(form, draw);
+      root.skTrash = (gone) => {
+        items = items.filter((c) => !gone.has(c.id));
+        draw();
+      };
       more.onclick = page;
       grid.onchange = ({ target }) => {
         if (target.checked) selected.add(target.value); else selected.delete(target.value);
@@ -1419,11 +1470,14 @@
     },
     async trash(c) {
       // gone already (deleted as a duplicate meanwhile …): nothing left to do, nothing to undo
-      const r0 = await ui.call('/api/trash/delete', { ids: [c.id] }, { quiet: (m) => m === 'keine Elemente' });
+      const r0 = await ui.call('/api/trash/delete', { ids: [c.id] }, {
+        quiet: (m) => m === 'keine Elemente', onAccepted: () => SK.reviewTrash([c.id]),
+      });
+      if (!r0 || r0.warnings?.length) SK.reviewRestored([c.id]);
       if (r0?.quiet || (r0?.ok && !r0.changed && !r0.warnings?.length)) return { undo: async () => ({ ok: true }) };
       const r = applied(r0);
       ui.trashCount();
-      return r && { undo: () => ui.call('/api/trash/restore', { ids: r.entries || [] }).then((u) => { ui.trashCount(); return applied(u); }) };
+      return r && { undo: () => ui.call('/api/trash/restore', { ids: r.entries || [] }).then((u) => { if (u) SK.reviewRestored([c.id]); ui.trashCount(); return applied(u); }) };
     },
     async move(c) {
       const r = applied(await ui.call('/api/admin/move', { ids: [c.id], root: c.root, dir: c.dir }));
@@ -1522,17 +1576,10 @@
       removeEventListener('resize', onResize);
       full = null;
       document.body.classList.remove('locked');
-      if (immediate) {
-        // Rebuild the filtered grid from the local list before the next frame.
-        paintReview[kind]?.();
-        if (kind === 'dates') allSettled().then(() => paintReview.dates?.(true));
-        refreshCounts();
-        return;
-      }
-      allSettled().then(() => { // the page shows what is left once the decisions are through
-        if (SK.route().view === d.route) SK.render();
-        refreshCounts();
-      });
+      // All reviews can show the remaining rows before background work finishes.
+      paintReview[kind]?.();
+      if (kind !== 'place') allSettled().then(() => paintReview[kind]?.(true));
+      refreshCounts();
     };
     SK.layer(el, close);
     const title = isRound ? t(d.quick) : t(d.title);
@@ -1566,21 +1613,32 @@
         pos = 0; ended = false;
         done.length = 0;
         roundNo++;
+        trashed.clear();
         for (const k of Object.keys(stats)) stats[k] = 0;
         render();
       });
+    };
+    const trashed = new Set();
+    el.skRestore = (returned) => {
+      const back = [...returned].filter((id) => trashed.delete(id));
+      if (!back.length) return;
+      const resume = ended;
+      if (resume) { pos = ids.length; ended = false; turn = null; }
+      ids.push(...back);
+      if (resume) render();
+      else $('.qz-prog', el).textContent = `${num(pos + 1)} / ${num(ids.length)}`;
     };
     // Drop the item from both directions without resetting an edit on another item.
     el.skTrash = (gone) => {
       if (!ids.some((id) => gone.has(id))) return false;
       const current = ids[pos];
+      if (!ended) for (const id of ids.slice(pos)) if (gone.has(id)) trashed.add(id);
       pos -= ids.slice(0, pos).filter((id) => gone.has(id)).length;
       ids = ids.filter((id) => !gone.has(id));
       for (let n = done.length - 1; n >= 0; n--) if (gone.has(done[n].id)) {
         delete done[n].candidate;
         done.splice(n, 1);
       }
-      L[kind] = (L[kind] || []).filter((c) => !gone.has(c.id));
       if (ended) { pos = ids.length; end(); return false; }
       if (gone.has(current)) {
         turn = null;
@@ -1627,9 +1685,9 @@
         stats[what]++;
         countHere(kind, -1);
         pending.set(c.id, kind);
+        entry.index = L[kind].findIndex((it) => it.id === c.id);
+        if (entry.index >= 0) entry.candidate = L[kind].splice(entry.index, 1)[0];
         if (immediate) {
-          entry.index = L[kind].findIndex((it) => it.id === c.id);
-          if (entry.index >= 0) entry.candidate = L[kind].splice(entry.index, 1)[0];
           if (what === 'place' && arg.place !== undefined) {
             const it = previews.get(c.id) || itemOf(c) || {};
             entry.before = { p: it.p, vp: it.vp };

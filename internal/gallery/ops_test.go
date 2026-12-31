@@ -798,3 +798,67 @@ func TestUndoPlaceDuringReplay(t *testing.T) {
 		t.Fatalf("undo: %+v place: %q", u, l2.Get(id).Place)
 	}
 }
+
+func TestQueuedTrashLeavesReviewLists(t *testing.T) {
+	l, _ := testLib(t, "a.jpg", "b.jpg", "c.jpg")
+	a, b, c := byRel(l, "a.jpg"), byRel(l, "b.jpg"), byRel(l, "c.jpg")
+	for _, it := range []*Item{a, b, c} {
+		it.W, it.H = 200, 200
+		it.Faces = []Face{{W: 1, H: 1, Score: 1}}
+	}
+	l.dupe.groups = []DupeGroup{{Items: []string{a.ID, b.ID, c.ID}, Keep: []string{a.ID}, Class: DupSame}}
+	before := l.CleanupCounts()[CleanSmall]
+	if before != 3 {
+		t.Fatalf("small photos before deletion: %d", before)
+	}
+	l.opsOn.Store(true) // hold the worker until the review has been reopened
+	if _, err := l.Enqueue(OpDelete, "anna", false, DeleteArgs{IDs: []string{a.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if !l.PendingTrash(a.ID) || l.Get(a.ID) == nil || len(l.Items()) != 3 {
+		t.Fatal("pending deletion changed the library")
+	}
+	list, err := l.CleanupList(CleanSmall)
+	if err != nil || len(list) != 2 || list[0].ID == a.ID || list[1].ID == a.ID || l.CleanupCounts()[CleanSmall] != 2 {
+		t.Fatalf("cleanup: %+v, %v", list, err)
+	}
+	if n, _ := l.QuizCounts(); n != 2 || len(l.quizName(0)) != 2 {
+		t.Fatalf("naming prompts: %d", n)
+	}
+	groups, st := l.Dupes()
+	if len(groups) != 1 || len(groups[0].Items) != 2 || groups[0].Keep[0] != b.ID || st.Save != c.Size {
+		t.Fatalf("duplicates: %+v, %+v", groups, st)
+	}
+	if _, err := l.Enqueue(OpDelete, "anna", false, DeleteArgs{IDs: []string{b.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if groups, _ := l.Dupes(); len(groups) != 0 {
+		t.Fatal("one copy is not a group")
+	}
+}
+
+func TestFailedTrashRestoresCleanupCount(t *testing.T) {
+	l, root := testLib(t, "a.jpg")
+	a := byRel(l, "a.jpg")
+	a.W, a.H = 40, 30 // also without exiftool
+	id := a.ID
+	if l.CleanupCounts()[CleanSmall] != 1 {
+		t.Fatal("expected one initial review")
+	}
+	l.opsOn.Store(true)
+	// Block creation of the trash directory without changing the source.
+	if err := os.WriteFile(filepath.Join(root, TrashDir), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	op, err := l.Enqueue(OpDelete, "anna", false, DeleteArgs{IDs: []string{id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.CleanupCounts()[CleanSmall] != 0 {
+		t.Fatal("still counted before worker started")
+	}
+	l.runQueued()
+	if l.OpStatus(op.ID).State != "failed" || l.PendingTrash(id) || l.CleanupCounts()[CleanSmall] != 1 {
+		t.Fatal("failed deletion did not return to cleanup")
+	}
+}

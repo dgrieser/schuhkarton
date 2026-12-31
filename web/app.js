@@ -3433,7 +3433,9 @@
 
   function onRoute() {
     const r = parseHash();
-    const same = r.view === route.view && r.arg === route.arg && S.gallery;
+    // Closing a wizard's viewer removes only the item hash. Preserve the
+    // updated review grid instead of replacing it with a loading screen.
+    const same = r.view === route.view && r.arg === route.arg && (S.gallery || (!r.item && $('.quiz, .dp-cmp')));
     route = r;
     if (!r.item && Viewer.open_) Viewer.close(true);
     if (!same) render();
@@ -4952,7 +4954,11 @@
   const stalled = {}; // progress label -> last count and since when
   const scheduleReload = debounce(async () => { await loadItems(true); if (!Viewer.open_) rerender(); }, 300);
   // the same for a change that only takes items away or changes them (deleting): the page stays
-  const scheduleRefresh = debounce(async () => { await loadItems(true); if (!Viewer.open_ && !refreshGallery()) rerender(); }, 300);
+  const scheduleRefresh = debounce(async () => {
+    await loadItems(true);
+    // A later review may already have started. Keep its locally updated grid.
+    if (!Viewer.open_ && !refreshGallery() && !$('.quiz, .dp-cmp')) rerender();
+  }, 300);
   // the background work panel: folded to one line by default, open or not is kept per device
   let statusView = null; // what pollStatus found last: { rows, head, frac, bad }
   let statusOpen = store.get('statusOpen', false); // kept here too: storage may be unavailable
@@ -5286,21 +5292,54 @@
     return `<a class="review-tab" href="#/fotos%7C${encodeURIComponent(id)}" target="_blank" rel="noopener" data-item="${esc(id)}" title="${label}" aria-label="${label}">${icon('new-tab')}</a>`;
   }
 
-  // Only change the active review. Other gallery views follow the normal version poll.
-  let reviewChannel, opened;
+  // A list started before a trash change may still contain the old snapshot.
+  // Only wrap reads (including the filtered quiz lookup), never mutations.
+  let reviewVersion = 0, reviewChannel, opened;
+  async function reviewRead(read) {
+    for (;;) {
+      const version = reviewVersion;
+      const result = await read();
+      if (version === reviewVersion) return result;
+    }
+  }
+  function refreshReviews() {
+    reviewVersion++;
+    window.SK.refreshCleanup?.();
+    Quick.refreshFaces();
+  }
   function skipTrashed(ids, notify = true) {
     const gone = new Set(ids);
     if (opened && gone.has(opened.id)) opened = null;
+    window.SK.cleanupTrash?.(gone);
     const review = $$('.quiz, .dp-cmp').at(-1);
     if (review?.skTrash?.(gone) && notify) toast(t('Im Papierkorb – übersprungen'));
+    if (!review) window.SK.dupes?.trash(gone);
+    if (notify) refreshReviews();
   }
   try {
     reviewChannel = new BroadcastChannel('schuhkarton-trash:' + location.pathname);
-    reviewChannel.onmessage = ({ data }) => { if (Array.isArray(data)) skipTrashed(data); };
+    reviewChannel.onmessage = ({ data }) => {
+      if (Array.isArray(data)) skipTrashed(data);
+      else if (Array.isArray(data?.restored) && $('.quiz, .dp-cmp, .cl-tabs, .fr-list, [data-qn]')) restoreReviews(data.restored);
+    };
   } catch { /* restricted storage: check on return below */ }
   function reviewTrash(ids) {
+    // Notify other tabs only once the server has accepted the deletion.
     reviewChannel?.postMessage(ids);
-    queueMicrotask(() => skipTrashed(ids, false)); // keep the in-page viewer's Undo action
+    refreshReviews();
+  }
+  async function restoreReviews(ids) {
+    refreshReviews();
+    const review = $$('.quiz, .dp-cmp').at(-1);
+    try { await window.SK.ui.refreshAfter(); }
+    catch { scheduleReload(); return; }
+    // A partial delete can leave only some files. Keep the current question
+    // and append just the returned items to the same review.
+    if (review?.isConnected) review.skRestore?.(new Set(ids.filter((id) => S.byId.has(id))));
+  }
+  function reviewRestored(ids) {
+    reviewChannel?.postMessage({ restored: ids });
+    return restoreReviews(ids);
   }
   // A suspended tab may miss the message. Check just the opened item once on return.
   document.addEventListener('click', (e) => {
@@ -5343,6 +5382,19 @@
       const el = (this.el = document.createElement('div'));
       el.className = 'quiz';
       el.skTrash = (gone) => this.removeTrashed(gone);
+      el.skRestore = (returned) => {
+        const faces = this.trashed.filter((f) => returned.has(f.item));
+        if (!faces.length) return;
+        this.trashed = this.trashed.filter((f) => !returned.has(f.item));
+        const active = this.list[this.i];
+        // Filtered entries outside this batch still need server validation.
+        for (const f of faces) {
+          if (this.filtered && this.deferred.has(f)) this.filtered.push(f);
+          else this.list.push(f);
+        }
+        if (active) this.progress();
+        else if (!this.busy) this.show();
+      };
       layer(el, () => this.close());
       el.innerHTML = `<div class="qz-top">${reviewBack('header', true)}<b>${continuous ? t(mode === 'name' ? 'Benennen' : 'Bestätigen') : mode === 'name' ? t('Schnell benennen') : t('Schnell bestätigen')}${this.person ? `: ${esc(this.person.name)}` : ''}</b><span class="qz-prog"></span>${Busy.mark()}
         <button type="button" class="btn ghost icon qz-x" data-q="close" title="${t('Schließen')} (Esc)">${icon('x')}</button></div>
@@ -5378,12 +5430,26 @@
     },
 
     async nextBatch() {
-      if (!this.filtered) return api(`/api/faces/quiz?mode=${this.mode}&n=12${this.person ? `&person=${encodeURIComponent(this.person.id)}` : ''}`);
+      const available = (f) => !S.leaving.has(f.item);
+      if (!this.filtered) {
+        const url = `/api/faces/quiz?mode=${this.mode}&n=12${this.person ? `&person=${encodeURIComponent(this.person.id)}` : ''}`;
+        const res = await reviewRead(() => api(url));
+        return { faces: (res.faces || []).filter(available) };
+      }
       const remaining = this.filtered;
       while (remaining.length && this.filtered === remaining) {
         const batch = remaining.slice(0, this.continuous ? 24 : 12);
-        const res = await post(`/api/faces/quiz/list?mode=${this.mode}`, batch);
-        remaining.splice(0, batch.length);
+        const url = `/api/faces/quiz/list?mode=${this.mode}`;
+        const res = await reviewRead(() => post(url, batch));
+        // A trash notification may have shortened this batch during the lookup.
+        const live = new Set();
+        for (const f of batch) {
+          const index = remaining.indexOf(f);
+          if (index < 0) continue;
+          remaining.splice(index, 1);
+          live.add(f.item);
+        }
+        res.faces = res.faces.filter((f) => available(f) && live.has(f.item));
         if (res.faces.length) return res; // stale entries may have all gone away
       }
       return { faces: [] };
@@ -5393,6 +5459,8 @@
     async round() {
       const body = $('.qz-body', this.el), sid = this.sid;
       this.list = [];
+      this.trashed = [];
+      this.deferred = new WeakSet();
       this.i = 0;
       this.done = [];
       body.innerHTML = loading();
@@ -5434,8 +5502,17 @@
     },
 
     removeTrashed(gone) {
-      if (this.filtered) this.filtered = this.filtered.filter((f) => !gone.has(f.item));
       const current = this.list[this.i];
+      this.trashed.push(...this.list.slice(this.i).filter((f) => gone.has(f.item)));
+      if (this.filtered) {
+        for (let i = this.filtered.length - 1; i >= 0; i--) {
+          if (gone.has(this.filtered[i].item)) {
+            this.deferred.add(this.filtered[i]);
+            this.trashed.push(...this.filtered.splice(i, 1));
+          }
+        }
+        if (current && this.continuous) this.progress();
+      }
       if (!this.list.some((f) => gone.has(f.item))) return false;
       this.i -= this.list.slice(0, this.i).filter((f) => gone.has(f.item)).length;
       this.list = this.list.filter((f) => !gone.has(f.item));
@@ -6162,7 +6239,7 @@
   };
 
   window.SK = {
-    reviewTab, reviewTrash, facePercent, scoreText,
+    reviewTab, reviewTrash, reviewRestored, skipTrashed, reviewRead, facePercent, scoreText,
     t, LANG, S, VIEWS, Viewer, Gallery, Account, api, post, toast, esc, icon, $, $$, num, plural, pl, clamp, debounce, store,
     fmtLong, fmtTime, fmtMonth, faceURL, thumbURL, largeURL, progressive, warmImage, tileLayer, galleryView,
     DAMAGE, Quiz, Quick, reviewBack, faceJobs, NAV_PARENT, route: () => route, render, rerender, refreshGallery, galleryPage, scheduleRefresh, loadItems, loadPeople, scheduleReload, selectionChanged, endSelection, updateCounts, sheetGrip, phoneMQ, layer,

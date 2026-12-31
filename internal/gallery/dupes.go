@@ -1488,11 +1488,12 @@ func (l *Library) Dupes() ([]DupeGroup, DupeStatus) {
 	// drop members that are gone since (deleted, moved) or another file now
 	// (replaced while Schuhkarton was stopped: the groups of the last run
 	// are shown until grouped again)
+	gone := l.pendingIDs(OpDelete)
 	out := groups[:0]
 	for _, g := range groups {
 		var ids []string
 		for _, id := range g.Items {
-			if l.sameDupeFile(keys, id) {
+			if !gone[id] && l.sameDupeFile(keys, id) {
 				ids = append(ids, id)
 			}
 		}
@@ -1501,9 +1502,20 @@ func (l *Library) Dupes() ([]DupeGroup, DupeStatus) {
 		if len(ids) < 2 || l.allApart(ids, ix) {
 			continue
 		}
-		g.Items = ids
-		if !l.sameDupeFile(keys, g.Keep[0]) {
-			g.Keep = []string{ids[0]}
+		if len(ids) != len(g.Items) {
+			g.Items = ids
+			g.Keep = []string{ids[0]} // still in rank order
+			g.Save = 0
+			if g.Class != DupSimilar {
+				for _, id := range ids[1:] {
+					if it := l.Get(id); it != nil {
+						g.Save += it.Size
+						if lv := l.liveOf(it); lv != nil {
+							g.Save += lv.Size
+						}
+					}
+				}
+			}
 		}
 		out = append(out, g)
 		st.Counts[g.Class]++
