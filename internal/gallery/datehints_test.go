@@ -456,3 +456,55 @@ func TestDateWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestNeighborDatePhotos(t *testing.T) {
+	const dir = "2019/05 Mai Hille/"
+	l, _ := testLib(t, dir+"IMG_0580.jpg", dir+"IMG_0581.jpg", dir+"IMG_0582.jpg", dir+"IMG_0581.png")
+	a, target, b := byRel(l, dir+"IMG_0580.jpg"), byRel(l, dir+"IMG_0581.jpg"), byRel(l, dir+"IMG_0582.jpg")
+	a.Taken = parseStamp("2019-05-09 19:45").Time
+	a.TakenSrc, a.MetaTaken = "exif", a.Taken
+	b.TakenSrc, b.Taken = "edit", a.Taken+788
+	target.dateBase, target.dateBaseSrc = a.Taken-86400, "folder"
+	target.Taken, target.TakenSrc = target.dateBase, "folder"
+	l.datesFromNumbers(l.Items())
+	check := func(hints []DateHint, taken int64, want ...DateReference) {
+		t.Helper()
+		i := slices.IndexFunc(hints, func(h DateHint) bool { return h.Source == "near" })
+		if i < 0 || !hints[i].Clock || hints[i].Taken != taken || !slices.Equal(hints[i].Photos, want) {
+			t.Fatalf("want neighbors %v for %d, got %+v", want, taken, hints)
+		}
+	}
+	wizard := func() []DateHint {
+		t.Helper()
+		list, err := l.CleanupList(CleanDates)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range list {
+			if c.ID == target.ID {
+				return c.Hints
+			}
+		}
+		t.Fatal("missing date review")
+		return nil
+	}
+	left, right := DateReference{a.ID, a.Taken}, DateReference{b.ID, b.Taken}
+	estimate := a.Taken + 394
+	check(wizard(), estimate, left, right)
+	hints, _ := l.DateChecks(target)
+	check(hints, estimate, left, right)
+
+	// A stale estimate must not be illustrated by a different calculation.
+	b.TakenSrc = "mtime"
+	check(wizard(), estimate)
+	l.datesFromNumbers(l.Items())
+	check(wizard(), a.Taken, left)
+	hints, _ = l.DateChecks(target)
+	check(hints, a.Taken, left)
+
+	// A same-number copy takes precedence over the preceding photo.
+	copy := byRel(l, dir+"IMG_0581.png")
+	copy.Taken, copy.TakenSrc = right.Taken, "edit"
+	l.datesFromNumbers(l.Items())
+	check(wizard(), copy.Taken, DateReference{copy.ID, copy.Taken})
+}

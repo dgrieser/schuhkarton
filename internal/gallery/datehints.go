@@ -26,7 +26,7 @@ type DateHint struct {
 }
 
 // DateReference pairs a trusted capture date with the photo used for comparison.
-// Only requested for the open editor, never used to score automatic suggestions.
+// References are for display only and never score automatic suggestions.
 type DateReference struct {
 	ID    string `json:"id"`
 	Taken int64  `json:"taken"`
@@ -367,8 +367,8 @@ func (l *Library) sceneHints(idx *dateIndex, p *datePhoto, manual bool) []DateHi
 	var out []DateHint
 	if manual && len(nearby) > 0 {
 		slices.SortFunc(nearby, func(a, b numbered) int { return a.n - b.n })
-		if t, ok := numberEstimate(nearby, num, it, true); ok {
-			out = append(out, DateHint{Source: "near", Taken: t, Clock: true})
+		if d := numberEstimate(nearby, num, it, true); d.first != nil {
+			out = append(out, DateHint{Source: "near", Taken: d.taken, Clock: true, Photos: d.photos()})
 		}
 	}
 	if manual && p.sig != nil {

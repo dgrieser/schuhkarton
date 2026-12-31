@@ -191,6 +191,7 @@ window.I18N.en = {
   "Ähnliche Szene": "Similar scene",
   "Erweiterte Bildfolge": "Extended sequence",
   "Erstes Foto": "First photo",
+  "Datum und Uhrzeit übernehmen: {date}": "Use date and time: {date}",
   "Datum übernehmen: {date}": "Use date: {date}",
   "Passende Gesichter": "Matching faces",
   "Datum aus Foto": "Date from photo",

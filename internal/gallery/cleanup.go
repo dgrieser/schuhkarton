@@ -525,6 +525,7 @@ func (l *Library) cleanupList(kind string, alternatives bool) ([]CleanupItem, er
 		return out, nil
 	case CleanDates:
 		var idx *dateIndex
+		var numbers numberIndex
 		for _, it := range items {
 			if it.LivePhoto != "" || it.TakenSrc != SrcNumber && !stampEligible(it) || l.kept(kind, it) {
 				continue
@@ -545,6 +546,15 @@ func (l *Library) cleanupList(kind string, alternatives bool) ([]CleanupItem, er
 			}
 			if it.TakenSrc == SrcNumber {
 				h := DateHint{Source: "near", Taken: it.Taken, Clock: true}
+				if alternatives {
+					if numbers == nil {
+						numbers = indexNumbers(items)
+					}
+					// Never illustrate an old estimate with a different result.
+					if d, ok := numbers.estimate(it); ok && d.taken == h.Taken {
+						h.Photos = d.photos()
+					}
+				}
 				if c.Stamp == 0 {
 					c.Hints = append([]DateHint{h}, c.Hints...)
 				} else {
