@@ -571,10 +571,13 @@
         const b = old || document.createElement('button');
         b.type = 'button';
         b.dataset.ref = photo.id;
-        b.title = t('Datum übernehmen: {date}', { date: SK.fmtDay(photo.taken) });
+        const clock = h.source === 'near';
+        const [date, time] = isoTime(photo.taken).split('T');
+        b.title = clock ? t('Datum und Uhrzeit übernehmen: {date}', { date: SK.fmtDay(photo.taken) + ' ' + time })
+          : t('Datum übernehmen: {date}', { date: SK.fmtDay(photo.taken) });
         b.setAttribute('aria-label', b.title);
-        b.innerHTML = `<img loading="lazy" alt="" src="${esc(thumb(photo))}"><span>${esc(dateUI.dateText(isoTime(photo.taken).slice(0, 10)))}</span>`;
-        choose(b, { source: 'reference', taken: photo.taken });
+        b.innerHTML = `<img loading="lazy" alt="" src="${esc(thumb(photo))}"><span>${esc(dateUI.dateText(date))}</span>${clock ? `<span>${esc(time)}</span>` : ''}`;
+        choose(b, { source: 'reference', taken: photo.taken, clock });
         if (!old) strip.append(b);
       }
     };
@@ -583,7 +586,9 @@
         const index = hints.findIndex((b) => b.source === h.source && b.taken === h.taken && b.clock === h.clock && b.year === h.year && b.month === h.month && b.period === h.period && b.refs?.[0] === h.refs?.[0]);
         if (index >= 0) {
           const row = list.children[index];
-          addPhotos(row, h);
+          // A manual check may use looser folder constraints. Keep the
+          // wizard's original neighbors when both estimates agree.
+          if (h.source !== 'near' || !hints[index].photos?.length) addPhotos(row, h);
           if (h.event) showEvent(row, h.event);
           continue;
         }

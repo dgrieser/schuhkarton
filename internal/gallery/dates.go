@@ -64,44 +64,54 @@ type numbered struct {
 	it *Item
 }
 
-// datesFromNumbers gives files dated only by their folder or file time the
-// date of the numbered files of the same camera in the same folder around
-// them (after
-// finishItem, on every scan).
-func (l *Library) datesFromNumbers(items []*Item) int {
-	type key struct { // the same folder and kind of name
-		root   int
-		dir    string
-		prefix string
-	}
-	exact := map[key][]numbered{}
-	var todo []*Item
+type numberKey struct {
+	root        int
+	dir, prefix string
+}
+
+type numberIndex map[numberKey][]numbered
+
+// Use the same camera counters for scanning and explaining a stored estimate.
+func indexNumbers(items []*Item) numberIndex {
+	exact := numberIndex{}
 	for _, it := range items {
-		p, n, ok := numberOf(it.Rel)
-		if !ok {
+		if it.TakenSrc != "exif" && it.TakenSrc != "edit" {
 			continue
 		}
-		switch {
-		case it.TakenSrc == "exif" || it.TakenSrc == "edit":
-			k := key{it.Root, path.Dir(it.Rel), p}
+		if p, n, ok := numberOf(it.Rel); ok {
+			k := numberKey{it.Root, path.Dir(it.Rel), p}
 			exact[k] = append(exact[k], numbered{n, it})
-		case it.dateBase != 0 && (it.TakenSrc == "folder" || it.TakenSrc == "mtime" || it.TakenSrc == SrcNumber):
-			if l.kept(CleanDates, it) { // said to be wrong (Aufräumen)
-				it.Taken, it.TakenSrc = it.dateBase, it.dateBaseSrc
-				continue
-			}
-			todo = append(todo, it)
 		}
 	}
-	for _, l := range exact {
-		sort.Slice(l, func(a, b int) bool { return l[a].n < l[b].n })
+	for _, list := range exact {
+		sort.Slice(list, func(a, b int) bool { return list[a].n < list[b].n })
 	}
+	return exact
+}
+
+func (idx numberIndex) estimate(it *Item) (numberDate, bool) {
+	p, n, ok := numberOf(it.Rel)
+	if !ok {
+		return numberDate{}, false
+	}
+	return numberEstimate(idx[numberKey{it.Root, path.Dir(it.Rel), p}], n, it, false), true
+}
+
+// datesFromNumbers dates files with only a folder or file time from numbered
+// files of the same camera in the same folder (after finishItem on every scan).
+func (l *Library) datesFromNumbers(items []*Item) int {
+	exact := indexNumbers(items)
 	changed := 0
-	for _, it := range todo {
-		p, n, _ := numberOf(it.Rel)
-		t, ok := dateByNumber(exact[key{it.Root, path.Dir(it.Rel), p}], n, it)
-		if ok {
-			it.Taken, it.TakenSrc = t, SrcNumber
+	for _, it := range items {
+		if it.dateBase == 0 || !ApproxDate(it.TakenSrc) {
+			continue
+		}
+		d, numbered := exact.estimate(it)
+		if !numbered {
+			continue
+		}
+		if d.first != nil && !l.kept(CleanDates, it) {
+			it.Taken, it.TakenSrc = d.taken, SrcNumber
 			changed++
 		} else {
 			it.Taken, it.TakenSrc = it.dateBase, it.dateBaseSrc
@@ -126,13 +136,26 @@ func (l *Library) redateNumbers() {
 	l.saveSoon()
 }
 
-// dateByNumber finds the date of number n between the exact files around it.
-func dateByNumber(list []numbered, n int, it *Item) (int64, bool) {
-	return numberEstimate(list, n, it, false)
+// Keep the evidence alongside the estimate. A single adjacent file or a
+// same-number copy supplies one timestamp, interpolation uses both bounds.
+type numberDate struct {
+	taken         int64
+	first, second *Item
+}
+
+func (d numberDate) photos() []DateReference {
+	if d.first == nil {
+		return nil
+	}
+	refs := []DateReference{{d.first.ID, d.first.Taken}}
+	if d.second != nil {
+		refs = append(refs, DateReference{d.second.ID, d.second.Taken})
+	}
+	return refs
 }
 
 // Manual checks may have a scan date or an edit instead of a folder date.
-func numberEstimate(list []numbered, n int, it *Item, manual bool) (int64, bool) {
+func numberEstimate(list []numbered, n int, it *Item, manual bool) numberDate {
 	i := sort.Search(len(list), func(i int) bool { return list[i].n >= n })
 	fits := func(o *Item) bool {
 		if it.Model != "" && o.Model != "" && (it.Model != o.Model || it.Make != o.Make) {
@@ -163,20 +186,20 @@ func numberEstimate(list []numbered, n int, it *Item, manual bool) (int64, bool)
 	}
 	switch {
 	case hi != nil && hi.n == n: // the same number in another format
-		return hi.it.Taken, true
+		return numberDate{hi.it.Taken, hi.it, nil}
 	case lo != nil && hi != nil:
 		a, b := lo.it.Taken, hi.it.Taken
 		if lo.it.Model != "" && hi.it.Model != "" && (lo.it.Model != hi.it.Model || lo.it.Make != hi.it.Make) {
-			return 0, false // two counters of two cameras
+			return numberDate{} // two counters of two cameras
 		}
 		if b < a || time.Duration(b-a)*time.Second > numberGap {
-			return 0, false // not one run of photos
+			return numberDate{} // not one run of photos
 		}
-		return a + (b-a)*int64(n-lo.n)/int64(hi.n-lo.n), true
+		return numberDate{a + (b-a)*int64(n-lo.n)/int64(hi.n-lo.n), lo.it, hi.it}
 	case lo != nil && n-lo.n == 1:
-		return lo.it.Taken, true
+		return numberDate{lo.it.Taken, lo.it, nil}
 	case hi != nil && hi.n-n == 1:
-		return hi.it.Taken, true
+		return numberDate{hi.it.Taken, hi.it, nil}
 	}
-	return 0, false
+	return numberDate{}
 }
