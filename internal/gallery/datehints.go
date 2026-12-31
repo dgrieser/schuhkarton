@@ -490,9 +490,9 @@ func (l *Library) DateChecks(it *Item) ([]DateHint, bool) {
 		hints = append(hints, DateHint{Source: "folder", Year: y, Month: m})
 	}
 	hints = l.withDateReading(it, hints)
-	if t := fileWall(it); t != 0 && it.TakenSrc == "mtime" && !slices.ContainsFunc(hints, func(h DateHint) bool {
-		return h.Taken != 0 || h.Year != 0
-	}) {
+	// Offer the file timestamp last in the shared editor. Keep it out of
+	// automatic review candidates and comparisons with other photos.
+	if t := fileWall(it); t != 0 {
 		hints = append(hints, DateHint{Source: "mtime", Taken: t, Clock: true})
 	}
 	return hints, l.stampJob.client != nil || l.OCRApplies(it)

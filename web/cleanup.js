@@ -486,6 +486,7 @@
     if (h.yearError) return t('Etwa {year} · ±{n} Jahre', { year: h.year, n: h.yearError });
     if (h.year) return t('Etwa {year}', { year: h.year });
     if (h.period) return t(periods[h.period][0]) + ' · ~' + periods[h.period][1];
+    if (h.source === 'mtime' && h.clock) return SK.fmtDay(h.taken) + ' ' + isoTime(h.taken).slice(11);
     return h.clock ? dayTime(h.taken) : SK.fmtDay(h.taken);
   };
   const picture = (id) => `<a href="#/fotos%7C${encodeURIComponent(id)}" target="_blank" rel="noopener" title="${esc(t('Im Betrachter öffnen'))}">
@@ -592,7 +593,6 @@
           if (h.event) showEvent(row, h.event);
           continue;
         }
-        hints.push(h);
         const row = document.createElement('div');
         if (h.source === 'matches') {
           row.innerHTML = `<b>${esc(dateLabel(h))}</b>`;
@@ -607,10 +607,12 @@
           row.append(note);
         }
         if (h.event) showEvent(row, h.event);
-        list.append(row);
+        // Keep the optional file timestamp last as new image checks arrive.
+        const fallback = hints.findIndex((b) => b.source === 'mtime');
+        const pos = fallback < 0 ? hints.length : fallback;
+        hints.splice(pos, 0, h);
+        list.insertBefore(row, list.children.item(pos));
       }
-      const fallback = hints.findIndex((h) => h.source === 'mtime');
-      if (fallback >= 0) list.children[fallback].hidden = hints.some((h) => h.source !== 'mtime' && (h.taken || h.year));
     };
     add(initial);
     const request = (opts) => api(url, { signal: controller.signal, quiet: true, ...opts });

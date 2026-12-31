@@ -495,8 +495,9 @@ a review and continuing with another quick round all use the filtered list.
   A filename can date an export or collage, so it only suggests a date for
   that file itself. Two numbered photos from the same camera up to 100
   numbers away on either side can suggest a day if they agree. File
-  modification times never influence these comparisons. The manual check
-  offers the file modification date only when no other date is available.
+  modification times never influence these comparisons. Both review modes
+  and the single-photo editor offer the file modification date and time
+  as a fallback. Selecting it fills both fields for review before saving.
 
   **Vorschläge prüfen** opens the same checks as **Bearbeiten → Datum
   prüfen** on a single photo. Admins can check a photographed print even

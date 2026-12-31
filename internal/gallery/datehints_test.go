@@ -75,8 +75,8 @@ func TestManualDateChecks(t *testing.T) {
 			t.Errorf("%s missing from %+v", source, hints)
 		}
 	}
-	if slices.ContainsFunc(hints, func(h DateHint) bool { return h.Source == "mtime" }) {
-		t.Fatal("file date offered alongside capture evidence")
+	if last := hints[len(hints)-1]; last.Source != "mtime" || !last.Clock || last.Taken != fileWall(scan) {
+		t.Fatal("missing file timestamp after capture evidence", hints)
 	}
 	if scan.TakenSrc != "edit" || scan.Taken != parseStamp("2023-08-03").Time || !l.kept(CleanDates, scan) {
 		t.Fatal("manual check mutated library")
@@ -224,8 +224,28 @@ func TestDateFileFallback(t *testing.T) {
 	l.clean.stamps[l.favKey(it)] = stampResult{Review: &dateReview{Key: l.reviewKey(it, nil),
 		DateReading: DateReading{Hints: []DateHint{{Source: "stamp", Taken: parseStamp("2011-06-17").Time}}}}}
 	h, _ = l.DateChecks(it)
-	if len(h) != 1 || h[0].Source != "stamp" {
-		t.Fatalf("file date competing with cached stamp: %+v", h)
+	if len(h) != 2 || h[0].Source != "stamp" || h[1].Source != "mtime" {
+		t.Fatalf("expected file date after cached stamp: %+v", h)
+	}
+}
+
+func TestFileDateWithFolderMonth(t *testing.T) {
+	l, _ := testLib(t, "2023/10 Oktober/scan.jpg")
+	it := l.Items()[0]
+	it.TakenSrc = "folder"
+	it.MTime = time.Date(2023, 10, 3, 10, 1, 9, 0, time.Local).Unix()
+	h, _ := l.DateChecks(it)
+	want := time.Date(2023, 10, 3, 10, 1, 9, 0, time.UTC).Unix()
+	if len(h) != 2 || h[0].Source != "folder" || h[0].Month != 10 ||
+		h[1].Source != "mtime" || !h[1].Clock || h[1].Taken != want {
+		t.Fatalf("expected folder month and exact local modification time: %+v", h)
+	}
+	if list, err := l.CleanupList(CleanDates); err != nil || len(list) != 0 {
+		t.Fatalf("file date alone triggered a review: %v, %v", list, err)
+	}
+	it.MTime = 0
+	if h, _ := l.DateChecks(it); len(h) != 1 || h[0].Source != "folder" {
+		t.Fatalf("unexpected fallback without modification time: %+v", h)
 	}
 }
 
