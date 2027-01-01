@@ -34,7 +34,7 @@ jobs:
           for f in internal/gallery/heifdec/linux_*.gz; do test -s "$f"; done
 
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: "~> v2"
